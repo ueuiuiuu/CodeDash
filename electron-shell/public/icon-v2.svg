@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- 白色底 -->
+  <rect x="0" y="0" width="512" height="512" rx="96" fill="white"/>
+  <!-- 大写的 C（代码块风格） -->
+  <path d="M200 130 H340" fill="none" stroke="#1E1B4B" stroke-width="40" stroke-linecap="round"/>
+  <path d="M140 200 C140 130 200 130 200 130 H200" fill="none" stroke="#1E1B4B" stroke-width="40" stroke-linecap="round"/>
+  <path d="M140 200 V312 C140 382 200 382 200 382" fill="none" stroke="#1E1B4B" stroke-width="40" stroke-linecap="round"/>
+  <path d="M200 382 H340" fill="none" stroke="#1E1B4B" stroke-width="40" stroke-linecap="round"/>
+  <!-- 闪电 dash -->
+  <path d="M360 160l-50 90h70l-40 100" fill="none" stroke="#F97316" stroke-width="20" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -14,6 +14,7 @@ export type ToolDiff = {
   line_start: number;
   old_lines: string[];
   new_lines: string[];
+  revert?: { original_content: string };
 };
 
 export type ToolCallResult = {
@@ -23,12 +24,29 @@ export type ToolCallResult = {
   diff?: ToolDiff;
 };
 
+/** SubAgent 探索过程单步记录 */
+export type SubAgentTraceEntry = {
+  type: "thinking" | "tool_call" | "tool_result";
+  content?: string;
+  toolName?: string;
+  toolArgs?: string;
+  toolStatus?: "completed" | "error";
+};
+
 export type ToolCallState = {
   id: string;
   name: string;
   arguments: string;
   status: "pending" | "running" | "completed" | "error";
   result?: ToolCallResult;
+  /** EditFile 写入后的实时预览（在 tool_result 到达前显示） */
+  preview?: string;
+  /** SubAgent 探索过程记录 */
+  trace?: SubAgentTraceEntry[];
+  /** SubAgent 提示词预览（前端显示用） */
+  subAgentPrompt?: string;
+  /** SubAgent 流式文本（实时累积） */
+  streamText?: string;
 };
 
 /** 流式输出中的一个有序 block */
@@ -55,6 +73,25 @@ type StreamEvent = {
   message?: string;
   items?: Array<{ id: string; message: string }>;
   active?: boolean;
+  todos?: Array<{ id: string; content: string; status: string; dependencies?: string[] }>;
+  // Chain 事件
+  task?: { id: string; name: string; description: string; supplement?: string; status: string };
+  index?: number;
+  total?: number;
+  allCompleted?: boolean;
+};
+
+export type ChainTask = {
+  id: string;
+  name: string;
+  description: string;
+  supplement?: string;
+  status: "pending" | "in_progress" | "completed" | "failed";
+};
+
+export type ChainState = {
+  tasks: ChainTask[];
+  currentIndex: number;
 };
 
 // ---- 队列（前端只做 UI 追踪，实际排队由后端处理） ----
@@ -71,6 +108,16 @@ let _queueListeners: Set<(queue: QueuedItem[]) => void> = new Set();
 let _activeListeners: Set<(active: boolean) => void> = new Set();
 let _steerAppliedListeners: Set<(content: string) => void> = new Set();
 let _indexingListeners: Set<(phase: string) => void> = new Set();
+let _codeIndexingListeners: Set<(status: { phase: string; percent: number; currentFile?: string; model?: { source: string; name: string } }) => void> = new Set();
+let _planGeneratedListeners: Set<(event: any) => void> = new Set();
+let _planUpdateListeners: Set<(event: any) => void> = new Set();
+let _todoUpdateListeners: Set<(todos: TodoItem[]) => void> = new Set();
+let _contextUsageListeners: Set<(usage: { currentTokens: number; maxTokens: number }) => void> = new Set();
+let _fileChangedListeners: Set<(filePath: string) => void> = new Set();
+let _chainNextListeners: Set<(event: { task: ChainTask; index: number; total: number }) => void> = new Set();
+let _chainDoneListeners: Set<() => void> = new Set();
+let _chainContinueListeners: Set<() => void> = new Set();
+let _notificationListeners: Map<string, Set<(params: any) => void>> = new Map();
 
 function notifyQueueChange() {
   for (const cb of _queueListeners) cb([..._queuedItems]);
@@ -83,7 +130,9 @@ function notifyActiveChange() {
 // ---- 全局监听器 ----
 
 let _listenerCleanup: (() => void) | null = null;
-let _streamCallbacks: Set<(event: StreamEvent) => void> = new Set();
+/** FIFO 回调队列：仅队首回调处理流事件，避免排队消息交叉干扰 */
+let _streamCallbacks: Array<(event: StreamEvent) => void> = [];
+let _activeChatId: string | null = null;
 
 function ensureGlobalListener() {
   if (_listenerCleanup) return;
@@ -116,10 +165,91 @@ function ensureGlobalListener() {
         return;
       }
 
-      // 分发给流监听器
-      for (const cb of _streamCallbacks) {
-        cb(event);
+      // 处理 CodeSearch 索引进度通知
+      if (event.type === "code_indexing_status") {
+        const ev = event as any;
+        for (const cb of _codeIndexingListeners) {
+          cb({ phase: ev.phase ?? "", percent: ev.percent ?? 0, currentFile: ev.currentFile, model: ev.model });
+        }
+        return;
       }
+
+      // 处理 Plan 生成通知
+      if (event.type === "plan_generated") {
+        for (const cb of _planGeneratedListeners) {
+          cb(event);
+        }
+        return;
+      }
+
+      // 处理 Plan 步骤更新通知
+      if (event.type === "plan_step_update" || event.type === "plan_complete") {
+        for (const cb of _planUpdateListeners) {
+          cb(event);
+        }
+        return;
+      }
+
+      // 处理 Todo 列表更新通知
+      if (event.type === "todo_update") {
+        const todos = (event.todos ?? []) as TodoItem[];
+        for (const cb of _todoUpdateListeners) {
+          cb(todos);
+        }
+        return;
+      }
+
+      // 处理 Chain 事件通知
+      if (event.type === "chain_next") {
+        const task = event.task as ChainTask;
+        const idx = event.index ?? 0;
+        const total = event.total ?? 0;
+        for (const cb of _chainNextListeners) {
+          cb({ task, index: idx, total });
+        }
+        return;
+      }
+      if (event.type === "chain_done") {
+        for (const cb of _chainDoneListeners) cb();
+        return;
+      }
+      if (event.type === "chain_continue") {
+        for (const cb of _chainContinueListeners) cb();
+        return;
+      }
+
+      // 处理自动化事件 (automation_started / automation_completed / automation_failed)
+      if (
+        event.type === "automation_started" ||
+        event.type === "automation_completed" ||
+        event.type === "automation_failed"
+      ) {
+        const listeners = _notificationListeners.get("automation/task-due");
+        if (listeners) {
+          for (const cb of listeners) cb(event);
+        }
+        return;
+      }
+
+      // 处理 token 占比通知
+      if (event.type === "context_usage") {
+        const ev = event as any;
+        for (const cb of _contextUsageListeners) {
+          cb({ currentTokens: ev.currentTokens ?? 0, maxTokens: ev.maxTokens ?? 128000 });
+        }
+        return;
+      }
+
+      // 仅分发给队首回调（FIFO），避免排队消息交叉干扰
+      if (_streamCallbacks.length > 0) {
+        _streamCallbacks[0](event);
+      }
+    }
+
+    // 非 stream 通知：分发给注册的监听器
+    const listeners = _notificationListeners.get(method);
+    if (listeners) {
+      for (const cb of listeners) cb(params);
     }
   });
 }
@@ -134,6 +264,7 @@ async function _chatInternal(
   message: string,
   onEvent: (state: StreamState) => void,
   sessionId?: string,
+  mode?: "agent" | "plan" | "chain",
 ): Promise<void> {
   const id = _randomId();
 
@@ -147,6 +278,11 @@ async function _chatInternal(
     done: false,
     error: null,
   };
+
+  // 跨轮次标记：planning 事件后，下一段 thinking 应创建新 block
+  let needNewThinkingBlock = false;
+  // 跨轮次标记：planning 事件后，下一段 text 应创建新 block（防止跨轮次合并）
+  let needNewTextBlock = false;
 
   const lastBlock = (type: StreamBlock["type"]) => {
     for (let i = state.blocks.length - 1; i >= 0; i--) {
@@ -162,12 +298,13 @@ async function _chatInternal(
         break;
 
       case "thinking_delta": {
-        const prev = lastBlock("thinking");
+        const prev = needNewThinkingBlock ? null : lastBlock("thinking");
         if (prev && prev.type === "thinking") {
           prev.content += event.content ?? "";
         } else {
           state.blocks.push({ type: "thinking", content: event.content ?? "" });
         }
+        needNewThinkingBlock = false;
         state.status = "thinking";
         break;
       }
@@ -186,12 +323,13 @@ async function _chatInternal(
       case "text_delta": {
         const content = event.content ?? "";
         if (!content) break;
-        const prev = lastBlock("text");
+        const prev = needNewTextBlock ? null : lastBlock("text");
         if (prev && prev.type === "text") {
           prev.content += content;
         } else {
           state.blocks.push({ type: "text", content });
         }
+        needNewTextBlock = false;
         break;
       }
 
@@ -224,6 +362,16 @@ async function _chatInternal(
         state.status = "executing";
         break;
 
+      case "tool_progress": {
+        const progBlock = state.blocks.find(
+          (b) => b.type === "tool" && b.call.id === event.callId,
+        ) as { type: "tool"; call: ToolCallState } | undefined;
+        if (progBlock) {
+          progBlock.call.preview = event.preview;
+        }
+        break;
+      }
+
       case "tool_result": {
         state.pendingApproval = undefined;
         const block = state.blocks.find(
@@ -240,11 +388,19 @@ async function _chatInternal(
               }
             : { success: false, output: "", error: "no result" };
         }
+        // 通知文件变更（agent 编辑/写入文件后自动在编辑器中打开）
+        if (event.result?.diff?.file_path && !event.result?.error) {
+          for (const cb of _fileChangedListeners) {
+            cb(event.result.diff.file_path);
+          }
+        }
         break;
       }
 
       case "planning":
         state.status = "planning";
+        needNewThinkingBlock = true;
+        needNewTextBlock = true;
         break;
 
       case "approval_needed":
@@ -256,34 +412,103 @@ async function _chatInternal(
         };
         break;
 
+      // SubAgent 探索事件
+      case "subagent_start": {
+        const ev = event as any;
+        // 查找匹配的 tool call block（可能尚未创建，也可能已通过 tool_call 事件创建）
+        let block = state.blocks.find(
+          (b) => b.type === "tool" && b.call.id === ev.callId,
+        ) as { type: "tool"; call: ToolCallState } | undefined;
+        if (block) {
+          block.call.subAgentPrompt = ev.prompt ?? "";
+          block.call.trace = [];
+          block.call.status = "running";
+        }
+        break;
+      }
+
+      case "subagent_delta": {
+        const ev = event as any;
+        const block = state.blocks.find(
+          (b) => b.type === "tool" && b.call.id === ev.callId,
+        ) as { type: "tool"; call: ToolCallState } | undefined;
+        if (block && ev.trace) {
+          if (!block.call.trace) block.call.trace = [];
+          block.call.trace.push(ev.trace as SubAgentTraceEntry);
+        }
+        break;
+      }
+
+      case "subagent_end": {
+        const ev = event as any;
+        const block = state.blocks.find(
+          (b) => b.type === "tool" && b.call.id === ev.callId,
+        ) as { type: "tool"; call: ToolCallState } | undefined;
+        if (block) {
+          // 子Agent 完成，但状态由后续的 tool_result 事件标记为 completed
+          // 这里仅记录结论文本
+          if (!block.call.result) {
+            block.call.result = { success: true, output: ev.conclusion ?? "" };
+          } else {
+            block.call.result.output = ev.conclusion ?? "";
+          }
+        }
+        break;
+      }
+
+      case "subagent_text": {
+        const ev = event as any;
+        const block = state.blocks.find(
+          (b) => b.type === "tool" && b.call.id === ev.callId,
+        ) as { type: "tool"; call: ToolCallState } | undefined;
+        if (block) {
+          block.call.streamText = (block.call.streamText ?? "") + (ev.content ?? "");
+        }
+        break;
+      }
+
       case "done":
         state.done = true;
-        _streamCallbacks.delete(cb);
+        // 先调 onEvent（让 sending 重置），再清理队列
+        if (_activeChatId === id) {
+          onEvent(structuredClone(state));
+          _activeChatId = null;
+        }
+        _streamCallbacks = _streamCallbacks.filter((c) => c !== cb);
         break;
 
       case "error":
         state.error = event.message ?? "Unknown error";
         state.done = true;
-        _streamCallbacks.delete(cb);
+        if (_activeChatId === id) {
+          onEvent(structuredClone(state));
+          _activeChatId = null;
+        }
+        _streamCallbacks = _streamCallbacks.filter((c) => c !== cb);
         break;
     }
 
-    onEvent(structuredClone(state));
+    // 仅当这是活跃消息时，才推送 UI 更新
+    if (_activeChatId === id) {
+      onEvent(structuredClone(state));
+    }
   };
 
-  _streamCallbacks.add(cb);
+  _activeChatId = id;
+  _streamCallbacks.push(cb);
 
   try {
     const result = (await agent.request("agent/chat", {
       message,
       sessionId: sessionId ?? "default",
       workspaceRoot: _workspaceRoot || undefined,
+      mode: mode ?? "agent",
     })) as { error?: string };
 
     if (result && typeof result.error === "string" && !state.done) {
       state.error = result.error;
       state.done = true;
-      _streamCallbacks.delete(cb);
+      _streamCallbacks = _streamCallbacks.filter((c) => c !== cb);
       onEvent(structuredClone(state));
     }
   } catch (e) {
@@ -291,7 +516,7 @@ async function _chatInternal(
     if (!state.done) {
       state.error = msg;
       state.done = true;
-      _streamCallbacks.delete(cb);
+      _streamCallbacks = _streamCallbacks.filter((c) => c !== cb);
       onEvent(structuredClone(state));
     }
   } finally {
@@ -300,6 +525,14 @@ async function _chatInternal(
     notifyQueueChange();
   }
 }
+
+/** 前端 Todo 类型 (匹配后端 TodoItem) */
+export type TodoItem = {
+  id: string;
+  content: string;
+  status: "pending" | "in_progress" | "completed" | "cancelled";
+  dependencies?: string[];
+};
 
 export const agent = {
   /** 发送 JSON-RPC 请求 */
@@ -310,10 +543,10 @@ export const agent = {
   /** 启动流式监听 */
   listenStream(callback: (event: StreamEvent) => void): () => void {
     ensureGlobalListener();
-    _streamCallbacks.add(callback);
+    _streamCallbacks.push(callback);
     return () => {
-      _streamCallbacks.delete(callback);
-      if (_streamCallbacks.size === 0 && _listenerCleanup) {
+      _streamCallbacks = _streamCallbacks.filter((c) => c !== callback);
+      if (_streamCallbacks.length === 0 && _listenerCleanup) {
         _listenerCleanup();
         _listenerCleanup = null;
       }
@@ -328,8 +561,9 @@ export const agent = {
     message: string,
     onEvent: (state: StreamState) => void,
     sessionId?: string,
+    mode?: "agent" | "plan" | "chain",
   ): Promise<void> {
-    await _chatInternal(message, onEvent, sessionId);
+    await _chatInternal(message, onEvent, sessionId, mode);
   },
 
   /**
@@ -344,6 +578,11 @@ export const agent = {
   setWorkspace(root: string): void {
     _workspaceRoot = root;
     this.request("workspace/change", { root }).catch(() => {});
+  },
+
+  /** 获取当前工作目录 */
+  getWorkspace(): string {
+    return _workspaceRoot;
   },
 
   /** 是否正在活跃（处理 turn 中） */
@@ -363,6 +602,7 @@ export const agent = {
 
   /** 停止当前请求 + 清空队列 */
   async stopChat(): Promise<void> {
+    _activeChatId = null;
     await agent.request("chat/abort");
   },
 
@@ -390,6 +630,45 @@ export const agent = {
     return () => _indexingListeners.delete(callback);
   },
 
+  /** 监听 CodeSearch 索引进度变化 */
+  onCodeIndexingChange(callback: (status: { phase: string; percent: number; currentFile?: string; model?: { source: string; name: string } }) => void): () => void {
+    ensureGlobalListener();
+    _codeIndexingListeners.add(callback);
+    return () => _codeIndexingListeners.delete(callback);
+  },
+
+  /** 查询指定项目的 CodeSearch 索引状态 */
+  async codeIndexStatus(projectPath: string): Promise<{
+    exists: boolean;
+    models: string[];
+    lastIndexed: string | null;
+    chunkCount: number;
+    indexing: boolean;
+  }> {
+    return this.request("code-index/status", { projectPath }) as Promise<{
+      exists: boolean;
+      models: string[];
+      lastIndexed: string | null;
+      chunkCount: number;
+      indexing: boolean;
+    }>;
+  },
+
+  /** 强制重建当前工作区的 CodeSearch 索引 */
+  async rebuildCodeIndex(): Promise<{ ok: boolean }> {
+    return this.request("code-index/rebuild") as Promise<{ ok: boolean }>;
+  },
+
+  /** 增量更新当前工作区的 CodeSearch 索引 */
+  async updateCodeIndex(): Promise<{ ok: boolean }> {
+    return this.request("code-index/update") as Promise<{ ok: boolean }>;
+  },
+
+  /** 删除指定项目的 CodeSearch 索引文件 */
+  async deleteCodeIndex(projectPath: string): Promise<{ ok: boolean }> {
+    return this.request("code-index/delete", { projectPath }) as Promise<{ ok: boolean }>;
+  },
+
   /** 健康检查 */
   async health(): Promise<{ status: string; version: string }> {
     return this.request("health") as Promise<{ status: string; version: string }>;
@@ -406,13 +685,15 @@ export const agent = {
 
   async createSession(
     workspaceRoot?: string,
+    compressionMode?: "async" | "sync",
   ): Promise<{
     sessionId: string;
     state: string;
     workspaceRoot?: string;
+    compressionMode?: string;
     createdAt: number;
   }> {
-    return this.request("session/create", { workspaceRoot }) as Promise<any>;
+    return this.request("session/create", { workspaceRoot, compressionMode }) as Promise<any>;
   },
 
   async listSessions(workspaceRoot?: string): Promise<{
@@ -421,6 +702,7 @@ export const agent = {
       state: string;
       workspaceRoot?: string;
       title?: string;
+      compressionMode?: string;
       createdAt: number;
     }>;
   }> {
@@ -458,4 +740,171 @@ export const agent = {
   async rejectTool(): Promise<void> {
     await this.request("tool/reject");
   },
+
+  // ==========================================================
+  // 文件操作
+  // ==========================================================
+
+  /** Undo 文件变更：回退到编辑前的原始内容 */
+  async revertFile(filePath: string, originalContent: string): Promise<void> {
+    await this.request("file/revert", { file_path: filePath, original_content: originalContent });
+  },
+
+  // ==========================================================
+  // Plan 操作
+  // ==========================================================
+
+  /** 查询 Plan 状态 */
+  async planStatus(sessionId: string): Promise<{ exists: boolean; plan: any; path: string }> {
+    return this.request("plan/status", { sessionId }) as Promise<any>;
+  },
+
+  /** 查询 Todo 列表状态 */
+  async todoStatus(sessionId: string): Promise<{ todos: TodoItem[] }> {
+    return this.request("todo/status", { sessionId }) as Promise<any>;
+  },
+
+  /** 执行计划 */
+  async executePlan(sessionId: string): Promise<{ turnId: string; planPath: string }> {
+    return this.request("plan/execute", { sessionId }) as Promise<any>;
+  },
+
+  /** 监听 Plan 生成事件 */
+  onPlanGenerated(callback: (event: any) => void): () => void {
+    _planGeneratedListeners.add(callback);
+    return () => _planGeneratedListeners.delete(callback);
+  },
+
+  /** 监听 Plan 步骤更新事件 */
+  onPlanUpdate(callback: (event: any) => void): () => void {
+    _planUpdateListeners.add(callback);
+    return () => _planUpdateListeners.delete(callback);
+  },
+
+  /** 监听 Todo 列表更新事件 (todo_update) */
+  onTodoUpdate(callback: (todos: TodoItem[]) => void): () => void {
+    _todoUpdateListeners.add(callback);
+    return () => _todoUpdateListeners.delete(callback);
+  },
+
+  /** 监听 token 占比事件 (context_usage) */
+  onContextUsage(callback: (usage: { currentTokens: number; maxTokens: number }) => void): () => void {
+    _contextUsageListeners.add(callback);
+    return () => _contextUsageListeners.delete(callback);
+  },
+
+  /** 监听 agent 文件变更（EditFile/WriteFile 完成后自动打开文件） */
+  onFileChanged(callback: (filePath: string) => void): () => void {
+    _fileChangedListeners.add(callback);
+    return () => _fileChangedListeners.delete(callback);
+  },
+
+  // ==========================================================
+  // Chain 操作
+  // ==========================================================
+
+  /** 添加任务到链队列 */
+  async chainAdd(sessionId: string, tasks: Array<{ name: string; description: string; supplement?: string }>): Promise<{ chain: ChainState }> {
+    return this.request("chain/add", { sessionId, tasks }) as Promise<any>;
+  },
+
+  /** 删除链队列中的任务 */
+  async chainDelete(sessionId: string, taskId: string): Promise<{ chain: ChainState }> {
+    return this.request("chain/delete", { sessionId, taskId }) as Promise<any>;
+  },
+
+  /** 查询链队列状态 */
+  async chainStatus(sessionId: string): Promise<{ chain: ChainState }> {
+    return this.request("chain/status", { sessionId }) as Promise<any>;
+  },
+
+  /** 清空链队列 */
+  async chainClear(sessionId: string): Promise<{ cleared: boolean }> {
+    return this.request("chain/clear", { sessionId }) as Promise<any>;
+  },
+
+  /** 推进链队列到下一个任务 */
+  async chainAdvance(sessionId: string): Promise<{ task: ChainTask | null; chain: ChainState }> {
+    return this.request("chain/advance", { sessionId }) as Promise<any>;
+  },
+
+  /** 监听链队列推进事件 (chain_next) */
+  onChainNext(callback: (event: { task: ChainTask; index: number; total: number }) => void): () => void {
+    _chainNextListeners.add(callback);
+    return () => _chainNextListeners.delete(callback);
+  },
+
+  /** 监听链队列完成事件 (chain_done) */
+  onChainDone(callback: () => void): () => void {
+    _chainDoneListeners.add(callback);
+    return () => _chainDoneListeners.delete(callback);
+  },
+
+  /** 监听链队列继续事件 (chain_continue — 还有更多任务) */
+  onChainContinue(callback: () => void): () => void {
+    _chainContinueListeners.add(callback);
+    return () => _chainContinueListeners.delete(callback);
+  },
+
+  /** 监听任意后端通知（如 automation/task-due） */
+  onNotification(method: string, callback: (params: any) => void): () => void {
+    ensureGlobalListener();
+    let set = _notificationListeners.get(method);
+    if (!set) {
+      set = new Set();
+      _notificationListeners.set(method, set);
+    }
+    set.add(callback);
+    return () => {
+      set?.delete(callback);
+      if (set?.size === 0) _notificationListeners.delete(method);
+    };
+  },
 };
+
+// ==========================================================
+// Model 配置管理
+// ==========================================================
+
+export type ModelConfig = {
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+};
+
+const MODELS_KEY = "udash_models";
+const ACTIVE_MODEL_KEY = "udash_active_model";
+
+/** 获取保存的所有模型列表 */
+export function getModels(): ModelConfig[] {
+  try {
+    const raw = localStorage.getItem(MODELS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 保存模型列表 */
+export function saveModels(models: ModelConfig[]): void {
+  localStorage.setItem(MODELS_KEY, JSON.stringify(models));
+}
+
+/** 获取当前激活的模型名 */
+export function getActiveModel(): string | null {
+  return localStorage.getItem(ACTIVE_MODEL_KEY);
+}
+
+/** 设置当前激活的模型名 */
+export function setActiveModel(name: string): void {
+  localStorage.setItem(ACTIVE_MODEL_KEY, name);
+}
+
+/** 应用指定模型配置到后端 */
+export async function applyModelConfig(model: ModelConfig): Promise<void> {
+  await agent.request("config/set", {
+    baseUrl: model.baseUrl,
+    apiKey: model.apiKey,
+    model: model.name,
+  });
+}

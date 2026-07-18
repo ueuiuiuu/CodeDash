@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Fragment } from "react";
 import {
   agent,
   type StreamState,
@@ -6,19 +6,46 @@ import {
   type ToolCallState,
   type ToolDiff,
   type QueuedItem,
+  type TodoItem,
+  type ChainState,
+  type ChainTask,
+  getModels,
+  getActiveModel,
+  setActiveModel,
+  applyModelConfig,
+  type ModelConfig,
 } from "../store/agent";
 import MarkdownView from "./MarkdownView";
+import FileChangeBar, { type FileChangeItem } from "./FileChangeBar";
+import { hasPlanStructure } from "./PlanMessageCard";
+import ChatOverviewBar, { ChatOverviewPreview } from "./ChatOverviewBar";
+import PlanTodos from "./PlanTodos";
+import ChainPanel from "./ChainPanel";
+import ExploreCard from "./ExploreCard";
+import PreviewPanel from "./PreviewPanel";
+import { editorStore } from "../store/editor";
+import { notifyTaskComplete } from "../utils/notifications";
 
 // ---- 聊天消息类型 ----
 
 type ChatMessage = {
   role: "user" | "assistant" | "error";
   blocks: StreamBlock[];
+  hidden?: boolean;
 };
 
 type Props = {
   currentSessionId?: string;
   onRefreshTree?: () => void;
+  onOpenDiff?: (diff: ToolDiff) => void;
+  onBrowserNavigate?: (url: string) => void;
+  pendingInput?: string | null;
+  onClearPending?: () => void;
+  pendingFullMessage?: string | null;
+  onClearFullMessage?: () => void;
+  pendingAutoSend?: string | null;
+  onClearAutoSend?: () => void;
+  browserFollow?: boolean;
 };
 
 // ---- 工具名称 → 中文短标签 ----
@@ -30,6 +57,7 @@ const TOOL_LABELS: Record<string, string> = {
   WriteFile: "写入文件",
   Glob: "搜索文件",
   Grep: "搜索内容",
+  WebFetch: "抓取网页",
 };
 
 function toolLabel(name: string): string {
@@ -106,10 +134,11 @@ function DiffView({ diff }: { diff: ToolDiff }) {
   );
 }
 
-// ---- 子组件：工具行（Cursor 风格）+ diff ----
-
+// ---- 子组件：工具行（结果内联展示） ----
+// pending/running: 仅显示状态行
+// completed/error: 结果直接内联展示（默认展开，可点击收起）
 function ToolCallLine({ tc }: { tc: ToolCallState }) {
-  const [open, setOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const done = tc.status === "completed" || tc.status === "error";
 
   const icon =
@@ -122,26 +151,39 @@ function ToolCallLine({ tc }: { tc: ToolCallState }) {
           : "○";
   const summary = toolSummary(tc.name, tc.arguments);
   const hasDiff = tc.result?.diff != null;
+  const resultText = tc.result?.output || tc.result?.error || "";
 
   return (
     <div className={`tl-line ${tc.status}`}>
       <div
         className="tl-header"
-        onClick={() => done && setOpen(!open)}
+        onClick={() => done && setCollapsed(!collapsed)}
       >
         <span className="tl-icon">{icon}</span>
         <span className="tl-name">{toolLabel(tc.name)}</span>
         {summary && <span className="tl-arg">{summary}</span>}
-        {done && <span className="tl-toggle">{open ? "▾" : "▸"}</span>}
+        {done && <span className="tl-toggle">{collapsed ? "▸" : "▾"}</span>}
       </div>
 
-      {open && (
+      {done && !collapsed && (
         <div className="tl-result" onClick={(e) => e.stopPropagation()}>
           {hasDiff ? (
             <DiffView diff={tc.result!.diff!} />
           ) : (
-            (tc.result?.output || tc.result?.error || "").slice(0, 500)
+            resultText.slice(0, 500)
           )}
+        </div>
+      )}
+
+      {/* 工具执行中实时预览（EditFile 写入后立即显示） */}
+      {!done && tc.preview && (
+        <div
+          className="tl-result"
+          style={{ opacity: 0.85, borderLeft: "2px solid var(--accent)", paddingLeft: 8, maxHeight: 200, overflow: "auto" }}
+        >
+          <pre style={{ margin: 0, fontSize: 11, whiteSpace: "pre-wrap", wordBreak: "break-all", fontFamily: "monospace" }}>
+            {tc.preview}
+          </pre>
         </div>
       )}
     </div>
@@ -149,18 +191,31 @@ function ToolCallLine({ tc }: { tc: ToolCallState }) {
 }
 
 // ---- 子组件：Thought（可折叠推理） ----
+// isLatest=true 时自动展开，变为 false 时自动收起。
+// 用户手动点击后会记住选择，直到 isLatest 再次变化。
+function ThoughtBlock({ content, isLatest }: { content: string; isLatest: boolean }) {
+  const [open, setOpen] = useState(isLatest);
+  const [manualOverride, setManualOverride] = useState(false);
 
-function ThoughtBlock({ content }: { content: string }) {
-  const [open, setOpen] = useState(false);
-  const lines = content.split("\n").filter(Boolean);
-  const preview = lines[0] ?? content.slice(0, 80);
+  useEffect(() => {
+    // isLatest 变化时重置：跟随自动行为，清除手动标记
+    setOpen(isLatest);
+    setManualOverride(false);
+  }, [isLatest]);
+
+  const handleToggle = () => {
+    setOpen((prev) => !prev);
+    setManualOverride(true);
+  };
+
+  const preview = content.slice(0, 150).replace(/\n/g, " ");
 
   return (
     <div className="thought-block">
-      <div className="thought-header" onClick={() => setOpen(!open)}>
+      <div className="thought-header" onClick={handleToggle}>
         <span className="thought-toggle">{open ? "▼" : "▶"}</span>
         <span className="thought-label">Thought</span>
-        <span className="thought-preview">{preview}</span>
+        <span className="thought-preview" title={content.slice(0, 500)}>{preview}</span>
       </div>
       {open && <div className="thought-body">{content}</div>}
     </div>
@@ -237,24 +292,140 @@ function ApprovalCard({
   );
 }
 
-// ---- 主组件 ----
-
-export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
+export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [isActive, setIsActive] = useState(false);
+
+  // —— 语音录制（流式） ——
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voiceFlashing, setVoiceFlashing] = useState(false);
+  const voiceChunksRef = useRef<Float32Array[]>([]);
+  const voiceCtxRef = useRef<AudioContext | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceRateRef = useRef(16000);
+  const voiceLastPartialRef = useRef("");
+  const sttUnsubRef = useRef<(() => void) | null>(null);
+  const flushTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [queuedItems, setQueuedItems] = useState<QueuedItem[]>([]);
   const [currentStream, setCurrentStream] = useState<StreamState | null>(null);
   const [approving, setApproving] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [chooseMode, setChooseMode] = useState(false);
   const [indexingPhase, setIndexingPhase] = useState<string>("");
+  const [agentMode, setAgentMode] = useState<"agent" | "plan" | "chain">("agent");
+  // 记录实际用于执行 plan 的模式，区分用户手动切换 vs 内部执行
+  const executingPlanRef = useRef(false);
+  // 流输出节流 ref，降低 chain 执行时的消息渲染频率
+  const _streamThrottleRef = useRef(0);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [fileChanges, setFileChanges] = useState<FileChangeItem[]>([]);
+  const [todos, setTodos] = useState<TodoItem[]>([]);
+  const [expandedUserMsgs, setExpandedUserMsgs] = useState<Set<number>>(new Set());
+  // 浏览器导航跟随：已处理过的 tool call id 集合，避免重复导航
+  const browserNavRef = useRef<Set<string>>(new Set());
+  /** 渲染窗口大小：每页显示的 QA pair 数 */
+  const [chatRenderWindowSize, setChatRenderWindowSize] = useState(() => {
+    try {
+      const raw = localStorage.getItem("udash_settings");
+      return raw ? (JSON.parse(raw).chatRenderWindowSize ?? 8) : 8;
+    } catch { return 8; }
+  });
+  /** 当前页码：0 = 最新页，totalPages-1 = 最早页 */
+  const [currentPage, setCurrentPage] = useState(0);
+  /** 页面切换过渡中（模糊状态） */
+  const [pageTransitioning, setPageTransitioning] = useState(false);
+  /** renderItems 快照 ref，供 handleJumpToOverview 跨页跳转使用 */
+  const renderItemsRef = useRef<Array<
+    { type: "qa"; userIdx: number; assistantIdx?: number } | { type: "error"; idx: number }
+  >>([]);
+  /** overviewIdx → renderItems 索引 快照，供跨页跳转时计算目标页码 */
+  const overviewToRenderIdxRef = useRef<number[]>([]);
+  /** 当前页码快照，避免 handleJumpToOverview 的 stale closure */
+  const currentPageRef = useRef(currentPage);
+  useEffect(() => { currentPageRef.current = currentPage; });
+  /** 跨页跳转后待滚动的目标 overviewIdx */
+  const pendingJumpOverviewIdx = useRef<number | null>(null);
+  /** 防止 scroll 闭包读到 stale 的 pageTransitioning */
+  const pageTransitioningRef = useRef(false);
+  useEffect(() => { pageTransitioningRef.current = pageTransitioning; });
+  /** 自动翻页方向（非空时优先于 pendingJumpOverviewIdx） */
+  const pendingAutoPageSwitch = useRef<"newer" | "older" | null>(null);
+  /** 自动翻页冷却，防止 scroll 事件反复触发 */
+  const lastAutoSwitchTimeRef = useRef(0);
+  const [planData, setPlanData] = useState<{ title: string; status: string } | null>(null);
+  const [executingPlan, setExecutingPlan] = useState(false);
+  const [chainState, setChainState] = useState<ChainState | null>(null);
+  const [executingChain, setExecutingChain] = useState(false);
+  const [activeTab, setActiveTab] = useState<"chat" | "preview">("chat");
+  const [copyMenuAsstIdx, setCopyMenuAsstIdx] = useState<number | null>(null);
+  const [models, setModels] = useState<ModelConfig[]>([]);
+  const [activeModel, setActiveModelState] = useState<string>("");
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [ctxUsage, setCtxUsage] = useState<{ currentTokens: number; maxTokens: number } | null>(null);
+  const todoAnchorIdx = useRef<number>(-1);
+  const planMsgIndexRef = useRef<number>(-1);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatMessagesRef = useRef<HTMLDivElement>(null);
+  const [currentOverviewIdx, setCurrentOverviewIdx] = useState<number | null>(null);
+  /** 鼠标在 bar 或预览面板上都算 hover，避免闪烁 */
+  const overviewHoverCountRef = useRef(0);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewMounted, setPreviewMounted] = useState(false);
+  // 预览面板展开/收起动画延时，保持 mounted 以播放退场动画
+  useEffect(() => {
+    if (previewOpen) {
+      setPreviewMounted(true);
+    } else {
+      const t = setTimeout(() => setPreviewMounted(false), 200);
+      return () => clearTimeout(t);
+    }
+  }, [previewOpen]);
+  /** 预存的每个概览项在 .chat-messages 中的 scrollTop 值 */
+  const overviewScrollTops = useRef<number[]>([]);
+
+  const handleOverviewHoverIn = useCallback(() => {
+    overviewHoverCountRef.current++;
+    setPreviewOpen(true);
+  }, []);
+  const handleOverviewHoverOut = useCallback(() => {
+    overviewHoverCountRef.current--;
+    if (overviewHoverCountRef.current <= 0) {
+      overviewHoverCountRef.current = 0;
+      setPreviewOpen(false);
+    }
+  }, []);
+  /** 用户手动跳转后禁用自动滚底，直到滚回底部或发新消息才恢复 */
+  const autoScrollPausedRef = useRef(false);
+  /** 手动跳转后短时间内不触发"滚回底部"检测，防止 smooth 动画第一帧误判 */
+  const jumpGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bottomModeRef = useRef<HTMLDivElement>(null);
+  const modelDropdownRef = useRef<HTMLDivElement>(null);
   const onRefreshTreeRef = useRef(onRefreshTree);
+  const messagesRef = useRef(messages);
+  const agentModeRef = useRef(agentMode);
+  useEffect(() => { messagesRef.current = messages; });
+  useEffect(() => { agentModeRef.current = agentMode; }, [agentMode]);
   useEffect(() => {
     onRefreshTreeRef.current = onRefreshTree;
   });
+
+  // 初始化模型列表
+  useEffect(() => {
+    const m = getModels();
+    setModels(m);
+    const active = getActiveModel();
+    const selectedModel = active
+      ? m.find((mc) => mc.name === active)
+      : m.length > 0 ? m[0] : null;
+    if (selectedModel) {
+      setActiveModelState(selectedModel.name);
+      if (active !== selectedModel.name) setActiveModel(selectedModel.name);
+      // 启动时立即推送模型配置到后端，确保 agent-core 使用正确的 API 地址和 Key
+      applyModelConfig(selectedModel).catch(() => {});
+    }
+  }, []);
 
   // 监听队列和活跃状态
   useEffect(() => {
@@ -275,17 +446,223 @@ export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
     return u3;
   }, []);
 
+  // 监听 Plan 生成、步骤更新、Todo 更新（只注册一次，通过 messagesRef 访问最新 messages）
+  useEffect(() => {
+    const u4 = agent.onPlanGenerated((event: any) => {
+      if (event.plan) {
+        const msgs = messagesRef.current;
+        planMsgIndexRef.current = msgs.length - 2;
+        todoAnchorIdx.current = msgs.length - 2;
+        setPlanData({ title: event.plan.title, status: event.plan.status });
+        // 从 Plan 步骤自动初始化 todos
+        const steps = event.plan.steps;
+        if (steps && steps.length > 0) {
+          setTodos(steps.map((s: any, i: number) => ({
+            id: `step-${i + 1}`,
+            content: s.description ?? s.content ?? `Step ${i + 1}`,
+            status: s.status === "done" ? "completed" as const : "pending" as const,
+            dependencies: s.deps ?? s.dependencies,
+          })));
+        }
+      }
+    });
+    const u5 = agent.onPlanUpdate((event: any) => {
+      // 非 Plan / Chain 模式且非执行中 → 忽略旧 plan 更新
+      if (agentModeRef.current !== "plan" && agentModeRef.current !== "chain" && !executingPlanRef.current) return;
+      if (event.plan) {
+        setPlanData({ title: event.plan.title, status: event.plan.status });
+        // 同步更新 todos（当 plan.md 被 EditFile 更新时触发）
+        // 注意：仅当 todo 尚未有更细粒度的状态时才覆盖
+        const steps = event.plan.steps;
+        if (steps && steps.length > 0) {
+          setTodos((prevTodos) => {
+            const prevMap = new Map(prevTodos.map((t) => [t.id, t]));
+            return steps.map((s: any, i: number) => {
+              const id = `step-${i + 1}`;
+              const prev = prevMap.get(id);
+              const newStatus = s.status === "done" ? "completed" as const : "pending" as const;
+              // 保留更细粒度的 in_progress 状态，不让 plan_step 的 pending 覆盖
+              const actualStatus = prev?.status === "in_progress" && newStatus === "pending"
+                ? "in_progress" as const
+                : newStatus;
+              return {
+                id,
+                content: s.description ?? s.content ?? `Step ${i + 1}`,
+                status: actualStatus,
+                dependencies: s.deps ?? s.dependencies,
+              };
+            });
+          });
+        }
+      }
+    });
+    const u6 = agent.onTodoUpdate((updatedTodos: TodoItem[]) => {
+      // 非 Plan / Chain 模式且非执行中 → 忽略 todo 更新
+      if (agentModeRef.current !== "plan" && agentModeRef.current !== "chain" && !executingPlanRef.current) return;
+      setTodos(updatedTodos);
+      // 记录 todos 应锚定到当前最后一个 user 消息位置
+      if (updatedTodos.length > 0 && todoAnchorIdx.current < 0) {
+        const msgs = messagesRef.current;
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          if (msgs[i].role === "user") {
+            todoAnchorIdx.current = i;
+            break;
+          }
+        }
+      }
+    });
+    const u7 = agent.onContextUsage((usage) => {
+      setCtxUsage(usage);
+    });
+    const u8 = agent.onChainNext((evt) => {
+      setChainState((prev) => {
+        if (!prev) return prev;
+        const updated = {
+          ...prev,
+          tasks: prev.tasks.map((t) =>
+            t.id === evt.task.id
+              ? { ...t, status: "in_progress" as const, name: evt.task.name, description: evt.task.description }
+              : t,
+          ),
+          currentIndex: evt.index,
+        };
+        return updated;
+      });
+    });
+    const u9 = agent.onChainDone(() => {
+      setExecutingChain(false);
+      setChainState((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          tasks: prev.tasks.map((t) =>
+            t.status === "in_progress" ? { ...t, status: "completed" as const } : t,
+          ),
+        };
+      });
+    });
+    const u10 = agent.onChainContinue(() => {
+      // 链队列还有更多任务，保持 executingChain 为 true
+    });
+    return () => { u4(); u5(); u6(); u7(); u8(); u9(); u10(); };
+  }, []);
+
   useEffect(() => {
     setMessages([]);
     setCurrentStream(null);
     setSending(false);
     setApproving(false);
+    setTodos([]);
+    setPlanData(null);
+    setExpandedUserMsgs(new Set());
+    // 重新读取 render window size（可能被 Settings 更新了），同步到 loadedCount
+    let windowSize = 8;
+    try {
+      const raw = localStorage.getItem("udash_settings");
+      windowSize = raw ? (JSON.parse(raw).chatRenderWindowSize ?? 8) : 8;
+      setChatRenderWindowSize(windowSize);
+    } catch {}
+    setCurrentPage(0);
+    todoAnchorIdx.current = -1;
+    todoAnchorIdx.current = -1;
+    planMsgIndexRef.current = -1;
+    // 重置概览相关状态，避免旧会话的滚动状态污染新会话
+    autoScrollPausedRef.current = false;
+    overviewScrollTops.current = [];
+    overviewHoverCountRef.current = 0;
+    setCurrentOverviewIdx(null);
+    setPreviewOpen(false);
+    setPreviewMounted(false);
 
     // 加载会话历史
     if (currentSessionId) {
       loadHistory(currentSessionId);
     }
   }, [currentSessionId]);
+
+  // 监听 Settings 变更，重新读取纯前端配置（如 chatRenderWindowSize）
+  useEffect(() => {
+    const handler = () => {
+      try {
+        const raw = localStorage.getItem("udash_settings");
+        const size = raw ? (JSON.parse(raw).chatRenderWindowSize ?? 8) : 8;
+        setChatRenderWindowSize(size);
+        setCurrentPage(0); // 窗口大小变了，回到最新页
+      } catch {}
+    };
+    window.addEventListener("udash-settings-saved", handler);
+    return () => window.removeEventListener("udash-settings-saved", handler);
+  }, []);
+
+  // 自动翻页：blur 过渡完成后，滚动到页面顶部/底部
+  // 优先 pendingAutoPageSwitch（自动翻页），其次 pendingJumpOverviewIdx（overview bar 点击）
+  useLayoutEffect(() => {
+    if (pageTransitioning) return;
+    const container = chatMessagesRef.current;
+    if (!container) return;
+
+    // ----- 自动翻页 -----
+    const autoDir = pendingAutoPageSwitch.current;
+    pendingAutoPageSwitch.current = null;
+    if (autoDir) {
+      pendingJumpOverviewIdx.current = null; // 清理，避免干扰
+      if (autoDir === "newer") {
+        container.scrollTo({ top: 0, behavior: "auto" });
+      } else {
+        container.scrollTo({ top: container.scrollHeight - container.clientHeight, behavior: "auto" });
+      }
+      return;
+    }
+  }, [pageTransitioning]);
+
+  // overview bar 跳转：跨页时 currentPage 变化后触发，瞬时定位到目标元素
+  useLayoutEffect(() => {
+    const targetIdx = pendingJumpOverviewIdx.current;
+    if (targetIdx == null) return;
+    // 自动翻页进行中则不处理
+    if (pendingAutoPageSwitch.current) return;
+
+    pendingJumpOverviewIdx.current = null;
+    const container = chatMessagesRef.current;
+    if (!container) return;
+
+    const el = container.querySelector<HTMLElement>(`[data-overview-idx="${targetIdx}"]`);
+    if (el) {
+      // 临时取消 sticky 获取文档流中的真实位置，计算准确的 scrollTop
+      const prevPos = el.style.position;
+      el.style.position = "static";
+      const er = el.getBoundingClientRect();
+      el.style.position = prevPos;
+      const cr = container.getBoundingClientRect();
+      container.scrollTo({ top: container.scrollTop + er.top - cr.top, behavior: "instant" });
+    }
+  }, [currentPage]);
+
+  // 接收来自编辑器选区的 "Add to Chat" 内容（追加模式）
+  useEffect(() => {
+    if (pendingInput != null && pendingInput !== "") {
+      setInput((prev) => (prev ? prev + "\n" + pendingInput : pendingInput));
+      onClearPending?.();
+    }
+  }, [pendingInput]);
+
+  // 存储完整消息（追加模式，用户看到精简版，发送时替换为完整版）
+  const fullMessageRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (pendingFullMessage != null && pendingFullMessage !== "") {
+      fullMessageRef.current = fullMessageRef.current
+        ? fullMessageRef.current + "\n\n" + pendingFullMessage
+        : pendingFullMessage;
+      onClearFullMessage?.();
+    }
+  }, [pendingFullMessage]);
+
+  // 用户手动清空输入框时，同步清空完整消息
+  useEffect(() => {
+    if (input === "" && fullMessageRef.current) {
+      fullMessageRef.current = null;
+    }
+  }, [input]);
 
   async function loadHistory(sessionId: string) {
     try {
@@ -313,22 +690,234 @@ export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
               });
             }
           }
-          msgs.push({ role: "assistant", blocks });
+          // 合并到上一个 assistant 消息（tool loop 产生多个连续 assistant）
+          const last = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+          if (last && last.role === "assistant") {
+            last.blocks.push(...blocks);
+          } else {
+            msgs.push({ role: "assistant", blocks });
+          }
         }
       }
       if (msgs.length > 0) {
         setMessages(msgs);
+      }
+
+      // 从磁盘恢复 todos
+      try {
+        const todoStatus = await agent.todoStatus(sessionId);
+        if (todoStatus?.todos && todoStatus.todos.length > 0) {
+          setTodos(todoStatus.todos);
+        }
+      } catch {
+        // todos 恢复失败不影响
       }
     } catch {
       // 历史加载失败不影响
     }
   }
 
+  // 构建概览条数据：从 messages 中提取用户消息文本（跳过 hidden）
+  const overviewItems = useMemo(() => {
+    const items: Array<{ userText: string }> = [];
+    for (let i = 0; i < messages.length; i++) {
+      const msg = messages[i];
+      if (msg.role === "user" && !msg.hidden) {
+        const text = msg.blocks[0]?.type === "text" ? msg.blocks[0].content : "";
+        items.push({ userText: text });
+      }
+    }
+    return items;
+  }, [messages]);
+
+  // 滚动时找出最靠近容器顶部的消息索引（只高亮一个）
+  useEffect(() => {
+    const container = chatMessagesRef.current;
+    if (!container) return;
+
+    const update = () => {
+      const tops = overviewScrollTops.current;
+      if (tops.length === 0) return;
+      const scrollTop = container.scrollTop;
+      let closestIdx: number | null = null;
+      let closestDist = Infinity;
+      for (let i = 0; i < tops.length; i++) {
+        const top = tops[i];
+        if (top === undefined) continue; // 跳过稀疏数组的空槽
+        const dist = Math.abs(top - scrollTop);
+        if (dist < closestDist) {
+          closestDist = dist;
+          closestIdx = i;
+        }
+      }
+      if (closestIdx != null) {
+        setCurrentOverviewIdx((prev) => prev !== closestIdx ? closestIdx : prev);
+      }
+    };
+
+    container.addEventListener("scroll", update, { passive: true });
+    update();
+
+    return () => container.removeEventListener("scroll", update);
+  }, []);
+  // 计算 overviewScrollTops，并同步更新 currentOverviewIdx
+  // 注意：data-overview-idx 挂在 position:sticky 的元素上，粘滞时
+  // getBoundingClientRect().top 会偏移。这里临时取消 sticky 读位置再恢复。
+  useEffect(() => {
+    const container = chatMessagesRef.current;
+    if (!container || overviewItems.length === 0) return;
+
+    const raf = requestAnimationFrame(() => {
+      const items = container.querySelectorAll<HTMLElement>("[data-overview-idx]");
+      // 用 data-overview-idx 作为稀疏数组索引，而非 DOM 顺序 push
+      const tops: number[] = [];
+      const cr = container.getBoundingClientRect();
+      for (let i = 0; i < items.length; i++) {
+        const el = items[i];
+        const idxAttr = el.getAttribute("data-overview-idx");
+        const idx = idxAttr != null ? parseInt(idxAttr, 10) : -1;
+        if (idx < 0) continue;
+        // 临时去掉 sticky，让 getBoundingClientRect 返回文档流中的真实位置
+        const prevPos = el.style.position;
+        el.style.position = "static";
+        const er = el.getBoundingClientRect();
+        el.style.position = prevPos;
+        tops[idx] = container.scrollTop + er.top - cr.top;
+      }
+      overviewScrollTops.current = tops;
+
+      // ★ 同步更新 currentOverviewIdx，确保概览高亮与当前位置一致
+      if (items.length > 0) {
+        const scrollTop = container.scrollTop;
+        let closestIdx: number | null = null;
+        let closestDist = Infinity;
+        for (let i = 0; i < tops.length; i++) {
+          const top = tops[i];
+          if (top === undefined) continue; // 跳过稀疏数组的空槽
+          const dist = Math.abs(top - scrollTop);
+          if (dist < closestDist) {
+            closestDist = dist;
+            closestIdx = i;
+          }
+        }
+        if (closestIdx != null) {
+          setCurrentOverviewIdx((prev) => prev !== closestIdx ? closestIdx : prev);
+        }
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [overviewItems, messages.length, currentPage]);
+
+  // 监听用户手动滚动：离开底部时暂停自动跟随，滚回底部时恢复
+  // 同时检测滚动边界，自动翻页
+  useEffect(() => {
+    const container = chatMessagesRef.current;
+    if (!container) return;
+    let wasAtBottom = true;
+
+    const onScroll = () => {
+      const { scrollTop, scrollHeight, clientHeight } = container;
+      const atBottom = scrollHeight - scrollTop - clientHeight < 30;
+
+      if (atBottom && !wasAtBottom) {
+        autoScrollPausedRef.current = false;
+      } else if (!atBottom && wasAtBottom) {
+        autoScrollPausedRef.current = true;
+      }
+      wasAtBottom = atBottom;
+
+      // ★ 自动翻页：滚动超出当前页边界时切换到相邻页
+      if (pageTransitioningRef.current) return;
+      const now = Date.now();
+      if (now - lastAutoSwitchTimeRef.current < 600) return;
+
+      const ri = renderItemsRef.current;
+      const pSize = chatRenderWindowSize;
+      const totalPages = Math.max(1, Math.ceil(ri.length / pSize));
+      const curPage = currentPageRef.current;
+
+      // 顶部→更旧页（page+1），底部→更新页（page-1）
+      let targetPage: number | null = null;
+      let autoDir: "newer" | "older" | null = null;
+
+      if (scrollTop <= 5 && curPage < totalPages - 1) {
+        targetPage = curPage + 1;
+        autoDir = "older";
+      } else if (scrollHeight - scrollTop - clientHeight <= 5 && curPage > 0) {
+        targetPage = curPage - 1;
+        autoDir = "newer";
+      }
+
+      if (targetPage == null || autoDir == null) return;
+
+      lastAutoSwitchTimeRef.current = now;
+      pageTransitioningRef.current = true;
+      pendingAutoPageSwitch.current = autoDir;
+      autoScrollPausedRef.current = true;
+      setPageTransitioning(true);
+      setTimeout(() => {
+        setCurrentPage(targetPage);
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            setPageTransitioning(false);
+            pageTransitioningRef.current = false;
+          });
+        });
+      }, 200);
+    };
+
+    container.addEventListener("scroll", onScroll, { passive: true });
+    return () => container.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // 跳转到指定消息 — overview bar 点击
+  // 跨页：直接切换页面，由 useLayoutEffect([currentPage]) 负责瞬时定位 + flash 动画
+  // 同页：瞬时滚动 + flash 动画
+  const handleJumpToOverview = useCallback((overviewIdx: number) => {
+    pendingAutoPageSwitch.current = null; // 用户点击优先，清除自动翻页
+    const container = chatMessagesRef.current;
+    if (!container) return;
+
+    const mapping = overviewToRenderIdxRef.current;
+    const targetRenderIdx = mapping[overviewIdx];
+    if (targetRenderIdx == null || targetRenderIdx < 0) return;
+
+    const ri = renderItemsRef.current;
+    const pSize = chatRenderWindowSize;
+    const targetPage = Math.floor((ri.length - 1 - targetRenderIdx) / pSize);
+    const curPage = currentPageRef.current;
+
+    autoScrollPausedRef.current = true;
+
+    if (targetPage !== curPage) {
+      // 跨页：记录目标 overviewIdx，切页后由 useLayoutEffect([currentPage]) 瞬时定位
+      pendingJumpOverviewIdx.current = overviewIdx;
+      setCurrentPage(targetPage);
+    } else {
+      // 同页：直接瞬时跳转
+      const top = overviewScrollTops.current[overviewIdx];
+      if (top != null) {
+        container.scrollTo({ top, behavior: "instant" });
+      } else {
+        // fallback：元素不存在于预存中，用 DOM 定位
+        const el = container.querySelector<HTMLElement>(`[data-overview-idx="${overviewIdx}"]`);
+        if (el) {
+          const prevPos = el.style.position;
+          el.style.position = "static";
+          const er = el.getBoundingClientRect();
+          el.style.position = prevPos;
+          const cr = container.getBoundingClientRect();
+          container.scrollTo({ top: container.scrollTop + er.top - cr.top, behavior: "instant" });
+        }
+      }
+    }
+  }, [chatRenderWindowSize]);
+
   const handleApprove = useCallback(async () => {
     setApproving(true);
     try {
-      await agent.approveTool();
-    } catch (e) {
+        await agent.approveTool();
+      } catch (e) {
       console.error("approve failed", e);
     } finally {
       setApproving(false);
@@ -347,18 +936,187 @@ export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
   }, []);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (autoScrollPausedRef.current) return;
+    // 用 rAF 确保 DOM 布局已更新
+    requestAnimationFrame(() => {
+      // ★ 二次检查：防止 rAF 回调在 overview 跳转后才执行，产生滚动冲突
+      if (autoScrollPausedRef.current) return;
+      chatEndRef.current?.scrollIntoView({ behavior: "auto" });
+    });
   }, [messages, currentStream]);
 
-  const handleSend = useCallback(async () => {
-    if (!input.trim()) return;
+  // —— 语音录制 ————————————————————————————————————————
+
+  /** 将 Float32Array 重采样为 16kHz Int16 PCM，返回 base64 */
+  function pcmToBase64(samples: Float32Array, srcRate: number): string {
+    if (srcRate === 16000) {
+      // 无需重采样，直接转 Int16
+      const i16 = new Int16Array(samples.length);
+      for (let i = 0; i < samples.length; i++) {
+        i16[i] = Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32768)));
+      }
+      return bufferToBase64(i16.buffer);
+    }
+    // 线性重采样到 16kHz
+    const ratio = srcRate / 16000;
+    const outLen = Math.floor(samples.length / ratio);
+    const i16 = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const srcIdx = i * ratio;
+      const i0 = Math.floor(srcIdx);
+      const i1 = Math.min(i0 + 1, samples.length - 1);
+      const frac = srcIdx - i0;
+      const val = samples[i0] * (1 - frac) + samples[i1] * frac;
+      i16[i] = Math.max(-32768, Math.min(32767, Math.round(val * 32768)));
+    }
+    return bufferToBase64(i16.buffer);
+  }
+
+  function bufferToBase64(buf: ArrayBuffer): string {
+    const bytes = new Uint8Array(buf);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+    return btoa(binary);
+  }
+
+  const startStreamingVoice = useCallback(async () => {
+    try {
+      // 1) 启动流式 worker
+      const started = await window.udash.sttStartStreaming();
+      if (!started.success) {
+        alert("无法启动语音识别: " + (started.error || "未知错误"));
+        return;
+      }
+      // 2) 订阅结果
+      voiceLastPartialRef.current = "";
+      sttUnsubRef.current?.();
+      sttUnsubRef.current = window.udash.onSttResult((result) => {
+        if (result.type === "partial" && result.text) {
+          // 替换当前 partial 文本（而非追加）
+          const prev = voiceLastPartialRef.current;
+          setInput((inp) => inp.slice(0, inp.length - prev.length) + (result.text || ""));
+          voiceLastPartialRef.current = result.text || "";
+        } else if (result.type === "final" && result.text) {
+          setInput((inp) => {
+            const prev = voiceLastPartialRef.current;
+            voiceLastPartialRef.current = "";
+            return inp.slice(0, inp.length - prev.length) + (result.text || "");
+          });
+        } else if (result.type === "error") {
+          console.warn("[Voice] 流式错误:", result.error);
+        }
+      });
+      // 3) 启动麦克风
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voiceStreamRef.current = stream;
+      const ctx = new AudioContext();
+      voiceCtxRef.current = ctx;
+      voiceRateRef.current = ctx.sampleRate;
+      voiceChunksRef.current = [];
+
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      processor.onaudioprocess = (e) => {
+        voiceChunksRef.current.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      };
+      source.connect(processor);
+      processor.connect(ctx.destination);
+
+      // 4) 周期性 flush 音频到 worker（每 150ms）
+      flushTimerRef.current = setInterval(() => {
+        const chunks = voiceChunksRef.current;
+        if (chunks.length === 0) return;
+        // 拼接并重采样
+        let totalLen = 0;
+        for (const c of chunks) totalLen += c.length;
+        const merged = new Float32Array(totalLen);
+        let off = 0;
+        for (const c of chunks) { merged.set(c, off); off += c.length; }
+        voiceChunksRef.current = []; // 清空已发送
+        // 计算音量 RMS 用于闪光
+        let sum = 0;
+        for (let i = 0; i < merged.length; i++) sum += merged[i] * merged[i];
+        const rms = Math.sqrt(sum / merged.length);
+        setVoiceFlashing(rms > 0.02);
+        // 转 16kHz Int16 base64 发送
+        const b64 = pcmToBase64(merged, voiceRateRef.current);
+        window.udash.sttSendAudio(b64).catch(() => {});
+      }, 150);
+
+      setVoiceRecording(true);
+    } catch (e: any) {
+      console.error("[Voice] 启动失败:", e.message);
+      stopStreamingVoice();
+    }
+  }, []);
+
+  const stopStreamingVoice = useCallback(() => {
+    if (flushTimerRef.current) { clearInterval(flushTimerRef.current); flushTimerRef.current = null; }
+    voiceStreamRef.current?.getTracks().forEach((t) => t.stop());
+    voiceCtxRef.current?.close();
+    voiceStreamRef.current = null;
+    voiceCtxRef.current = null;
+    voiceChunksRef.current = [];
+    setVoiceRecording(false);
+    setVoiceFlashing(false);
+    sttUnsubRef.current?.();
+    sttUnsubRef.current = null;
+    window.udash.sttStopStreaming().catch(() => {});
+  }, []);
+
+  // 清理浏览器导航跟踪（新会话时重置）
+  useEffect(() => { browserNavRef.current.clear(); }, [currentSessionId]);
+
+  // 包装流回调，注入浏览器导航跟随检测
+  const withBrowserDetect = useCallback(
+    (cb: (state: StreamState) => void): ((state: StreamState) => void) => {
+      return (state) => {
+        cb(state);
+        if (browserFollow && onBrowserNavigate) {
+          for (const b of state.blocks) {
+            if (
+              b.type === "tool" &&
+              (b.call.name === "browser_navigate" || b.call.name.startsWith("browser_")) &&
+              !browserNavRef.current.has(b.call.id)
+            ) {
+              browserNavRef.current.add(b.call.id);
+              try {
+                const args = JSON.parse(b.call.arguments);
+                if (args.url) onBrowserNavigate(args.url);
+              } catch {/* ignore parse errors */}
+            }
+          }
+        }
+      };
+    },
+    [browserFollow, onBrowserNavigate],
+  );
+
+  const handleSend = useCallback(async (forcedMsg?: string) => {
+    // 用户发送新消息，恢复自动滚底
+    autoScrollPausedRef.current = false;
+    let actualMsg = forcedMsg ?? input;
+    const fullOverride = fullMessageRef.current;
+    if (!forcedMsg && fullOverride) {
+      actualMsg = fullOverride;
+      fullMessageRef.current = null;
+      onClearFullMessage?.();
+    }
+    const userMsg = actualMsg.trim();
+    if (!userMsg) return;
     if (stopping) return;
 
-    const userMsg = input.trim();
     setInput("");
     setSending(true);
+
     // 立即显示 Thinking... 指示器，不等首事件到达
     setCurrentStream({ status: "thinking", blocks: [], done: false, error: null });
+
+    // 捕获当前消息的 assistant 索引（user 在 messages.length，assistant 在 messages.length+1）
+    const asstIdx = messages.length + 1;
+
+    // 首次提问标记（在添加消息前记录）
+    const wasFirstMsg = messages.length === 0;
 
     setMessages((prev) => [...prev, { role: "user", blocks: [{ type: "text", content: userMsg }] }]);
     setMessages((prev) => [...prev, { role: "assistant", blocks: [] }]);
@@ -366,36 +1124,43 @@ export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
     try {
       await agent.chat(
         userMsg,
-        (state) => {
+        withBrowserDetect((state) => {
           setCurrentStream(state);
           setMessages((prev) => {
             const updated = [...prev];
-            const last = updated[updated.length - 1];
-            if (last && last.role === "assistant") {
+            if (asstIdx >= 0 && asstIdx < updated.length) {
+              const target = updated[asstIdx];
               if (state.error) {
-                last.role = "error";
-                last.blocks = [
-                  { type: "text", content: state.error },
-                ];
+                target.role = "error";
+                target.blocks = [{ type: "text", content: state.error }];
               } else {
-                last.blocks = state.blocks.map((b) => {
+                const raw = state.blocks.map((b) => {
                   if (b.type === "tool") {
                     return { ...b, call: { ...b.call } };
                   }
                   return { ...b };
                 });
+                target.blocks = raw;
               }
-            }
+              }
             return updated;
           });
           if (state.done) {
+            notifyTaskComplete();
             setCurrentStream(null);
             setSending(false);
             onRefreshTreeRef.current?.();
           }
-        },
+        }),
         currentSessionId,
+        agentMode,
       );
+
+      // 首次提问后直接用提问内容作为会话标题（截断）
+      if (wasFirstMsg && currentSessionId) {
+        const truncated = userMsg.length > 50 ? userMsg.slice(0, 50) + "..." : userMsg;
+        agent.request("session/title", { sessionId: currentSessionId, title: truncated }).catch(() => {});
+      }
     } catch (e) {
       const errorMsg = e instanceof Error ? e.message : String(e);
       setMessages((prev) => [
@@ -405,7 +1170,17 @@ export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
       setCurrentStream(null);
       setSending(false);
     }
-  }, [input, stopping, currentSessionId]);
+  }, [input, stopping, currentSessionId, agentMode]);
+
+  // 自动发送消息（Editor 的 "Edit" → Agent）
+  const handleSendRef = useRef(handleSend);
+  handleSendRef.current = handleSend;
+  useEffect(() => {
+    if (pendingAutoSend != null && pendingAutoSend !== "") {
+      handleSendRef.current(pendingAutoSend);
+      onClearAutoSend?.();
+    }
+  }, [pendingAutoSend]);
 
   const handleStop = useCallback(async () => {
     setStopping(true);
@@ -437,6 +1212,319 @@ export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
     await agent.steer(msg);
   }, [input]);
 
+  // Chain 模式：启动链式执行
+  const executeChainTask = useCallback(
+    async (
+      taskIndex: number,
+      tasks: Array<{ name: string; description: string; supplement?: string }>,
+    ) => {
+      if (!currentSessionId) return;
+      const task = tasks[taskIndex];
+      const planPath = await (async () => {
+        try {
+          const status = (await agent.request("plan/status", { sessionId: currentSessionId })) as any;
+          return status?.path ?? "";
+        } catch {
+          return "";
+        }
+      })();
+
+      const execMsg = planPath
+        ? `请按计划文件执行。计划文件路径: \`${planPath}\`\n\n执行规则:\n1. 使用 ReadFile 读取计划文件，了解每个步骤的状态\n2. 逐个步骤执行，每完成一步立即用 EditFile 更新计划文件中对应步骤的状态\n3. 优先执行 deps 已全部满足的步骤\n4. 步骤失败则标记为 - [!] 并继续\n5. 禁止输出进度叙述文字，直接执行即可\n6. 全部完成后输出简短总结`
+        : `请执行当前计划中的任务。`;
+
+      setMessages((prev) => [
+        ...prev,
+        { role: "user" as const, hidden: true, blocks: [{ type: "text" as const, content: execMsg }] },
+      ]);
+      setMessages((prev) => [...prev, { role: "assistant" as const, blocks: [] }]);
+      setSending(true);
+      setCurrentStream({ status: "thinking" as const, blocks: [], done: false, error: null });
+
+      try {
+        await agent.chat(
+          execMsg,
+          withBrowserDetect((state) => {
+            // 节流：非 done 状态下，30ms 内只更新一次（≈33fps），减少频闪
+            const now = Date.now();
+            if (!state.done && now - _streamThrottleRef.current < 30) return;
+            _streamThrottleRef.current = now;
+
+            setCurrentStream(state);
+            setMessages((prev) => {
+              const updated = [...prev];
+              // 动态索引：始终更新最后一条 assistant 消息（与普通聊天一致）
+              const asstIdx = updated.length - 1;
+              if (asstIdx >= 0 && updated[asstIdx].role === "assistant") {
+                const target = updated[asstIdx];
+                if (state.error) {
+                  target.role = "error";
+                  target.blocks = [{ type: "text", content: state.error }];
+                } else {
+                  target.blocks = state.blocks;
+                }
+              }
+              return updated;
+            });
+            if (state.done) {
+              notifyTaskComplete();
+              setCurrentStream(null);
+              setSending(false);
+              onRefreshTree?.();
+            }
+          }),
+          currentSessionId,
+          "agent" as const,
+        );
+
+        // 更新 chain 状态：当前任务完成
+        setChainState((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            tasks: prev.tasks.map((t, i) =>
+              i === taskIndex ? { ...t, status: "completed" as const } : t,
+            ),
+          };
+        });
+      } catch (e) {
+        console.error("chain task execution failed:", e);
+        setCurrentStream(null);
+        setSending(false);
+      }
+    },
+    [currentSessionId, onRefreshTree],
+  );
+
+  const handleStartChain = useCallback(
+    async (tasks: Array<{ name: string; description: string; supplement?: string }>) => {
+      if (!currentSessionId || tasks.length === 0) return;
+      setExecutingChain(true);
+
+      // 清空 chat 消息栈
+      setMessages([]);
+      setCurrentStream(null);
+
+      // 读取 Yolo 模式
+      let isYolo = false;
+      try {
+        const raw = localStorage.getItem("udash_settings");
+        if (raw) {
+          const saved = JSON.parse(raw);
+          isYolo = saved.permissionMode === "yolo";
+        }
+      } catch {}
+
+      // 1. 添加任务到后端链队列
+      const res = await agent.chainAdd(currentSessionId, tasks);
+      if (res?.chain) {
+        setChainState(res.chain);
+      }
+
+      // 2. 取第一个任务
+      const first = tasks[0];
+      const supplementPart = first.supplement
+        ? `[补充信息]\n${first.supplement}\n\n`
+        : "";
+      const planMessage =
+        supplementPart +
+        `请为以下任务制定执行计划:\n\n` +
+        `任务名: ${first.name}\n` +
+        `${first.description}\n\n` +
+        `注意: 这是链式队列中的第 1/${tasks.length} 个任务。完成后等待系统自动推进。`;
+
+      // 3. 显示用户消息
+      const userMsg = `[Chain] ${first.name}: ${first.description}`;
+      setMessages((prev) => [
+        ...prev,
+        { role: "user" as const, blocks: [{ type: "text" as const, content: userMsg }] },
+      ]);
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant" as const, blocks: [] },
+      ]);
+      setSending(true);
+      setCurrentStream({ status: "thinking" as const, blocks: [], done: false, error: null });
+
+      // 4. Plan 模式生成计划
+      try {
+        await agent.chat(
+          planMessage,
+          withBrowserDetect((state) => {
+            setCurrentStream(state);
+            setMessages((prev) => {
+              const updated = [...prev];
+              const asstIdx = updated.length - 1;
+              if (asstIdx >= 0) {
+                const target = updated[asstIdx];
+                if (state.error) {
+                  target.role = "error";
+                  target.blocks = [{ type: "text", content: state.error }];
+                } else {
+                  target.blocks = state.blocks;
+                }
+              }
+              return updated;
+            });
+            if (state.done) {
+              notifyTaskComplete();
+              setCurrentStream(null);
+              onRefreshTree?.();
+            }
+          }),
+          currentSessionId,
+          "plan" as const,
+        );
+
+        // 5. Yolo 模式下自动执行所有任务；非 Yolo 则等待用户手动点击
+        if (isYolo) {
+          // 执行第一个任务
+          await executeChainTask(0, tasks);
+          // 同步后端链队列：标记第一个任务完成，推进到下一个
+          try { await agent.chainAdvance(currentSessionId); } catch {}
+
+          // 依次为剩余任务生成计划并执行
+          for (let i = 1; i < tasks.length; i++) {
+            const task = tasks[i];
+            const supp = task.supplement
+              ? `[补充信息]\n${task.supplement}\n\n`
+              : "";
+            const planMsg =
+              supp +
+              `上一个任务已完成，chain 队列自动推进。\n\n` +
+              `请为以下任务制定执行计划:\n\n` +
+              `任务名: ${task.name}\n` +
+              `${task.description}\n\n` +
+              `注意: 这是链式队列中的第 ${i + 1}/${tasks.length} 个任务。`;
+
+            const chainUserMsg = `[Chain] ${task.name}: ${task.description}`;
+            setMessages((prev) => [
+              ...prev,
+              { role: "user" as const, blocks: [{ type: "text" as const, content: chainUserMsg }] },
+            ]);
+            setMessages((prev) => [
+              ...prev,
+              { role: "assistant" as const, blocks: [] },
+            ]);
+            setSending(true);
+            setCurrentStream({ status: "thinking" as const, blocks: [], done: false, error: null });
+
+            await agent.chat(
+              planMsg,
+              withBrowserDetect((state) => {
+                setCurrentStream(state);
+                setMessages((prev) => {
+                  const updated = [...prev];
+                  const asstIdx = updated.length - 1;
+                  if (asstIdx >= 0) {
+                    const target = updated[asstIdx];
+                    if (state.error) {
+                      target.role = "error";
+                      target.blocks = [{ type: "text", content: state.error }];
+                    } else {
+                      target.blocks = state.blocks;
+                    }
+                  }
+                  return updated;
+                });
+                if (state.done) {
+                  notifyTaskComplete();
+                  setCurrentStream(null);
+                  onRefreshTree?.();
+                }
+              }),
+              currentSessionId,
+              "plan" as const,
+            );
+
+            // 更新 chain 状态：当前任务进行中
+            setChainState((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                currentIndex: i,
+                tasks: prev.tasks.map((t, idx) =>
+                  idx === i ? { ...t, status: "in_progress" as const } : t,
+                ),
+              };
+            });
+
+            await executeChainTask(i, tasks);
+            // 同步后端链队列：标记当前任务完成，推进到下一个
+            try { await agent.chainAdvance(currentSessionId); } catch {}
+          }
+
+          // 全部完成
+          setChainState((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              tasks: prev.tasks.map((t) =>
+                t.status === "in_progress" ? { ...t, status: "completed" as const } : t,
+              ),
+            };
+          });
+        }
+        // Yolo 模式：全部完成后清理后端链队列
+        if (isYolo) {
+          try { await agent.chainClear(currentSessionId); } catch {}
+        }
+      } catch (e) {
+        const errorMsg = e instanceof Error ? e.message : String(e);
+        setMessages((prev) => [
+          ...prev,
+          { role: "error" as const, blocks: [{ type: "text" as const, content: errorMsg }] },
+        ]);
+      } finally {
+        setSending(false);
+        setCurrentStream(null);
+        setExecutingChain(false);
+      }
+    },
+    [currentSessionId, onRefreshTree, executeChainTask],
+  );
+
+  // 切换 Agent 模式时清除旧的 Plan 状态
+  const handleModeChange = useCallback((mode: "agent" | "plan" | "chain") => {
+    setAgentMode(mode);
+    setModeMenuOpen(false);
+    // 用户手动切换模式时，清理上次的 Plan 状态
+    setPlanData(null);
+    setTodos([]);
+    todoAnchorIdx.current = -1;
+    planMsgIndexRef.current = -1;
+    executingPlanRef.current = false;
+    // 切换到 chain 时，从磁盘加载 chain 状态
+    if (mode === "chain" && currentSessionId) {
+      agent.chainStatus(currentSessionId).then((res) => {
+        if (res?.chain) setChainState(res.chain);
+      }).catch(() => {});
+    }
+  }, [currentSessionId]);
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (bottomModeRef.current && !bottomModeRef.current.contains(e.target as Node)) {
+        setModeMenuOpen(false);
+      }
+    };
+    // 用 mousedown 而非 click，避免与 React 事件竞态
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [modeMenuOpen]);
+
+  // 点击外部关闭 model 下拉
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (modelDropdownRef.current && !modelDropdownRef.current.contains(e.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [modelMenuOpen]);
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -451,89 +1539,442 @@ export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
     }
   };
 
-  const isLastAssistant = (i: number) =>
-    i === messages.length - 1 &&
-    currentStream &&
-    !currentStream.done &&
-    !currentStream.error;
+  const handleUndoFile = useCallback((item: FileChangeItem) => {
+    setFileChanges((prev) => prev.map((f) => (f.id === item.id ? { ...f, accepted: false } : f)));
+  }, []);
 
-  /** 按 type 渲染单个 block */
-  const renderBlock = (block: StreamBlock, idx: number, streaming?: boolean) => {
-    switch (block.type) {
-      case "thinking":
-        return block.content ? (
-          <ThoughtBlock key={idx} content={block.content} />
-        ) : null;
-      case "text":
-        return block.content ? (
-          streaming ? (
-            <pre key={idx} className="md-raw">{block.content}</pre>
-          ) : (
-            <MarkdownView key={idx} content={block.content} />
-          )
-        ) : null;
-      case "tool":
-        return <ToolCallLine key={idx} tc={block.call} />;
-      default:
-        return null;
+  const handleAcceptFile = useCallback((item: FileChangeItem) => {
+    setFileChanges((prev) => prev.map((f) => (f.id === item.id ? { ...f, accepted: true } : f)));
+  }, []);
+
+  const handleKeepAll = useCallback(() => {
+    setFileChanges([]);
+  }, []);
+
+  const handleOpenPlanFile = useCallback(async () => {
+    if (!currentSessionId) return;
+    try {
+      const status = await agent.request("plan/status", { sessionId: currentSessionId }) as any;
+      const planPath = status?.path;
+      if (planPath) {
+        const result = await window.udash.fileRead(planPath);
+        if (result.content !== undefined) {
+          editorStore.openFile(planPath, result.content);
+        }
+      }
+    } catch {
+      // 打开失败忽略
     }
-  };
+  }, [currentSessionId]);
+
+  const handleExecutePlan = useCallback(async () => {
+    if (!currentSessionId || executingPlan || sending) return;
+    setExecutingPlan(true);
+    executingPlanRef.current = true;
+
+    // 获取计划文件路径
+    let planPath = "";
+    try {
+      const status = await agent.request("plan/status", { sessionId: currentSessionId }) as any;
+      planPath = status?.path ?? "";
+    } catch {
+      planPath = "";
+    }
+
+    // 将 plan 状态更新为 executing
+    if (planData) {
+      setPlanData({ ...planData, status: "executing" });
+    }
+
+    // 构造执行消息
+    const execMsg = planPath
+      ? `请按计划文件执行。计划文件路径: \`${planPath}\`\n\n执行规则：\n1. 使用 ReadFile 读取计划文件，了解每个步骤的状态\n2. 逐个步骤执行，每完成一步立即用 EditFile 更新计划文件中对应步骤的状态\n3. 优先执行 deps 已全部满足的步骤\n4. 步骤失败则标记为 - [!] 并继续\n5. 禁止输出进度叙述文字，直接执行即可\n6. 全部完成后输出简短总结`
+      : `请执行当前计划中的任务。`;
+
+    const execAsstIdx = messages.length + 1;
+
+    setMessages((prev) => [...prev, { role: "user", hidden: true, blocks: [{ type: "text", content: execMsg }] }]);
+    setMessages((prev) => [...prev, { role: "assistant", blocks: [] }]);
+    setSending(true);
+    setCurrentStream({ status: "thinking", blocks: [], done: false, error: null });
+
+    try {
+      await agent.chat(
+        execMsg,
+        withBrowserDetect((state) => {
+          setCurrentStream(state);
+          setMessages((prev) => {
+            const updated = [...prev];
+            if (execAsstIdx >= 0 && execAsstIdx < updated.length) {
+              const target = updated[execAsstIdx];
+              if (state.error) {
+                target.role = "error";
+                target.blocks = [{ type: "text", content: state.error }];
+              } else {
+                const raw = state.blocks.map((b) => {
+                  if (b.type === "tool") return { ...b, call: { ...b.call } };
+                  return { ...b };
+                });
+                target.blocks = raw;
+              }
+            }
+            return updated;
+          });
+          if (state.done) {
+            notifyTaskComplete();
+            setCurrentStream(null);
+            setSending(false);
+            setExecutingPlan(false);
+            executingPlanRef.current = false;
+            onRefreshTreeRef.current?.();
+            // 从后端刷新 plan 状态（防止 plan_step_update 未送达时 planData 一直 stuck 在 executing）
+            if (currentSessionId) {
+              agent.planStatus(currentSessionId).then((res) => {
+                if (res?.plan && res.exists) {
+                  setPlanData({ title: res.plan.title, status: res.plan.status });
+                } else {
+                  // 计划文件不再存在，清除 plan 状态
+                  setPlanData(null);
+                }
+              }).catch(() => {});
+            }
+            // 推进后端链队列
+            (async () => {
+              try {
+                const adv = await agent.chainAdvance(currentSessionId);
+                if (adv?.task) {
+                  setChainState(adv.chain);
+                  // 还有更多链任务，通知前端
+                  if (adv.chain.tasks.some(t => t.status === "in_progress" || t.status === "pending")) {
+                    setExecutingChain(true);
+                  }
+                } else if (adv?.chain) {
+                  setChainState(adv.chain);
+                  // 链任务全部完成
+                  setExecutingChain(false);
+                  try { await agent.chainClear(currentSessionId); } catch {}
+                }
+              } catch {}
+            })();
+          }
+        }),
+        currentSessionId,
+        "agent",
+      );
+    } catch (e) {
+      console.error("execute plan failed:", e);
+      setCurrentStream(null);
+      setSending(false);
+      setExecutingPlan(false);
+      executingPlanRef.current = false;
+      // 执行出错时也尝试刷新 plan 状态
+      if (currentSessionId) {
+        agent.planStatus(currentSessionId).then((res) => {
+          if (res?.plan && res.exists) {
+            setPlanData({ title: res.plan.title, status: res.plan.status });
+          }
+        }).catch(() => {});
+      }
+    }
+  }, [currentSessionId, executingPlan, sending, planData, planMsgIndexRef]);
+
+  /**
+   * 将 messages[] 预压为 renderItems，以 user+assistant QA pair 为单位。
+   * 这使得 sticky 容器可以包含 user 问题 + Plan 卡片。
+   */
+  const renderItems = useMemo(() => {
+    const items: Array<
+      | { type: "qa"; userIdx: number; assistantIdx?: number }
+      | { type: "error"; idx: number }
+    > = [];
+    for (let i = 0; i < messages.length; i++) {
+      const msg = messages[i];
+      if (msg.role === "user") {
+        const nextIdx = i + 1;
+        const hasAssistant = nextIdx < messages.length && messages[nextIdx].role === "assistant";
+        items.push({ type: "qa", userIdx: i, assistantIdx: hasAssistant ? nextIdx : undefined });
+        if (hasAssistant) i++; // 跳过已归组的 assistant
+      } else if (msg.role === "error") {
+        items.push({ type: "error", idx: i });
+      }
+      // 孤立的 assistant（无前导 user）忽略，不应出现
+    }
+    return items;
+  }, [messages]);
+  renderItemsRef.current = renderItems; // 同步快照
+
+  // overviewIdx → renderItems 索引映射，供 handleJumpToOverview 跨页跳转
+  const overviewIdxToRenderIdx = useMemo(() => {
+    const result: number[] = new Array(overviewItems.length).fill(-1);
+    let oi = 0;
+    for (let i = 0; i < renderItems.length; i++) {
+      const item = renderItems[i];
+      if (item.type === "qa" && !messages[item.userIdx].hidden) {
+        result[oi] = i;
+        oi++;
+        if (oi >= overviewItems.length) break;
+      }
+    }
+    return result;
+  }, [renderItems, messages, overviewItems]);
+  overviewToRenderIdxRef.current = overviewIdxToRenderIdx; // 同步快照
 
   const canSend = input.trim().length > 0 && !stopping;
 
   return (
     <div
       className="panel"
-      style={{ display: "flex", flexDirection: "column" }}
+      style={{ display: "flex", flexDirection: "column", overflow: "clip" }}
     >
-      <div className="panel-header">Agent Chat</div>
+      <div className="panel-header panel-header-tabs">
+        <button
+          className={`panel-tab ${activeTab === "chat" ? "active" : ""}`}
+          onClick={() => setActiveTab("chat")}
+        >
+          Chat
+        </button>
+        <button
+          className={`panel-tab ${activeTab === "preview" ? "active" : ""}`}
+          onClick={() => setActiveTab("preview")}
+        >
+          Preview
+        </button>
+      </div>
 
-      <div className="chat-messages">
-        {messages.map((msg, i) => (
-          <div key={i}>
-            {msg.role === "user" && (
-              <div className="chat-msg user">
-                <div className="msg-avatar user-avatar">You</div>
-                <div className="msg-bubble">{msg.blocks[0]?.type === "text" ? msg.blocks[0].content : ""}</div>
-              </div>
-            )}
+      {activeTab === "preview" ? (
+        <PreviewPanel />
+      ) : (
+      <>
 
-            {msg.role === "error" && (
+      <div className="chat-messages-wrapper">
+      <div className={`chat-messages${pageTransitioning ? ' page-transitioning' : ''}`} ref={chatMessagesRef}>
+        {(() => {
+          // 分页：计算当前页的切片区间（page 0 = 最新）
+          const totalPages = Math.max(1, Math.ceil(renderItems.length / chatRenderWindowSize));
+          const clampedPage = Math.max(0, Math.min(currentPage, totalPages - 1));
+          const pageStart = Math.max(0, renderItems.length - (clampedPage + 1) * chatRenderWindowSize);
+          const pageEnd = renderItems.length - clampedPage * chatRenderWindowSize;
+          const visibleItems = renderItems.slice(pageStart, pageEnd);
+
+          // 预计算 skipped 区间中非隐藏用户消息数，保证 data-overview-idx 偏移正确
+          let skippedUserCount = 0;
+          for (let i = 0; i < pageStart; i++) {
+            const ri = renderItems[i];
+            if (ri.type === "qa" && !messages[ri.userIdx].hidden) skippedUserCount++;
+          }
+          let userMsgCounter = skippedUserCount - 1;
+
+          return (
+            <>
+              {visibleItems.map((item, renderIdx) => {
+          if (item.type === "error") {
+            return (
+              <Fragment key={`err-${item.idx}`}>
               <div className="chat-msg error">
-                <div className="msg-avatar error-avatar">⚠️</div>
                 <div className="msg-bubble error-bubble">
-                  {msg.blocks[0]?.type === "text" ? msg.blocks[0].content : "Error"}
+                  {(() => {
+                    const b = messages[item.idx].blocks[0];
+                    return b?.type === "text" ? b.content : "Error";
+                  })()}
                 </div>
               </div>
-            )}
+              </Fragment>
+            );
+          }
+          // type === "qa"
+          userMsgCounter++;
 
-            {msg.role === "assistant" && (
-              <div className="chat-msg assistant">
-                <div className="msg-avatar assistant-avatar">AI</div>
-                <div className="msg-body">
-                  {msg.blocks.map((b, j) => renderBlock(b, j, isLastAssistant(i)))}
+          const userMsg = messages[item.userIdx];
+          const assistantMsg =
+            item.assistantIdx != null ? messages[item.assistantIdx] : null;
 
-                  {isLastAssistant(i) && currentStream && (
-                    <StreamIndicator state={currentStream} />
+          // 统一时间线：不拆分 explored/answer，按原始 blocks 顺序渲染
+          // Plan 模式下流式期间隐藏 text block 的 plan 结构内容
+          const allText = assistantMsg?.blocks
+            .filter((b) => b.type === "text")
+            .map((b) => (b.type === "text" ? b.content : ""))
+            .join("\n") ?? "";
+          const isPlan = hasPlanStructure(allText);
+          const streaming =
+            item.assistantIdx != null &&
+            item.assistantIdx === messages.length - 1 &&
+            currentStream != null &&
+            !currentStream.done &&
+            !currentStream.error;
+
+          // 找到最后一个 thinking block 的索引（用于 isLatest 判定）
+          const thinkingIndices: number[] = [];
+          assistantMsg?.blocks.forEach((b, j) => {
+            if (b.type === "thinking") thinkingIndices.push(j);
+          });
+          const lastThinkingIdx = thinkingIndices.length > 0 ? thinkingIndices[thinkingIndices.length - 1] : -1;
+
+          return (
+            <Fragment key={item.userIdx}>
+              {/* sticky 容器：用户消息 + 可选 Plan 卡片 */}
+              {!userMsg.hidden && (
+                <div className="sticky-section" data-overview-idx={userMsgCounter}>
+                  <div className="chat-msg user">
+                    <div
+                      className={`msg-bubble user-msg-collapsible${expandedUserMsgs.has(item.userIdx) ? ' expanded' : ''}`}
+                      onClick={() => {
+                        setExpandedUserMsgs((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(item.userIdx)) next.delete(item.userIdx);
+                          else next.add(item.userIdx);
+                          return next;
+                        });
+                      }}
+                      title={expandedUserMsgs.has(item.userIdx) ? "点击收折" : "点击展开"}
+                    >
+                      <span className="user-msg-text">
+                        {userMsg.blocks[0]?.type === "text"
+                          ? userMsg.blocks[0].content
+                          : ""}
+                      </span>
+                    </div>
+                  </div>
+                  {planData && item.userIdx === planMsgIndexRef.current && (
+                    <div className="plan-bar">
+                      <div className="plan-bar-left" onClick={handleOpenPlanFile} title="点击在编辑器中打开计划文件">
+                        <span className="plan-bar-title">📋 {planData.title}</span>
+                        <span className={`plan-bar-dot ${planData.status}`} />
+                      </div>
+                      <div className="plan-bar-right">
+                        {planData.status === "draft" && (
+                          <button
+                            className="plan-execute-btn"
+                            onClick={(e) => { e.stopPropagation(); handleExecutePlan(); }}
+                            disabled={executingPlan}
+                          >
+                            {executingPlan ? "执行中..." : "▶ 执行计划"}
+                          </button>
+                        )}
+                        {planData.status === "completed" && (
+                          <span className="plan-done-label">已经执行</span>
+                        )}
+                        {planData.status === "failed" && (
+                          <span className="plan-done-label failed">执行失败</span>
+                        )}
+                        {planData.status === "executing" && (
+                          <span className="plan-done-label executing">执行中...</span>
+                        )}
+                      </div>
+                    </div>
                   )}
-
-                  {isLastAssistant(i) &&
-                    currentStream?.status === "awaiting_approval" &&
-                    currentStream?.pendingApproval && (
-                      <ApprovalCard
-                        pending={currentStream.pendingApproval}
-                        onApprove={handleApprove}
-                        onReject={handleReject}
-                        approving={approving}
-                      />
-                    )}
+                  {item.userIdx === todoAnchorIdx.current && todos.length > 0 && (
+                    <PlanTodos todos={todos} />
+                  )}
                 </div>
-              </div>
-            )}
-          </div>
-        ))}
+              )}
+
+              {assistantMsg && (
+                <div className="chat-msg assistant">
+                  <div className="msg-body">
+                    {/* 统一时间线：按 blocks 原始顺序渲染 */}
+                    <div className="unified-timeline">
+                      {assistantMsg.blocks.map((b, j) => {
+                        // Plan 模式下流式期间隐藏 plan 结构文本
+                        if (b.type === "text" && streaming && agentMode === "plan" && isPlan) return null;
+
+                        if (b.type === "thinking") {
+                          const isLatest = streaming && j === lastThinkingIdx;
+                          return <ThoughtBlock key={j} content={b.content} isLatest={isLatest} />;
+                        }
+
+                        if (b.type === "tool") {
+                          return b.call.name === "subagent_explore"
+                            ? <ExploreCard key={j} tc={b.call} />
+                            : <ToolCallLine key={j} tc={b.call} />;
+                        }
+
+                        if (b.type === "text" && b.content) {
+                          return streaming ? (
+                            <pre key={j} className="md-raw">{b.content}</pre>
+                          ) : (
+                            <MarkdownView key={j} content={b.content} />
+                          );
+                        }
+
+                        return null;
+                      })}
+                    </div>
+                    {streaming && currentStream && (
+                      <StreamIndicator state={currentStream} />
+                    )}
+                    {streaming &&
+                      currentStream?.status === "awaiting_approval" &&
+                      currentStream?.pendingApproval && (
+                        <ApprovalCard
+                          pending={currentStream.pendingApproval}
+                          onApprove={handleApprove}
+                          onReject={handleReject}
+                          approving={approving}
+                        />
+                      )}
+                  </div>
+                  {/* 复制按钮：仅已完成的消息 */}
+                  {!streaming && assistantMsg.blocks.some(b => b.type === "text" && b.content) && (
+                    <div className="asst-actions">
+                      <span
+                        className="asst-actions-dot"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCopyMenuAsstIdx(copyMenuAsstIdx === item.assistantIdx ? null : item.assistantIdx!);
+                        }}
+                        title="更多操作"
+                      >
+                        ···
+                      </span>
+                      {copyMenuAsstIdx === item.assistantIdx && (
+                        <div className="asst-actions-popup">
+                          <button
+                            onClick={() => {
+                              const text = assistantMsg!.blocks
+                                .filter(b => b.type === "text")
+                                .map(b => b.type === "text" ? b.content : "")
+                                .join("\n");
+                              navigator.clipboard.writeText(text).catch(() => {});
+                              setCopyMenuAsstIdx(null);
+                            }}
+                          >
+                            [copy]
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </Fragment>
+          );
+        })}
+            </>
+        );
+      })()}
         <div ref={chatEndRef} />
       </div>
+
+      <ChatOverviewBar
+        items={overviewItems}
+        currentIdx={currentOverviewIdx}
+        onJumpTo={handleJumpToOverview}
+        onHoverIn={handleOverviewHoverIn}
+        onHoverOut={handleOverviewHoverOut}
+      />
+      </div>
+
+      {/* 预览面板：在 wrapper 外部渲染以免 overflow:hidden 裁剪，CSS transition 控制滑入/滑出 */}
+      {previewMounted && overviewItems.length > 0 && (
+        <div className={`chat-overview-bar__preview-wrapper${previewOpen ? " chat-overview-bar__preview-wrapper--open" : ""}`}
+             onMouseEnter={handleOverviewHoverIn} onMouseLeave={handleOverviewHoverOut}>
+          <ChatOverviewPreview
+            items={overviewItems}
+            currentIdx={currentOverviewIdx}
+            onJumpTo={handleJumpToOverview}
+          />
+        </div>
+      )}
 
       {/* 排队消息提示 */}
       {queuedItems.length > 0 && (
@@ -569,6 +2010,39 @@ export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
         </div>
       )}
 
+      {/* CodeSearch 索引进度指示 — 已移至顶部 */}
+
+      {/* 文件变更确认栏 */}
+      <FileChangeBar
+        items={fileChanges}
+        onUndo={handleUndoFile}
+        onAccept={handleAcceptFile}
+        onKeepAll={handleKeepAll}
+        onOpenDiff={(diff) => onOpenDiff?.(diff)}
+      />
+
+      <div className={`chat-input-wrapper${messages.length === 0 && agentMode !== "chain" ? ' centered' : ''}`}>
+        {messages.length === 0 && agentMode !== "chain" && (
+          <div style={{
+            textAlign: "center",
+            paddingBottom: 20,
+            fontSize: 22,
+            fontWeight: 700,
+            color: "var(--fg-dim)",
+            letterSpacing: 2,
+            userSelect: "none",
+          }}>
+            CodeDash
+          </div>
+        )}
+        {agentMode === "chain" ? (
+        <ChainPanel
+          currentSessionId={currentSessionId}
+          onStartChain={handleStartChain}
+          chainState={chainState}
+          executing={executingChain}
+        />
+      ) : (
       <div className="chat-input-area">
         <textarea
           className="chat-input"
@@ -578,39 +2052,132 @@ export default function ChatPanel({ currentSessionId, onRefreshTree }: Props) {
           placeholder={isActive ? "输入补充提示词，Enter 选择排队/注入 ..." : "输入消息，Enter 发送..."}
           rows={3}
         />
-        {chooseMode ? (
-          <>
-            <button className="chat-send queue-btn" onClick={handleQueue}>排队</button>
-            <button className="chat-send steer-btn" onClick={handleSteer}>注入</button>
-            <button className="chat-send cancel-btn" onClick={() => setChooseMode(false)}>取消</button>
-          </>
-        ) : isActive ? (
-          input.trim() ? (
-            <button
-              className="chat-send"
-              onClick={() => setChooseMode(true)}
-            >
-              发送
-            </button>
-          ) : (
-            <button
-              className="chat-send stop-btn"
-              onClick={handleStop}
-              disabled={stopping}
-            >
-              {stopping ? "..." : "停止"}
-            </button>
-          )
-        ) : (
-          <button
-            className="chat-send"
-            onClick={handleSend}
-            disabled={!canSend}
-          >
-            发送
-          </button>
-        )}
       </div>
+      )}
+      <div className="chat-input-footer">
+        <div className="mode-select" ref={bottomModeRef}>
+            <button
+              className="mode-select-toggle"
+              onClick={() => setModeMenuOpen(!modeMenuOpen)}
+            >
+              <span>{agentMode === "agent" ? "Agent" : agentMode === "plan" ? "Plan" : "Chain"}</span>
+              <span className="mode-select-arrow">{modeMenuOpen ? "▼" : "▲"}</span>
+            </button>
+            {modeMenuOpen && (
+              <div className="mode-select-menu">
+                <button className={`mode-select-item ${agentMode === "agent" ? "active" : ""}`} onClick={() => handleModeChange("agent")}>Agent</button>
+                <button className={`mode-select-item ${agentMode === "plan" ? "active" : ""}`} onClick={() => handleModeChange("plan")}>Plan</button>
+                <button className={`mode-select-item ${agentMode === "chain" ? "active" : ""}`} onClick={() => handleModeChange("chain")}>Chain</button>
+              </div>
+            )}
+          </div>
+
+          {/* Model 选择下拉框 — 始终显示 */}
+          <div className="model-dropdown" ref={modelDropdownRef}>
+            <button
+              className="model-dropdown-toggle"
+              onClick={() => setModelMenuOpen(!modelMenuOpen)}
+              title={(() => {
+                const m = models.find(m => m.name === activeModel);
+                return m ? `${m.baseUrl}` : "";
+              })()}
+            >
+              <span className="model-dropdown-label">{activeModel || "model"}</span>
+              <span className="mode-dropdown-arrow">▼</span>
+            </button>
+            {modelMenuOpen && models.length > 0 && (
+              <div className="model-dropdown-menu">
+                {models.map((m) => (
+                  <button
+                    key={m.name}
+                    className={`model-dropdown-item ${m.name === activeModel ? "active" : ""}`}
+                    onClick={async () => {
+                      setActiveModelState(m.name);
+                      setActiveModel(m.name);
+                      setModelMenuOpen(false);
+                      try { await applyModelConfig(m); } catch {}
+                    }}
+                  >
+                    {m.name}
+                  </button>
+                ))}
+              </div>
+            )}
+            {modelMenuOpen && models.length === 0 && (
+              <div className="model-dropdown-menu">
+                <span className="model-dropdown-empty">请在 Settings &gt; Models 中添加</span>
+              </div>
+            )}
+          </div>
+
+          {/* Token 占比环形圈 */}
+          <div className="ctx-ring-wrapper" title={ctxUsage ? `${Math.round(ctxUsage.currentTokens / 1000)}k / ${Math.round(ctxUsage.maxTokens / 1000)}k context used` : ""}>
+            <svg className="ctx-ring" viewBox="0 0 36 36" width="22" height="22">
+              <path
+                className="ctx-ring-bg"
+                d="M18 2.0845
+                  a 15.9155 15.9155 0 0 1 0 31.831
+                  a 15.9155 15.9155 0 0 1 0 -31.831"
+              />
+              {ctxUsage && (
+                <path
+                  className="ctx-ring-fill"
+                  strokeDasharray={`${(ctxUsage.currentTokens / ctxUsage.maxTokens) * 100}, 100`}
+                  d="M18 2.0845
+                    a 15.9155 15.9155 0 0 1 0 31.831
+                    a 15.9155 15.9155 0 0 1 0 -31.831"
+                />
+              )}
+            </svg>
+          </div>
+
+          <div className="chat-input-actions">
+            {chooseMode ? (
+              <>
+                <button className="chat-send compact icon-btn" onClick={handleQueue} title="排队">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="14" y2="18"/></svg>
+                </button>
+                <button className="chat-send compact steer-btn icon-btn" onClick={handleSteer} title="注入">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3v12M8 11l4 4 4-4M4 21h16"/></svg>
+                </button>
+                <button className="chat-send compact cancel-btn icon-btn" onClick={() => setChooseMode(false)} title="取消">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+                </button>
+              </>
+            ) : (isActive && sending) ? (
+              input.trim() ? (
+                <button className="chat-send compact icon-btn" onClick={() => setChooseMode(true)} title="发送">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                </button>
+              ) : (
+                <button className="chat-send compact stop-btn icon-btn" onClick={handleStop} disabled={stopping} title="停止">
+                  {stopping ? "..." : <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="18" height="18" rx="3"/></svg>}
+                </button>
+              )
+            ) : (voiceRecording ?
+                <button
+                  className={`chat-send compact voice-btn icon-btn${voiceFlashing ? " voice-flash" : ""}`}
+                  onClick={stopStreamingVoice}
+                  title="停止语音输入"
+                  style={{ color: voiceFlashing ? "var(--accent)" : "#ef4444" }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="8" y="2" width="8" height="16" rx="4"/><line x1="12" y1="20" x2="12" y2="24" stroke="currentColor" strokeWidth="2"/><line x1="6" y1="24" x2="18" y2="24" stroke="currentColor" strokeWidth="2"/></svg>
+                </button>
+              : canSend ?
+                <button className="chat-send compact icon-btn" onClick={() => handleSend()} title="发送">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
+                </button>
+              : (
+                <button className="chat-send compact voice-btn icon-btn" onClick={startStreamingVoice} title="语音输入（点击开始，边说边识别）">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3z"/><path d="M17 11c0 2.76-2.24 5-5 5s-5-2.24-5-5H5c0 3.53 2.61 6.43 6 6.92V21h2v-3.08c3.39-.49 6-3.39 6-6.92h-2z"/></svg>
+                </button>
+              )
+            )}
+          </div>
+        </div>
+      </div>
+      </>
+      )}
     </div>
   );
 }

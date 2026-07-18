@@ -5,9 +5,10 @@
  * 支持双向 JSON-RPC：主进程 → agent-core 和 agent-core → 主进程。
  */
 
-import { spawn, ChildProcess } from "node:child_process";
+import { spawn, ChildProcess, execSync } from "node:child_process";
 import path from "node:path";
 import { EventEmitter } from "node:events";
+import os from "node:os";
 
 type PendingRequest = {
   resolve: (value: unknown) => void;
@@ -18,6 +19,7 @@ type HostRequestHandler = (params: unknown) => Promise<unknown>;
 
 export class AgentBridge extends EventEmitter {
   #proc: ChildProcess | null = null;
+  #pid: number | null = null;
   #pending = new Map<string | number, PendingRequest>();
   #nextId = 1;
   #bufferedLine = "";
@@ -26,12 +28,13 @@ export class AgentBridge extends EventEmitter {
   constructor(agentEntry: string) {
     super();
 
-    // 使用 tsx 运行 TypeScript agent entry
+    // 使用 shell: true，Windows 上通过 cmd.exe 包装执行 npx
     this.#proc = spawn("npx", ["tsx", agentEntry], {
       cwd: path.join(agentEntry, "..", ".."),
       stdio: ["pipe", "pipe", "pipe"],
       shell: true,
     });
+    this.#pid = this.#proc.pid ?? null;
 
     this.#proc.stdout?.on("data", (chunk: Buffer) => {
       this.#handleStdout(chunk.toString());
@@ -44,6 +47,7 @@ export class AgentBridge extends EventEmitter {
     this.#proc.on("close", (code) => {
       process.stderr.write(`[agent-core] exited with code ${code}\n`);
       this.#proc = null;
+      this.#pid = null;
     });
 
     this.#proc.on("error", (err) => {
@@ -65,12 +69,14 @@ export class AgentBridge extends EventEmitter {
 
       this.#pending.set(id, { resolve, reject });
 
+      // agent/chat 可能耗时很长（LLM + 多轮工具调用），给 30 分钟
+      const timeoutMs = method === "agent/chat" ? 1_800_000 : 300_000;
       setTimeout(() => {
         if (this.#pending.has(id)) {
           this.#pending.delete(id);
           reject(new Error(`Request timeout: ${method}`));
         }
-      }, 300000);
+      }, timeoutMs);
     });
   }
 
@@ -81,8 +87,19 @@ export class AgentBridge extends EventEmitter {
 
   /** 停止 agent-core */
   stop(): void {
-    this.#proc?.kill();
+    const pid = this.#pid;
+    if (!pid) return;
+    try {
+      if (os.platform() === "win32") {
+        execSync(`taskkill /PID ${pid} /T /F`, { stdio: "ignore" });
+      } else {
+        process.kill(-pid, "SIGTERM");
+      }
+    } catch {
+      // 进程可能已退出，忽略
+    }
     this.#proc = null;
+    this.#pid = null;
   }
 
   // --- private ---

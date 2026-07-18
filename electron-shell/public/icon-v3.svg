@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- 黑色底 -->
+  <rect x="0" y="0" width="512" height="512" rx="96" fill="#0C0C0C"/>
+  <!-- CD 字母组合 -->
+  <!-- C - 半圆 -->
+  <path d="M130 160 A 100 100 0 0 1 240 160" fill="none" stroke="white" stroke-width="48" stroke-linecap="round"/>
+  <path d="M130 160 V352 A 100 100 0 0 0 240 352" fill="none" stroke="white" stroke-width="48" stroke-linecap="round"/>
+  <!-- D - 竖线 + 半圆 -->
+  <line x1="270" y1="120" x2="270" y2="392" stroke="white" stroke-width="48" stroke-linecap="round"/>
+  <path d="M270 140 A 80 80 0 0 1 370 196 V316 A 80 80 0 0 1 270 372" fill="none" stroke="white" stroke-width="48" stroke-linecap="round"/>
+  <!-- 橙色小闪电在右上 -->
+  <path d="M390 130l-35 70h45l-25 60" fill="none" stroke="#F97316" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

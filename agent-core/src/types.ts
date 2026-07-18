@@ -1,0 +1,199 @@
+// ============================================================
+// 共享类型定义 — 全局可见
+// ============================================================
+
+// --- 项目类型 ---
+export type ProjectType = "standard" | "info" | "clean";
+
+export type ProjectConfig = {
+  type: ProjectType;
+  metadata?: {
+    /** Info 项目的向量化模型配置 */
+    vectorizationModel?: "local" | "external" | "none";
+  };
+};
+
+// --- 多模态内容块 ---
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string; detail?: "low" | "high" | "auto" } };
+
+/**
+ * 从 Message.content 提取纯文本。
+ * 用于 token 计数、日志、embedding 等非 LLM 场景。
+ */
+export function contentToStr(content: string | ContentPart[]): string {
+  if (typeof content === "string") return content;
+  return content.filter((p) => p.type === "text").map((p) => p.text).join("\n");
+}
+
+// --- LLM 消息 ---
+export type Message = {
+  role: "system" | "user" | "assistant" | "tool";
+  /** 支持纯文本或多模态内容数组（用于携带截图的 tool 消息） */
+  content: string | ContentPart[];
+  tool_calls?: ToolCall[];
+  tool_call_id?: string;
+  /** DeepSeek / OpenAI 思考模式：必须回传给 API */
+  reasoning_content?: string;
+};
+
+export type ToolCall = {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+};
+
+// --- Turn (Agent 一轮交互) ---
+export type Turn = {
+  id: string;
+  timestamp: number;
+  messages: Message[];
+  taskId?: string;
+  indexed: boolean;
+  fileChanges?: string[];
+};
+
+// --- Task (多个 turn 构成的完整任务) ---
+export type Task = {
+  taskId: string;
+  sessionId: string;
+  turnRange: { start: number; end: number };
+  summary: string;
+  keyDecisions: string[];
+  keyFiles: string[];
+  completionSignal: string;
+  embedding?: Float32Array;
+  createdAt: number;
+};
+
+// --- 双层召回结果 ---
+export type RankedMemory = {
+  score: number;
+  task?: Task;
+  turns: Turn[];
+  snippet: string;
+};
+
+// --- 工具系统 ---
+export type JSONSchema = {
+  type: string;
+  properties?: Record<string, unknown>;
+  required?: string[];
+  [key: string]: unknown;
+};
+
+export type ToolProgressCallback = (event: { filePath: string; preview: string }) => void;
+
+export type ToolDef = {
+  name: string;
+  description: string;
+  parameters: JSONSchema;
+  execute: (args: Record<string, unknown>, options?: { onProgress?: ToolProgressCallback }) => Promise<ToolResult>;
+  requiresApproval: boolean;
+  dependencies?: string[];
+};
+
+export type ToolDiff = {
+  file_path: string;
+  line_start: number;
+  old_lines: string[];
+  new_lines: string[];
+  /** 原始文件内容备份，用于 undo 回退整文件 */
+  revert?: { original_content: string };
+};
+
+/** 子Agent 探索过程的单步记录，仅 subagent_explore 工具产出 */
+export type SubAgentTrace = {
+  type: "thinking" | "tool_call" | "tool_result";
+  content?: string;        // thinking 文本 或 tool 结果摘要
+  toolName?: string;       // 工具名称 (tool_call / tool_result)
+  toolArgs?: string;       // 工具参数摘要 (tool_call)
+  toolStatus?: "completed" | "error";  // 工具执行结果 (tool_result)
+};
+
+export type ToolResult = {
+  success: boolean;
+  output: string;
+  error?: string;
+  diff?: ToolDiff;
+  /** Computer Use: base64 编码的截图数据（PNG），由 ComputerScreenshot 产出 */
+  image?: string;
+  /** Computer Use: 截图格式（如 "png"） */
+  imageFormat?: string;
+  /** 子Agent 探索过程记录（subagent_explore 工具） */
+  trace?: SubAgentTrace[];
+};
+
+// --- IPC / JSON-RPC ---
+export type JsonRpcRequest = {
+  jsonrpc: "2.0";
+  method: string;
+  params?: unknown;
+  id: string | number | null;
+};
+
+export type JsonRpcResponse = {
+  jsonrpc: "2.0";
+  result?: unknown;
+  error?: { code: number; message: string };
+  id: string | number | null;
+};
+
+export type JsonRpcNotification = {
+  jsonrpc: "2.0";
+  method: string;
+  params?: unknown;
+};
+
+// --- Session 状态机 ---
+export type SessionState = "idle" | "thinking" | "executing_tools" | "done";
+
+export type Session = {
+  id: string;
+  state: SessionState;
+  turns: Turn[];
+  tasks: Task[];
+  workspaceRoot?: string;
+  title?: string;
+  createdAt: number;
+  updatedAt: number;
+  /** 压缩模式: async=分层+后台摘要+四级级联, sync=全Hot+90%阻塞压缩 */
+  compressionMode?: "async" | "sync";
+};
+
+// --- 流事件 ---
+export type StreamEvent =
+  | { type: "thinking_start" }
+  | { type: "thinking_delta"; content: string }
+  | { type: "thinking_end" }
+  | { type: "text_delta"; content: string }
+  | { type: "tool_call"; call: ToolCall }
+  | { type: "tool_executing" }
+  | { type: "tool_result"; result: ToolResult; callId: string }
+  | { type: "tool_progress"; callId: string; filePath: string; preview: string }
+  | { type: "planning" }
+  | { type: "approval_needed"; toolName: string; toolId: string; arguments: string }
+  | { type: "steer_applied"; content: string }
+  | { type: "queue_status"; items: Array<{ id: string; message: string }>; active: boolean }
+  | { type: "recalling" }
+  | { type: "context_ready" }
+  | { type: "indexing_status"; phase: IndexingStatus["phase"] }
+  | { type: "done" }
+  | { type: "error"; message: string }
+  | { type: "plan_generated"; plan: import("./plan/types.js").PlanFile; rawContent: string }
+  | { type: "plan_step_update"; plan: import("./plan/types.js").PlanFile }
+  | { type: "plan_complete"; plan: import("./plan/types.js").PlanFile }
+  | { type: "todo_update"; todos: import("./plan/types.js").TodoItem[] }
+  | { type: "subagent_start"; callId: string; prompt: string }
+  | { type: "subagent_delta"; callId: string; trace: SubAgentTrace }
+  | { type: "subagent_text"; callId: string; content: string }
+  | { type: "subagent_end"; callId: string; conclusion: string };
+
+// --- 索引状态事件 (异步，不在 StreamEvent 内) ---
+export type IndexingStatus = {
+  phase: "boundary_check" | "llm_detect" | "summarizing" | "embedding" | "done";
+};

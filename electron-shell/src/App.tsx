@@ -3,30 +3,61 @@ import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import FileTree from "./components/FileTree";
 import EditorPanel from "./components/EditorPanel";
 import ChatPanel from "./components/ChatPanel";
-import TerminalPanel from "./components/TerminalPanel";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import DiffPanel from "./components/DiffPanel";
 import SessionPanel from "./components/SessionPanel";
 import SettingsPanel from "./components/SettingsPanel";
+import RecentProjectsPanel from "./components/RecentProjectsPanel";
 import WelcomeScreen from "./components/WelcomeScreen";
-import { agent } from "./store/agent";
+import ProjectTypeBadge from "./components/ProjectTypeBadge";
+import { agent, type ToolDiff } from "./store/agent";
 import { editorStore, type EditorState } from "./store/editor";
 import {
   getLastProject,
   setLastProject,
   addRecentProject,
+  clearLastProject,
+  type ProjectType,
+  type ProjectMetadata,
 } from "./store/projects";
+import {
+  getRecentProjectByPath,
+  updateRecentProjectType,
+} from "./store/projects";
+import CreateProjectDialog from "./components/CreateProjectDialog";
+import CleanLayout from "./components/CleanLayout";
+import NotificationToast from "./components/NotificationToast";
+import BrowserOverlay from "./components/BrowserOverlay";
 
 const STORAGE_KEY = "udash_settings";
 
 export default function App() {
   const [editor, setEditor] = useState<Readonly<EditorState>>(editorStore.state);
   const [sessionPanelOpen, setSessionPanelOpen] = useState(false);
-  const [terminalOpen, setTerminalOpen] = useState(false);
+
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [diffPanel, setDiffPanel] = useState<ToolDiff | null>(null);
   const [agentStatus, setAgentStatus] = useState<string>("connecting");
   const [workspaceRoot, setWorkspaceRoot] = useState<string>("");
   const [currentSessionId, setCurrentSessionId] = useState<string>("default");
+  const [isActive, setIsActive] = useState(false);
   const [initializing, setInitializing] = useState(true);   // 启动时检查上次项目
   const [openingProject, setOpeningProject] = useState(false); // 正在打开项目
+  const [pendingChatInput, setPendingChatInput] = useState<string | null>(null); // 编辑器选区→聊天（显示用）
+  const [pendingFullMessage, setPendingFullMessage] = useState<string | null>(null); // 实际发送给Agent的内容
+  const [pendingAutoSend, setPendingAutoSend] = useState<string | null>(null); // 编辑器Edit→Agent自动发送
+  const [fileMenuOpen, setFileMenuOpen] = useState(false); // File 下拉菜单
+  const [recentProjectsOpen, setRecentProjectsOpen] = useState(false); // 最近项目面板
+  const [codeIndexStatus, setCodeIndexStatus] = useState<{ phase: string; percent: number; currentFile?: string; model?: { source: string; name: string } } | null>(null);
+  const [windowMaximized, setWindowMaximized] = useState(false); // 窗口最大化状态
+  const [browserFollow, setBrowserFollow] = useState(() => localStorage.getItem("udash_browser_follow") === "on"); // 浏览器跟随
+  const [navigateBrowserTo, setNavigateBrowserTo] = useState<string | null>(null); // Agent 浏览器导航目标
+  const [createProjectOpen, setCreateProjectOpen] = useState(false); // 创建项目对话框
+  const [projectType, setProjectType] = useState<ProjectType>("standard"); // 当前项目类型
+  const [cleanCenterView, setCleanCenterView] = useState<"chat" | "settings" | "skills" | "automation">("chat"); // Clean 中栏视图
+  const [cleanRightOpen, setCleanRightOpen] = useState(true); // Clean 右栏开关
+  type FileViewState = { path: string; content: string } | null;
+  const [cleanViewFile, setCleanViewFile] = useState<FileViewState>(null); // Clean 右栏查看的文件
 
   useEffect(() => {
     return editorStore.subscribe(() => setEditor({ ...editorStore.state }));
@@ -41,6 +72,12 @@ export default function App() {
         agent.request("config/set", saved).catch(() => {});
       }
     } catch {}
+  }, []);
+
+  // 启动时恢复主题
+  useEffect(() => {
+    const theme = localStorage.getItem("udash_theme") || "dark";
+    document.documentElement.setAttribute("data-theme", theme);
   }, []);
 
   useEffect(() => {
@@ -61,6 +98,26 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // 监听 agent 活跃状态
+  useEffect(() => {
+    const u = agent.onActiveChange(setIsActive);
+    return u;
+  }, []);
+
+  // 监听 agent 文件变更 → 自动打开
+  useEffect(() => {
+    const u = agent.onFileChanged(async (filePath: string) => {
+      const result = await window.udash.fileRead(filePath);
+      if (result.content !== undefined) {
+        editorStore.openFile(filePath, result.content);
+        // Clean 模式下同时在右侧文件面板显示，并自动打开右栏
+        setCleanViewFile({ path: filePath, content: result.content });
+        setCleanRightOpen(true);
+      }
+    });
+    return u;
+  }, []);
+
   // 启动时尝试自动打开上次关闭时的项目
   useEffect(() => {
     if (!initializing) return;
@@ -72,10 +129,117 @@ export default function App() {
     }
   }, [initializing]);
 
+  // File 菜单点击外部关闭
+  useEffect(() => {
+    if (!fileMenuOpen) return;
+    const handler = () => setFileMenuOpen(false);
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [fileMenuOpen]);
+
+  // 监听 CodeSearch 索引进度
+  useEffect(() => {
+    return agent.onCodeIndexingChange((status) => {
+      setCodeIndexStatus(status);
+      // done 后不自动清除，保留"已完成"状态
+    });
+  }, []);
+
+  // 监听窗口最大化状态
+  useEffect(() => {
+    window.udash.windowIsMaximized().then(setWindowMaximized);
+    return window.udash.onWindowStateChange(setWindowMaximized);
+  }, []);
+
+  // 项目级设置同步：Info 项目推 project.json 中的 settings，非 Info 项目恢复全局设置
+  function applyProjectSettings(
+    type: ProjectType,
+    config: Record<string, unknown> | undefined,
+    metadata: ProjectMetadata | undefined,
+  ) {
+    if (type === "info") {
+      const settings = (config as any)?.settings as Record<string, unknown> | undefined;
+      if (settings && Object.keys(settings).length > 0) {
+        // 推送到后端（LLM/embedding 等配置）—— 不写 localStorage，Info 设置只存 project.json
+        // 安全措施：settings 中若无 embeddingEnabled，显式关闭远程 embedding，防止前一个项目的配置残留
+        const safeSettings = { ...settings };
+        if (!("embeddingEnabled" in safeSettings)) {
+          safeSettings.embeddingEnabled = false;
+        }
+        agent.request("config/set", safeSettings).catch(() => {});
+        // 应用外观设置到 DOM（theme/minimap 不属于后端 config，需前端单独处理）
+        const theme = typeof settings.theme === "string" ? settings.theme : "dark";
+        document.documentElement.setAttribute("data-theme", theme);
+        if (typeof settings.minimapOn === "boolean") {
+          // 仅 DOM 级生效，不写 localStorage（避免污染全局设置，导致切回 Standard 时沿用 Info 的配置）
+        }
+        window.dispatchEvent(new CustomEvent("udash-minimap-change"));
+        return;
+      }
+      // 兜底：Info 项目无显式设置时，应用干净默认配置，不继承上一个项目的设置
+      const model = metadata?.vectorizationModel;
+      agent.request("config/set", {
+        permissionMode: "ask",
+        maxToolLoops: 50,
+        embeddingEnabled: model === "external",
+        embeddingUrl: "",
+        embeddingKey: "",
+        embeddingModel: "text-embedding-3-small",
+        localEmbeddingEnabled: model === "local",
+        codeSearchEnabled: true,
+        llmTaskDetectionEnabled: false,
+        llmTaskDetectionAssistantChars: 300,
+        hotWindowTurns: 8,
+        warmWindowTurns: 12,
+        maxTokens: 128000,
+        targetTokens: 80000,
+        skillsEnabled: false,
+        skillsFolderPath: "",
+        skillItems: [],
+        rulesEnabled: false,
+        ruleItems: [],
+      }).catch(() => {});
+      // 重置主题为默认暗色（不写 localStorage，避免污染全局设置）
+      document.documentElement.setAttribute("data-theme", "dark");
+      window.dispatchEvent(new CustomEvent("udash-minimap-change"));
+    } else {
+      // 非 Info 项目：恢复全局设置
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const saved = JSON.parse(raw);
+          agent.request("config/set", saved).catch(() => {});
+        }
+      } catch {}
+      // 恢复主题
+      const theme = localStorage.getItem("udash_theme") || "dark";
+      document.documentElement.setAttribute("data-theme", theme);
+      window.dispatchEvent(new CustomEvent("udash-minimap-change"));
+    }
+  }
+
   // 共享的项目打开逻辑
-  async function openProject(folderPath: string) {
+  async function openProject(folderPath: string, forceType?: ProjectType, forceMetadata?: ProjectMetadata) {
     setOpeningProject(true);
     try {
+      // 读取或确定项目类型
+      let type: ProjectType = forceType || "standard";
+      let metadata: ProjectMetadata | undefined = forceMetadata;
+
+      if (!forceType) {
+        const config = await window.udash.projectReadConfig(folderPath);
+        if (config && config.type) {
+          type = config.type as ProjectType;
+          metadata = config.metadata as ProjectMetadata | undefined;
+        }
+        // 项目级设置：Info 项目优先用 project.json 中的 settings，否则推 vectorizationModel
+        // 非 Info 项目恢复全局设置
+        applyProjectSettings(type, config ?? undefined, metadata);
+      } else {
+        applyProjectSettings(type, undefined, metadata);
+      }
+
+      setProjectType(type);
       setWorkspaceRoot(folderPath);
       editorStore.setWorkspaceRoot(folderPath);
       agent.setWorkspace(folderPath);
@@ -84,8 +248,22 @@ export default function App() {
       const tree = await window.udash.scanDir(folderPath);
       editorStore.setFileTree(tree);
 
+      // 切换到该项目的会话（有则选第一个，无则创建新会话）
+      try {
+        const result = await agent.listSessions(folderPath);
+        const projectSessions = result.sessions ?? [];
+        if (projectSessions.length > 0) {
+          setCurrentSessionId(projectSessions[0].id);
+        } else {
+          const created = await agent.createSession(folderPath);
+          if (created?.sessionId) setCurrentSessionId(created.sessionId);
+        }
+      } catch {
+        // 会话操作失败不影响项目打开
+      }
+
       // 持久化
-      addRecentProject(folderPath);
+      addRecentProject(folderPath, type, metadata);
       setLastProject(folderPath);
     } catch {
       // 打开失败：清理工作区，回退到欢迎页
@@ -95,6 +273,15 @@ export default function App() {
       setOpeningProject(false);
     }
   }
+
+  // 创建项目完成后的回调
+  const handleProjectCreated = useCallback(
+    async (folderPath: string, type: ProjectType, metadata?: ProjectMetadata) => {
+      setCreateProjectOpen(false);
+      await openProject(folderPath, type, metadata);
+    },
+    [],
+  );
 
   // 打开项目文件夹（工具栏按钮）
   const handleOpenFolder = useCallback(async () => {
@@ -106,6 +293,19 @@ export default function App() {
   // 从欢迎页打开项目（接收路径，无需弹框）
   const handleOpenProject = useCallback(async (folderPath: string) => {
     await openProject(folderPath);
+  }, []);
+
+  // Clean 模式：从文件树选择文件后读取并显示
+  const handleCleanFileSelect = useCallback(async (filePath: string) => {
+    try {
+      const result = await window.udash.fileRead(filePath);
+      if (result.content !== undefined) {
+        setCleanViewFile({ path: filePath, content: result.content });
+        setCleanRightOpen(true);
+      }
+    } catch {
+      // ignore read errors
+    }
   }, []);
 
   // Agent 完成文件操作后刷新文件树
@@ -129,18 +329,50 @@ export default function App() {
 
   // 启动中：等待检查上次项目
   if (initializing) {
-    return <div className="app" />;
+    return (
+      <div className="app" style={{ display: "flex", alignItems: "center", justifyContent: "center" }}>
+        <span style={{
+          fontSize: 32,
+          fontWeight: 700,
+          color: "var(--fg-dim)",
+          letterSpacing: 4,
+          userSelect: "none",
+          animation: "dash-blink 1.5s ease-in-out infinite",
+        }}>
+          CodeDash
+        </span>
+      </div>
+    );
   }
 
   // 无项目：显示欢迎页
   if (!workspaceRoot) {
     return (
       <div className="app">
-        {settingsOpen ? (
-          <SettingsPanel onClose={() => setSettingsOpen(false)} />
+        {openingProject ? (
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%" }}>
+            <span style={{
+              fontSize: 32,
+              fontWeight: 700,
+              color: "var(--fg-dim)",
+              letterSpacing: 4,
+              userSelect: "none",
+              animation: "dash-blink 1.5s ease-in-out infinite",
+            }}>
+              CodeDash
+            </span>
+          </div>
+        ) : settingsOpen ? (
+          <SettingsPanel onClose={() => setSettingsOpen(false)} projectType={projectType} />
+        ) : createProjectOpen ? (
+          <CreateProjectDialog
+            onCreated={handleProjectCreated}
+            onCancel={() => setCreateProjectOpen(false)}
+          />
         ) : (
           <WelcomeScreen
             onOpenProject={handleOpenProject}
+            onCreateProject={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
             onOpenSettings={() => setSettingsOpen(true)}
             opening={openingProject}
           />
@@ -149,19 +381,211 @@ export default function App() {
     );
   }
 
+  // Clean 项目：使用 CleanLayout
+  if (projectType === "clean") {
+    return (
+      <>
+        {createProjectOpen && (
+          <div style={{ position: "fixed", inset: 0, zIndex: 9999, background: "var(--bg)" }}>
+            <CreateProjectDialog
+              onCreated={handleProjectCreated}
+              onCancel={() => setCreateProjectOpen(false)}
+            />
+          </div>
+        )}
+        {recentProjectsOpen && (
+          <div style={{ position: "fixed", inset: 0, zIndex: 9999, background: "var(--bg)" }}>
+            <RecentProjectsPanel
+              onOpenProject={(path) => { setRecentProjectsOpen(false); handleOpenProject(path); }}
+              onClose={() => setRecentProjectsOpen(false)}
+            />
+          </div>
+        )}
+        <CleanLayout
+          workspaceRoot={workspaceRoot}
+        currentSessionId={currentSessionId}
+        projectType={projectType}
+        agentStatus={agentStatus}
+        codeIndexStatus={codeIndexStatus}
+        windowMaximized={windowMaximized}
+        isActive={isActive}
+        sessionPanelOpen={sessionPanelOpen}
+        settingsOpen={settingsOpen}
+        fileMenuOpen={fileMenuOpen}
+        recentProjectsOpen={recentProjectsOpen}
+        centerView={cleanCenterView}
+        rightOpen={cleanRightOpen}
+        viewFile={cleanViewFile}
+        fileTree={editor.fileTree}
+        pendingChatInput={pendingChatInput}
+        pendingFullMessage={pendingFullMessage}
+        pendingAutoSend={pendingAutoSend}
+        onSelectSession={setCurrentSessionId}
+        onOpenProject={handleOpenProject}
+        onNewChat={() => setCleanCenterView("chat")}
+        onSkills={() => setCleanCenterView("skills")}
+        onAutomation={() => setCleanCenterView("automation")}
+        onCloseAutomation={() => setCleanCenterView("chat")}
+        onSettings={() => setCleanCenterView("settings")}
+        onCloseSettings={() => setCleanCenterView("chat")}
+        onCloseRight={() => setCleanRightOpen(false)}
+        onOpenRight={() => setCleanRightOpen(true)}
+        onRefreshTree={handleRefreshTree}
+        onSelectFile={handleCleanFileSelect}
+        onOpenDiff={(d) => setDiffPanel(d)}
+        onBrowserNavigate={(url) => setNavigateBrowserTo(url)}
+        browserFollow={browserFollow}
+        onClearPending={() => setPendingChatInput(null)}
+        onClearFullMessage={() => setPendingFullMessage(null)}
+        onClearAutoSend={() => setPendingAutoSend(null)}
+        onOpenFolder={handleOpenFolder}
+        onExitProject={() => {
+          setWorkspaceRoot("");
+          editorStore.setWorkspaceRoot("");
+          clearLastProject();
+        }}
+        onToggleFileMenu={() => setFileMenuOpen(!fileMenuOpen)}
+        
+        onToggleSessions={() => setSessionPanelOpen(!sessionPanelOpen)}
+        onToggleRecentProjects={() => setRecentProjectsOpen(!recentProjectsOpen)}
+        onToggleSettings={() => setCleanCenterView(prev => prev === "settings" ? "chat" : "settings")}
+        onCreateProject={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
+        onWindowMinimize={() => window.udash.windowMinimize()}
+        onWindowMaximize={() => window.udash.windowMaximize()}
+        onWindowClose={() => window.udash.windowClose()}
+      />
+    <BrowserOverlay />
+    </>
+  );
+}
+
   return (
+    <ErrorBoundary>
     <div className="app">
+      {createProjectOpen && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 9999, background: "var(--bg)" }}>
+          <CreateProjectDialog
+            onCreated={handleProjectCreated}
+            onCancel={() => setCreateProjectOpen(false)}
+          />
+        </div>
+      )}
       {/* 顶栏 */}
       <div className="toolbar">
-        <span className="toolbar-title">UDash</span>
+        <span className="toolbar-title">CodeDash</span>
         <span className="toolbar-status">Agent: {agentStatus}</span>
         {workspaceRoot && (
-          <span className="toolbar-path">{workspaceRoot}</span>
+          <span className="toolbar-path">
+            {workspaceRoot.split(/[/\\]/).pop()}
+            <ProjectTypeBadge type={projectType} />
+            <span style={{ fontSize: 10, opacity: 0.5, marginLeft: 8 }}>{workspaceRoot}</span>
+          </span>
         )}
+        {/* CodeSearch 索引状态 — 始终渲染 */}
+        <div className="toolbar-index-hint">
+          {!codeIndexStatus ? (
+            <span className="toolbar-index-text">代码索引: 就绪</span>
+          ) : codeIndexStatus.phase === "done" ? (
+            <span className="toolbar-index-text" style={{ color: "var(--accent)" }}>
+              代码索引: 已完成 ✓
+              {codeIndexStatus.model ? ` (${codeIndexStatus.model.source === "local" ? "本地" : "远程"}:${codeIndexStatus.model.name})` : ""}
+            </span>
+          ) : (
+            <>
+              <span className="dot-pulse" />
+              <span className="toolbar-index-text">
+                {codeIndexStatus.model ? `${codeIndexStatus.model.source === "local" ? "本地" : "远程"}:` : ""}
+                {codeIndexStatus.phase === "scanning" && `扫描中...`}
+                {codeIndexStatus.phase === "chunking" && `分块中...`}
+                {codeIndexStatus.phase === "embedding" && `向量化 ${codeIndexStatus.percent}%`}
+                {codeIndexStatus.phase === "storing" && `写入索引...`}
+              </span>
+              {codeIndexStatus.phase === "embedding" && (
+                <div className="code-index-bar toolbar-index-bar">
+                  <div className="code-index-fill" style={{ width: `${codeIndexStatus.percent}%` }} />
+                </div>
+              )}
+            </>
+          )}
+        </div>
         <div className="toolbar-actions">
-          <button className="tb-btn" onClick={handleOpenFolder} title="Open project folder">
-            Open Folder
-          </button>
+          {/* File 下拉菜单 */}
+          <div style={{ position: "relative" }}>
+            <button className="tb-btn" onClick={() => setFileMenuOpen(!fileMenuOpen)} title="File">
+              File
+            </button>
+            {fileMenuOpen && (
+              <div
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  top: "100%",
+                  marginTop: 2,
+                  background: "var(--bg-lighter)",
+                  border: "1px solid var(--border)",
+                  borderRadius: 4,
+                  zIndex: 1000,
+                  boxShadow: "0 2px 12px rgba(0,0,0,0.3)",
+                  overflow: "hidden",
+                  minWidth: 150,
+                }}
+                onMouseDown={(e) => e.stopPropagation()}
+              >
+                <button
+                  onClick={() => { setFileMenuOpen(false); setRecentProjectsOpen(true); }}
+                  style={{
+                    display: "block", width: "100%", textAlign: "left",
+                    background: "none", border: "none",
+                    borderBottom: "1px solid var(--border)",
+                    color: "var(--fg)", padding: "7px 14px", fontSize: 12,
+                    cursor: "pointer", fontFamily: "inherit",
+                  }}
+                >
+                  最近的项目
+                </button>
+                <button
+                  onClick={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
+                  style={{
+                    display: "block", width: "100%", textAlign: "left",
+                    background: "none", border: "none",
+                    borderBottom: "1px solid var(--border)",
+                    color: "var(--fg)", padding: "7px 14px", fontSize: 12,
+                    cursor: "pointer", fontFamily: "inherit",
+                  }}
+                >
+                  新建项目
+                </button>
+                <button
+                  onClick={() => { setFileMenuOpen(false); handleOpenFolder(); }}
+                  style={{
+                    display: "block", width: "100%", textAlign: "left",
+                    background: "none", border: "none",
+                    borderBottom: "1px solid var(--border)",
+                    color: "var(--fg)", padding: "7px 14px", fontSize: 12,
+                    cursor: "pointer", fontFamily: "inherit",
+                  }}
+                >
+                  打开项目
+                </button>
+                <button
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setWorkspaceRoot("");
+                    editorStore.setWorkspaceRoot("");
+                    clearLastProject();
+                  }}
+                  style={{
+                    display: "block", width: "100%", textAlign: "left",
+                    background: "none", border: "none",
+                    color: "var(--fg)", padding: "7px 14px", fontSize: 12,
+                    cursor: "pointer", fontFamily: "inherit",
+                  }}
+                >
+                  退出
+                </button>
+              </div>
+            )}
+          </div>
           <button
             className="tb-btn"
             onClick={() => {
@@ -173,11 +597,26 @@ export default function App() {
             Settings
           </button>
           <button
-            className={`tb-btn ${terminalOpen ? "active" : ""}`}
-            onClick={() => setTerminalOpen(!terminalOpen)}
-            title="终端"
+            className="tb-btn"
+            onClick={() => {
+              window.udash.openTerminal(workspaceRoot).catch((err: any) => {
+                console.error("Failed to open terminal:", err);
+              });
+            }}
+            title="在外部终端打开当前项目"
           >
             Terminal
+          </button>
+          <button
+            className={`tb-btn ${browserFollow ? "active" : ""}`}
+            onClick={() => {
+              const next = !browserFollow;
+              localStorage.setItem("udash_browser_follow", next ? "on" : "off");
+              setBrowserFollow(next);
+            }}
+            title={browserFollow ? "浏览器跟随已开启：Agent 使用浏览器时自动打开标签页" : "浏览器跟随已关闭：点击开启"}
+          >
+            🌐
           </button>
           <button
             className={`tb-btn ${sessionPanelOpen ? "active" : ""}`}
@@ -188,6 +627,20 @@ export default function App() {
             title="Sessions"
           >
             Sessions
+          </button>
+          <span className="win-ctrl-sep" />
+          <button className="win-ctrl-btn" onClick={() => window.udash.windowMinimize()} title="Minimize">
+            <svg width="11" height="11" viewBox="0 0 11 11"><rect x="1" y="5" width="9" height="1" fill="currentColor"/></svg>
+          </button>
+          <button className="win-ctrl-btn" onClick={() => window.udash.windowMaximize()} title={windowMaximized ? "Restore" : "Maximize"}>
+            {windowMaximized ? (
+              <svg width="11" height="11" viewBox="0 0 11 11"><rect x="2.5" y="0.5" width="7" height="7" fill="none" stroke="currentColor" strokeWidth="1"/><rect x="0.5" y="2.5" width="7" height="7" fill="var(--bg-light)" stroke="currentColor" strokeWidth="1"/></svg>
+            ) : (
+              <svg width="11" height="11" viewBox="0 0 11 11"><rect x="1" y="1" width="9" height="9" fill="none" stroke="currentColor" strokeWidth="1"/></svg>
+            )}
+          </button>
+          <button className="win-ctrl-btn win-close" onClick={() => window.udash.windowClose()} title="Close">
+            <svg width="11" height="11" viewBox="0 0 11 11"><line x1="1" y1="1" x2="10" y2="10" stroke="currentColor" strokeWidth="1.2"/><line x1="10" y1="1" x2="1" y2="10" stroke="currentColor" strokeWidth="1.2"/></svg>
           </button>
         </div>
       </div>
@@ -200,42 +653,47 @@ export default function App() {
               root={editor.workspaceRoot}
               tree={editor.fileTree}
               onSelect={handleFileSelect}
+              onRefresh={handleRefreshTree}
+              onProjectSwitch={handleOpenProject}
             />
           </Panel>
           <PanelResizeHandle className="resize-handle" />
 
-          {/* 中间: 编辑器 / Session / 设置 */}
+          {/* 中间: 编辑器 / Session / 设置 / Diff */}
           <Panel defaultSize={50} minSize={25}>
-            {sessionPanelOpen ? (
+            {diffPanel ? (
+              <DiffPanel diff={diffPanel} onClose={() => setDiffPanel(null)} />
+            ) : sessionPanelOpen ? (
               <SessionPanel
                 onClose={() => setSessionPanelOpen(false)}
                 currentSessionId={currentSessionId}
                 onSelectSession={setCurrentSessionId}
                 workspaceRoot={workspaceRoot}
+                isActive={isActive}
               />
             ) : settingsOpen ? (
-              <SettingsPanel onClose={() => setSettingsOpen(false)} />
+              <SettingsPanel onClose={() => setSettingsOpen(false)} projectType={projectType} />
+            ) : recentProjectsOpen ? (
+              <RecentProjectsPanel
+                onOpenProject={(path) => { setRecentProjectsOpen(false); handleOpenProject(path); }}
+                onClose={() => setRecentProjectsOpen(false)}
+              />
             ) : (
               <div className="center-col">
-                <PanelGroup direction="vertical">
-                  <Panel defaultSize={terminalOpen ? 65 : 100} minSize={30}>
-                    <EditorPanel
-                      openFiles={editor.openFiles}
-                      activeFile={editor.activeFile}
-                      fileContents={editor.fileContents}
-                      onSelectTab={(f) => editorStore.setActiveFile(f)}
-                      onCloseTab={(f) => editorStore.closeFile(f)}
-                    />
-                  </Panel>
-                  {terminalOpen && (
-                    <>
-                      <PanelResizeHandle className="resize-handle-h" />
-                      <Panel defaultSize={35} minSize={15}>
-                        <TerminalPanel workspaceRoot={workspaceRoot} />
-                      </Panel>
-                    </>
-                  )}
-                </PanelGroup>
+                <EditorPanel
+                  openFiles={editor.openFiles}
+                  activeFile={editor.activeFile}
+                  fileContents={editor.fileContents}
+                  onSelectTab={(f) => editorStore.setActiveFile(f)}
+                  onCloseTab={(f) => editorStore.closeFile(f)}
+                  onAddToChat={(display, full) => {
+                    setPendingChatInput(display);
+                    setPendingFullMessage(full);
+                  }}
+                  onEditWithAgent={(text) => setPendingAutoSend(text)}
+                  navigateBrowserTo={navigateBrowserTo}
+                  onBrowserNavigated={() => setNavigateBrowserTo(null)}
+                />
               </div>
             )}
           </Panel>
@@ -243,10 +701,28 @@ export default function App() {
 
           {/* 右侧: 聊天 */}
           <Panel defaultSize={32} minSize={20}>
-            <ChatPanel currentSessionId={currentSessionId} onRefreshTree={handleRefreshTree} />
+            <ErrorBoundary>
+              <ChatPanel
+                key={workspaceRoot}
+                currentSessionId={currentSessionId}
+                onRefreshTree={handleRefreshTree}
+                onOpenDiff={(d) => setDiffPanel(d)}
+                onBrowserNavigate={(url) => setNavigateBrowserTo(url)}
+                browserFollow={browserFollow}
+                pendingInput={pendingChatInput}
+                onClearPending={() => setPendingChatInput(null)}
+                pendingFullMessage={pendingFullMessage}
+                onClearFullMessage={() => setPendingFullMessage(null)}
+                pendingAutoSend={pendingAutoSend}
+                onClearAutoSend={() => setPendingAutoSend(null)}
+              />
+            </ErrorBoundary>
           </Panel>
         </PanelGroup>
       </div>
     </div>
+    <NotificationToast />
+    <BrowserOverlay />
+    </ErrorBoundary>
   );
 }
