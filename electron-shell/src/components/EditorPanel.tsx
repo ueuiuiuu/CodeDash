@@ -2,6 +2,8 @@ import { useRef, useState, useCallback, useEffect, useMemo } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import BrowserPanel from "./BrowserPanel";
+import { gitStore } from "../store/git";
+import { editorStore } from "../store/editor";
 
 type Props = {
   openFiles: string[];
@@ -244,9 +246,122 @@ export default function EditorPanel({
     return () => observer.disconnect();
   }, []);
 
+  // ── Git Gutter 行级装饰 ──
+  const gitDecorationRef = useRef<string[]>([]);
+
+  // ref 用于 handleMount 闭包中获取最新的 activeFile
+  const activeFileRef = useRef(activeFile);
+  activeFileRef.current = activeFile;
+
+  // 自动保存 debounce
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // 守卫：程序式 setValue 时不触发 store 更新和写盘
+  const isSettingValueRef = useRef(false);
+
+  const handleEditorChange = useCallback((value: string | undefined) => {
+    if (isSettingValueRef.current) return;
+
+    const filePath = activeFileRef.current;
+    if (!filePath || value === undefined) return;
+
+    // 实时更新 store
+    editorStore.updateFileContent(filePath, value);
+
+    // 防抖 1 秒自动写盘
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      window.udash.fileWrite(filePath, value).catch(() => {});
+    }, 1000);
+  }, []);
+
+  // 卸载时清理 auto-save timer
+  useEffect(() => {
+    return () => {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    // 注入 CSS
+    const styleId = "udash-git-gutter-style";
+    if (!document.getElementById(styleId)) {
+      const style = document.createElement("style");
+      style.id = styleId;
+      style.textContent = `
+        .git-added-gutter { background: rgba(34,197,94,0.2); width: 3px !important; margin-left: 3px; }
+        .git-removed-gutter { background: rgba(239,68,68,0.2); width: 3px !important; margin-left: 3px; }
+        .git-modified-gutter { background: rgba(59,130,246,0.2); width: 3px !important; margin-left: 3px; }
+      `;
+      document.head.appendChild(style);
+    }
+  }, []);
+
+  // 当活动文件变更时，获取 git diff 并应用装饰
+  useEffect(() => {
+    const ed = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!ed || !monaco || !activeFile) return;
+
+    let cancelled = false;
+
+    gitStore.getFileDiffVsHead(activeFile).then((diffRaw) => {
+      if (cancelled || !editorRef.current) return;
+
+      const ed2 = editorRef.current;
+      const oldIds = gitDecorationRef.current;
+      const newDecos: editor.IModelDeltaDecoration[] = [];
+
+      if (diffRaw.trim()) {
+        // 解析 unified diff，获取新增/删除行的行号
+        const lines = diffRaw.split("\n");
+        let newLineNum = 0;
+        for (const line of lines) {
+          const hdr = line.match(/^@@ -\d+,?\d* \+(\d+),?\d* @@/);
+          if (hdr) {
+            newLineNum = Number(hdr[1]) - 1; // -1 因为循环会先加
+            continue;
+          }
+          if (line.startsWith("---") || line.startsWith("+++")) continue;
+          if (line.startsWith("+") && !line.startsWith("+++")) {
+            newLineNum++;
+            newDecos.push({
+              range: new monaco.Range(newLineNum, 1, newLineNum, 1),
+              options: {
+                isWholeLine: true,
+                linesDecorationsClassName: "git-added-gutter",
+                overviewRuler: { color: "#22c55e", position: monaco.editor.OverviewRulerLane.Full },
+              },
+            });
+          } else if (line.startsWith("-") && !line.startsWith("---")) {
+            // 删除行在 diff 中显示，在当前文件中标记删除行之后的空位
+          } else {
+            newLineNum++;
+          }
+        }
+      }
+
+      gitDecorationRef.current = ed2.deltaDecorations(oldIds, newDecos);
+    });
+
+    return () => {
+      cancelled = true;
+      // 清理装饰
+      if (editorRef.current && gitDecorationRef.current.length > 0) {
+        editorRef.current.deltaDecorations(gitDecorationRef.current, []);
+        gitDecorationRef.current = [];
+      }
+    };
+  }, [activeFile, activeContent]);
+
   const handleMount: OnMount = (editorInstance, monaco) => {
     editorRef.current = editorInstance;
     monacoRef.current = monaco;
+
+    // 设置初始内容（守卫避免触发 onChange / onDidChangeModelContent 的 store 更新）
+    isSettingValueRef.current = true;
+    editorInstance.setValue(activeContent);
+    isSettingValueRef.current = false;
 
     ensureThemes(monaco);
 
@@ -276,10 +391,51 @@ export default function EditorPanel({
       );
     });
 
+    // 自动保存：监听模型内容变更，防抖 1 秒写盘
+    const d3 = editorInstance.onDidChangeModelContent(() => {
+      // 程序式 setValue 触发的变更跳过（避免文件切换时触发多余写盘）
+      if (isSettingValueRef.current) return;
+
+      const filePath = activeFileRef.current;
+      if (!filePath) return;
+      const content = editorInstance.getModel()?.getValue();
+      if (content === undefined) return;
+
+      // 实时更新 store
+      editorStore.updateFileContent(filePath, content);
+
+      // 防抖写盘
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = setTimeout(() => {
+        window.udash.fileWrite(filePath, content).catch(() => {});
+      }, 1000);
+    });
+
+    // Ctrl+S / Cmd+S 保存文件
+    const saveCmd = editorInstance.addAction({
+      id: "udash-save-file",
+      label: "Save File",
+      keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
+      run: async () => {
+        const filePath = activeFileRef.current;
+        if (!filePath) return;
+        const content = editorInstance.getModel()?.getValue();
+        if (content === undefined) return;
+
+        try {
+          await window.udash.fileWrite(filePath, content);
+          editorStore.updateFileContent(filePath, content);
+        } catch {
+          // 写入失败静默处理
+        }
+      },
+    });
+
     // 编辑器卸载时清理 ref，防止指向已 dispose 的实例
     return () => {
       d1.dispose();
       d2.dispose();
+      saveCmd.dispose();
       editorRef.current = null;
     };
   };
@@ -439,9 +595,9 @@ export default function EditorPanel({
                 key={`split-left-${activeFile}`}
                 height="100%"
                 language={getLanguage(activeFile)}
-                value={activeContent}
                 theme="udash-dark"
                 onMount={handleMount}
+                onChange={handleEditorChange}
                 options={{
                   readOnly: false,
                   minimap: { enabled: minimapEnabled, side: "right", showSlider: "always", scale: 1 },
@@ -532,11 +688,12 @@ export default function EditorPanel({
             style={{ flex: 1, position: "relative", overflow: "hidden" }}
           >
             <Editor
+              key={activeFile}
               height="100%"
               language={getLanguage(activeFile)}
-              value={activeContent}
               theme="udash-dark"
               onMount={handleMount}
+              onChange={handleEditorChange}
               options={{
                 readOnly: false,
                 minimap: { enabled: minimapEnabled, side: "right", showSlider: "always", scale: 1 },

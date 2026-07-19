@@ -16,6 +16,7 @@ import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
 import { AgentBridge } from "./agent-bridge";
+import { gitService } from "./git-service";
 import { mouse, keyboard } from "@nut-tree/nut-js";
 
 let mainWindow: BrowserWindow | null = null;
@@ -1207,6 +1208,117 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+// ─── Git IPC 处理器 ──────────────────────────────────────
+
+function registerGitHandlers(): void {
+  // git:open — 打开 Git 仓库
+  ipcMain.handle("git:open", async (_event, repoPath: string) => {
+    return gitService.open(repoPath, mainWindow!);
+  });
+
+  // git:close — 关闭 Git 仓库
+  ipcMain.handle("git:close", async () => {
+    gitService.close();
+  });
+
+  // git:refresh — 刷新状态
+  ipcMain.handle("git:refresh", async () => {
+    return gitService.refresh();
+  });
+
+  // git:diff — 获取文件 diff
+  ipcMain.handle("git:diff", async (_event, filePath: string, staged: boolean) => {
+    return gitService.getDiff(filePath, staged);
+  });
+
+  // git:diff-vs-head — 获取文件 vs HEAD diff
+  ipcMain.handle("git:diff-vs-head", async (_event, filePath: string) => {
+    return gitService.getFileDiffVsHead(filePath);
+  });
+
+  // git:stage-file — 暂存文件
+  ipcMain.handle("git:stage-file", async (_event, filePath: string) => {
+    await gitService.stageFile(filePath);
+    await gitService.refresh();
+  });
+
+  // git:stage-all — 暂存全部
+  ipcMain.handle("git:stage-all", async () => {
+    await gitService.stageAll();
+    await gitService.refresh();
+  });
+
+  // git:unstage-file — 取消暂存
+  ipcMain.handle("git:unstage-file", async (_event, filePath: string) => {
+    await gitService.unstageFile(filePath);
+    await gitService.refresh();
+  });
+
+  // git:unstage-all — 取消全部暂存
+  ipcMain.handle("git:unstage-all", async () => {
+    await gitService.unstageAll();
+    await gitService.refresh();
+  });
+
+  // git:discard-file — 丢弃工作区变更
+  ipcMain.handle("git:discard-file", async (_event, filePath: string) => {
+    await gitService.discardFile(filePath);
+    await gitService.refresh();
+  });
+
+  // git:commit — 提交
+  ipcMain.handle("git:commit", async (_event, message: string) => {
+    const hash = await gitService.commit(message);
+    await gitService.refresh();
+    return { commit: hash };
+  });
+
+  // git:branches — 获取分支列表
+  ipcMain.handle("git:branches", async () => {
+    return gitService.getBranches();
+  });
+
+  // git:switch-branch — 切换分支
+  ipcMain.handle("git:switch-branch", async (_event, name: string) => {
+    await gitService.switchBranch(name);
+    await gitService.refresh();
+  });
+
+  // git:create-branch — 创建分支
+  ipcMain.handle("git:create-branch", async (_event, name: string) => {
+    await gitService.createBranch(name);
+    await gitService.refresh();
+  });
+
+  // git:log — 获取提交日志
+  ipcMain.handle("git:log", async (_event, maxCount: number) => {
+    return gitService.getLog(maxCount);
+  });
+
+  // git:commit-diff — 获取某个 commit 的 diff
+  ipcMain.handle("git:commit-diff", async (_event, commitHash: string) => {
+    return gitService.getCommitDiff(commitHash);
+  });
+
+  // git:push — Push
+  ipcMain.handle("git:push", async () => {
+    await gitService.push();
+    await gitService.refresh();
+  });
+
+  // git:pull — Pull
+  ipcMain.handle("git:pull", async () => {
+    await gitService.pull();
+    await gitService.refresh();
+  });
+
+  // git:fetch — Fetch
+  ipcMain.handle("git:fetch", async () => {
+    await gitService.fetch();
+    await gitService.refresh();
+  });
+}
+
 // --- 创建窗口 ---
 function createWindow() {
   // 去除 X-Frame-Options 和 CSP frame-ancestors 限制，允许任意网站在 iframe 中嵌入
@@ -1253,6 +1365,9 @@ function createWindow() {
 
   // 注册主机端文件 I/O 处理器
   registerHostHandlers(agentBridge);
+
+  // 注册 Git IPC 处理器
+  registerGitHandlers();
 
   // 转发 agent-core 通知给渲染进程
   agentBridge.on("notification", (method, params) => {

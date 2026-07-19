@@ -3,6 +3,8 @@ import { editorStore } from "../store/editor";
 import type { FileNode } from "../store/editor";
 import { getRecentProjects, type RecentProject } from "../store/projects";
 import { agent } from "../store/agent";
+import { gitStore } from "../store/git";
+import type { GitChangeType } from "../store/git";
 import ProjectTypeBadge from "./ProjectTypeBadge";
 
 type Props = {
@@ -65,6 +67,38 @@ function inferExpandedFromOpenFiles(root: string): Set<string> {
 type MenuLeaf = { label: string; disabled?: boolean; onClick: () => void };
 type MenuSub = { label: string; children: (MenuLeaf | MenuSub)[] };
 type MenuItemDef = MenuLeaf | MenuSub;
+
+// ==================== Git 状态色标 ====================
+
+const GIT_STATUS_COLORS: Record<string, string> = {
+  M: "#3b82f6",
+  A: "#22c55e",
+  D: "#ef4444",
+  R: "#a855f7",
+  C: "#a855f7",
+  U: "#9ca3af",
+  "?": "#9ca3af",
+};
+
+function GitStatusDot({ filePath, index }: { filePath: string; index: Map<string, GitChangeType> }) {
+  const status = index.get(filePath);
+  if (!status || status === " ") return <span style={{ width: 8, display: "inline-block", flexShrink: 0 }} />;
+
+  const color = GIT_STATUS_COLORS[status] || "#9ca3af";
+  return (
+    <span
+      style={{
+        width: 6,
+        height: 6,
+        borderRadius: "50%",
+        backgroundColor: color,
+        display: "inline-block",
+        flexShrink: 0,
+        marginTop: 1,
+      }}
+    />
+  );
+}
 
 // ==================== 右键菜单渲染组件 ====================
 
@@ -237,6 +271,7 @@ function TreeNode({
   onCreateConfirm,
   onCreateCancel,
   searchQuery,
+  gitFileIndex,
 }: {
   node: FileNode;
   depth: number;
@@ -253,6 +288,7 @@ function TreeNode({
   onCreateConfirm: () => void;
   onCreateCancel: () => void;
   searchQuery: string;
+  gitFileIndex: Map<string, GitChangeType>;
 }) {
   const expanded = expandedPaths.has(node.path);
 
@@ -312,7 +348,7 @@ function TreeNode({
               expandedPaths={expandedPaths} onToggleExpand={onToggleExpand}
               renaming={renaming} onRenameChange={onRenameChange} onRenameConfirm={onRenameConfirm} onRenameCancel={onRenameCancel}
               creating={creating} onCreateChange={onCreateChange} onCreateConfirm={onCreateConfirm} onCreateCancel={onCreateCancel}
-              searchQuery={searchQuery} />
+              searchQuery={searchQuery} gitFileIndex={gitFileIndex} />
           ))}
       </>
     );
@@ -335,7 +371,7 @@ function TreeNode({
               expandedPaths={expandedPaths} onToggleExpand={onToggleExpand}
               renaming={renaming} onRenameChange={onRenameChange} onRenameConfirm={onRenameConfirm} onRenameCancel={onRenameCancel}
               creating={creating} onCreateChange={onCreateChange} onCreateConfirm={onCreateConfirm} onCreateCancel={onCreateCancel}
-              searchQuery={searchQuery} />
+              searchQuery={searchQuery} gitFileIndex={gitFileIndex} />
           ))}
       </>
     );
@@ -372,10 +408,11 @@ function TreeNode({
   return (
     <div
       className="file-tree-item file"
-      style={{ paddingLeft: 8 + depth * 14 }}
+      style={{ paddingLeft: 8 + depth * 14, display: "flex", alignItems: "center", gap: 4 }}
       onClick={() => onSelect(node.path)}
       onContextMenu={(e) => onContextMenu(e, node)}
     >
+      <GitStatusDot filePath={node.path} index={gitFileIndex} />
       {highlightName(node.name)}
     </div>
   );
@@ -393,6 +430,14 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const projectBtnRef = useRef<HTMLButtonElement>(null);
+
+  // ── Git 文件状态跟踪 ──
+  const [gitFileIndex, setGitFileIndex] = useState<Map<string, GitChangeType>>(new Map());
+  useEffect(() => {
+    return gitStore.subscribe(() => {
+      setGitFileIndex(new Map(gitStore.getFileIndex()));
+    });
+  }, []);
 
   // 文件跟随：Agent 操作文件时自动展开并选中
   const [fileFollow, setFileFollow] = useState(() => {
@@ -947,6 +992,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
               onCreateConfirm={confirmCreate}
               onCreateCancel={() => setCreating(null)}
               searchQuery={searchQuery}
+              gitFileIndex={gitFileIndex}
             />
           ))
         )}

@@ -9,9 +9,11 @@ import SessionPanel from "./components/SessionPanel";
 import SettingsPanel from "./components/SettingsPanel";
 import RecentProjectsPanel from "./components/RecentProjectsPanel";
 import WelcomeScreen from "./components/WelcomeScreen";
+import GitPanel from "./components/GitPanel";
 import ProjectTypeBadge from "./components/ProjectTypeBadge";
 import { agent, type ToolDiff } from "./store/agent";
 import { editorStore, type EditorState } from "./store/editor";
+import { gitStore } from "./store/git";
 import {
   getLastProject,
   setLastProject,
@@ -58,6 +60,7 @@ export default function App() {
   const [cleanRightOpen, setCleanRightOpen] = useState(true); // Clean 右栏开关
   type FileViewState = { path: string; content: string } | null;
   const [cleanViewFile, setCleanViewFile] = useState<FileViewState>(null); // Clean 右栏查看的文件
+  const [gitPanelOpen, setGitPanelOpen] = useState(false); // Git 面板
 
   useEffect(() => {
     return editorStore.subscribe(() => setEditor({ ...editorStore.state }));
@@ -247,6 +250,9 @@ export default function App() {
       // 扫描目录
       const tree = await window.udash.scanDir(folderPath);
       editorStore.setFileTree(tree);
+
+      // 自动打开 Git 仓库
+      gitStore.open(folderPath).catch(() => {});
 
       // 切换到该项目的会话（有则选第一个，无则创建新会话）
       try {
@@ -572,6 +578,7 @@ export default function App() {
                     setFileMenuOpen(false);
                     setWorkspaceRoot("");
                     editorStore.setWorkspaceRoot("");
+                    gitStore.close();
                     clearLastProject();
                   }}
                   style={{
@@ -628,6 +635,17 @@ export default function App() {
           >
             Sessions
           </button>
+          <button
+            className={`tb-btn ${gitPanelOpen ? "active" : ""}`}
+            onClick={() => {
+              setGitPanelOpen(!gitPanelOpen);
+              if (settingsOpen) setSettingsOpen(false);
+              if (sessionPanelOpen) setSessionPanelOpen(false);
+            }}
+            title="Git"
+          >
+            Git
+          </button>
           <span className="win-ctrl-sep" />
           <button className="win-ctrl-btn" onClick={() => window.udash.windowMinimize()} title="Minimize">
             <svg width="11" height="11" viewBox="0 0 11 11"><rect x="1" y="5" width="9" height="1" fill="currentColor"/></svg>
@@ -663,6 +681,11 @@ export default function App() {
           <Panel defaultSize={50} minSize={25}>
             {diffPanel ? (
               <DiffPanel diff={diffPanel} onClose={() => setDiffPanel(null)} />
+            ) : gitPanelOpen ? (
+              <GitPanel
+                rootPath={workspaceRoot}
+                onClose={() => setGitPanelOpen(false)}
+              />
             ) : sessionPanelOpen ? (
               <SessionPanel
                 onClose={() => setSessionPanelOpen(false)}
