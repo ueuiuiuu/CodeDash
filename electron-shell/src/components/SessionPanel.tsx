@@ -59,6 +59,7 @@ export default function SessionPanel({
   // "..." 菜单
   const [menuId, setMenuId] = useState<string | null>(null);
   const [summarizing, setSummarizing] = useState<Set<string>>(new Set());
+  const [copying, setCopying] = useState<Set<string>>(new Set());
 
   // 置顶会话
   const [pinned, setPinned] = useState<Set<string>>(new Set());
@@ -105,9 +106,9 @@ export default function SessionPanel({
     }
   };
 
-  const handleDelete = async (sessionId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleDelete = async (sessionId: string) => {
     setMenuId(null);
+    if (!window.confirm("删除后不可恢复，是否确认删除？")) return;
     try {
       await agent.deleteSession(sessionId);
       if (sessionId === currentSessionId && sessions.length > 1) {
@@ -117,6 +118,26 @@ export default function SessionPanel({
       await load();
     } catch (e) {
       console.error("delete failed", e);
+    }
+  };
+
+  const handleCopy = async (sessionId: string) => {
+    setMenuId(null);
+    setCopying((prev) => new Set(prev).add(sessionId));
+    try {
+      const result = await agent.copySession(sessionId);
+      if (result?.sessionId) {
+        await load();
+        window.dispatchEvent(new CustomEvent("udash-sessions-changed"));
+      }
+    } catch (e) {
+      console.error("copy failed", e);
+    } finally {
+      setCopying((prev) => {
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
     }
   };
 
@@ -187,6 +208,13 @@ export default function SessionPanel({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, editingId, menuId]);
+
+  // 监听会话变更事件（Fork/Copy 等操作后自动刷新列表）
+  useEffect(() => {
+    const handler = () => load();
+    window.addEventListener("udash-sessions-changed", handler);
+    return () => window.removeEventListener("udash-sessions-changed", handler);
+  }, [load]);
 
   // 点击外部关闭菜单
   useEffect(() => {
@@ -458,6 +486,7 @@ export default function SessionPanel({
                           textAlign: "left",
                           background: "none",
                           border: "none",
+                          borderBottom: "1px solid var(--border)",
                           color: "var(--fg)",
                           padding: "7px 12px",
                           fontSize: 12,
@@ -467,27 +496,46 @@ export default function SessionPanel({
                       >
                         Rename
                       </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); handleCopy(s.id); }}
+                        disabled={copying.has(s.id)}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          textAlign: "left",
+                          background: "none",
+                          border: "none",
+                          borderBottom: "1px solid var(--border)",
+                          color: "var(--fg)",
+                          padding: "7px 12px",
+                          fontSize: 12,
+                          cursor: "pointer",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        {copying.has(s.id) ? "..." : "Copy"}
+                      </button>
+                      <button
+                        onClick={(e) => { e.stopPropagation(); handleDelete(s.id); }}
+                        disabled={s.id === currentSessionId && sessions.length <= 1}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          textAlign: "left",
+                          background: "none",
+                          border: "none",
+                          color: "#ef4444",
+                          padding: "7px 12px",
+                          fontSize: 12,
+                          cursor: "pointer",
+                          fontFamily: "inherit",
+                        }}
+                      >
+                        Delete
+                      </button>
                     </div>
                   )}
                 </div>
-
-                {/* 删除按钮 */}
-                <button
-                  style={{
-                    background: "none",
-                    border: "none",
-                    color: "var(--fg-dim)",
-                    cursor: "pointer",
-                    fontSize: 14,
-                    padding: "2px 6px",
-                    flexShrink: 0,
-                    visibility: s.id === currentSessionId && sessions.length <= 1 ? "hidden" : "visible",
-                  }}
-                  onClick={(e) => handleDelete(s.id, e)}
-                  title="Delete"
-                >
-                  ×
-                </button>
               </div>
             </div>
           ))}

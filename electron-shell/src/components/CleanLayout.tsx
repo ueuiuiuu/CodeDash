@@ -290,6 +290,8 @@ export default function CleanLayout(props: Props) {
                   <ChatPanel
                     key={props.workspaceRoot}
                     currentSessionId={props.currentSessionId}
+                    workspaceRoot={props.workspaceRoot}
+                    onSelectSession={props.onSelectSession}
                     onRefreshTree={props.onRefreshTree}
                     onOpenDiff={props.onOpenDiff}
                     onBrowserNavigate={props.onBrowserNavigate}

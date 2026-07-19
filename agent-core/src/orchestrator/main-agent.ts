@@ -790,6 +790,85 @@ export class MainAgent {
     );
   }
 
+  /** Fork 会话：复制截止到指定 turn 的历史到新会话 */
+  forkSession(sessionId: string, cutoffTurnIndex: number): Session | null {
+    const source = this.#store.load(sessionId);
+    if (!source) return null;
+    if (cutoffTurnIndex < 0 || cutoffTurnIndex >= source.turns.length) return null;
+    return this.#doFork(source, cutoffTurnIndex);
+  }
+
+  /** Copy 会话：复制全部 turns 到新会话 */
+  copySession(sessionId: string): Session | null {
+    const source = this.#store.load(sessionId);
+    if (!source) return null;
+    return this.#doFork(source, source.turns.length - 1);
+  }
+
+  /** 内部 Fork/Copy 实现 */
+  #doFork(source: Session, cutoffTurnIndex: number): Session | null {
+
+    // 创建新会话，继承 workspaceRoot 和 compressionMode
+    const newSession = this.#store.create(source.workspaceRoot, source.compressionMode);
+    if (!newSession) return null;
+
+    // Fork 命名：始终用根标题（剥离已有 Fork 前缀），确保同一源会话的 Fork 序号递增
+    const rootTitle = (source.title || "Untitled").replace(/^Fork\(\d+\)\s+/, "");
+    let maxN = 0;
+    const escaped = rootTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(`^Fork\\((\\d+)\\)\\s${escaped}$`);
+    for (const id of this.#store.listIds()) {
+      const s = this.#store.load(id);
+      if (s?.title) {
+        const m = s.title.match(pattern);
+        if (m) maxN = Math.max(maxN, parseInt(m[1], 10));
+      }
+    }
+    newSession.title = `Fork(${maxN + 1}) ${rootTitle}`;
+    newSession.updatedAt = Date.now();
+
+    // 复制截止到 cutoffTurnIndex 的 turns（深拷贝，避免引用污染）
+    const clonedTurns = source.turns.slice(0, cutoffTurnIndex + 1).map((turn) => ({
+      ...turn,
+      messages: turn.messages.map((m) => ({ ...m })),
+    }));
+    newSession.turns = clonedTurns;
+    // 仅复制与该 turn 范围相关的 tasks（taskId 匹配 turn 中的 tool call）
+    const relevantTaskIds = new Set<string>();
+    for (const turn of clonedTurns) {
+      for (const msg of turn.messages) {
+        if (msg.tool_calls) {
+          for (const tc of msg.tool_calls) {
+            if (tc.taskId) relevantTaskIds.add(tc.taskId);
+          }
+        }
+      }
+    }
+    newSession.tasks = (source.tasks ?? []).filter((t) => relevantTaskIds.has(t.taskId));
+    this.#store.save(newSession);
+
+    // 为新会话构建并持久化索引（使用临时层，不污染当前 agent 的内存状态）
+    const tmpTaskLayer = new TaskLayer();
+    const tmpTurnLayer = new TurnLayer();
+    for (const task of newSession.tasks) {
+      if (task.embedding) {
+        const emb = task.embedding instanceof Float32Array
+          ? task.embedding
+          : Array.isArray(task.embedding)
+            ? new Float32Array(task.embedding)
+            : new Float32Array(Object.values(task.embedding as Record<string, number>));
+        if (emb.length > 0) tmpTaskLayer.setEmbedding(task.taskId, emb);
+      }
+      tmpTaskLayer.addTask(task);
+    }
+    for (const turn of newSession.turns) {
+      tmpTurnLayer.addTurn(turn);
+    }
+    this.#store.saveIndexes(newSession.id, tmpTaskLayer.serialize(), tmpTurnLayer.serialize());
+
+    return newSession;
+  }
+
   /** 运行一次 turn */
   async runTurn(
     userMessage: string,

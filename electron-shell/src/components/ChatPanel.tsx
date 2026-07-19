@@ -37,6 +37,8 @@ type ChatMessage = {
 
 type Props = {
   currentSessionId?: string;
+  workspaceRoot?: string;
+  onSelectSession?: (id: string) => void;
   onRefreshTree?: () => void;
   onOpenDiff?: (diff: ToolDiff) => void;
   onBrowserNavigate?: (url: string) => void;
@@ -293,7 +295,7 @@ function ApprovalCard({
   );
 }
 
-export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow }: Props) {
+export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow }: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -581,11 +583,34 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
     setPreviewOpen(false);
     setPreviewMounted(false);
 
+    // 恢复该会话的未发送草稿
+    if (currentSessionId) {
+      try {
+        const draft = localStorage.getItem(`udash_draft_${currentSessionId}`);
+        if (draft) setInput(draft);
+        else setInput("");
+      } catch { setInput(""); }
+    } else {
+      setInput("");
+    }
+
     // 加载会话历史
     if (currentSessionId) {
       loadHistory(currentSessionId);
     }
   }, [currentSessionId]);
+
+  // 输入内容变更时持久化草稿
+  useEffect(() => {
+    if (!currentSessionId) return;
+    try {
+      if (input.trim()) {
+        localStorage.setItem(`udash_draft_${currentSessionId}`, input);
+      } else {
+        localStorage.removeItem(`udash_draft_${currentSessionId}`);
+      }
+    } catch { /* ignore */ }
+  }, [input, currentSessionId]);
 
   // 监听 Settings 变更，重新读取纯前端配置（如 chatRenderWindowSize）
   useEffect(() => {
@@ -953,6 +978,10 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
    * 只需按 delta 补偿滚动即可。
    */
   const handleToggleExpand = useCallback((userIdx: number, _e: React.MouseEvent) => {
+    // 如果用户正在框选文字，不触发展开/收折
+    const selection = window.getSelection();
+    if (selection && selection.toString().trim().length > 0) return;
+
     const oldScrollHeight = chatMessagesRef.current?.scrollHeight ?? 0;
 
     flushSync(() => {
@@ -1213,6 +1242,10 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
     if (stopping) return;
 
     setInput("");
+    // 发送后清除草稿
+    if (currentSessionId) {
+      localStorage.removeItem(`udash_draft_${currentSessionId}`);
+    }
     setSending(true);
 
     // 立即显示 Thinking... 指示器，不等首事件到达
@@ -1631,6 +1664,19 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
     return () => document.removeEventListener("mousedown", handler);
   }, [modelMenuOpen]);
 
+  // 点击外部关闭 copy popup
+  useEffect(() => {
+    if (copyMenuAsstIdx == null) return;
+    const handler = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.closest(".asst-actions-popup") && !target.closest(".asst-actions-dot")) {
+        setCopyMenuAsstIdx(null);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [copyMenuAsstIdx]);
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -2039,38 +2085,71 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
                           approving={approving}
                         />
                       )}
+                    {/* 复制按钮：仅已完成的消息，放在消息体内右下角 */}
+                    {!streaming && assistantMsg.blocks.some(b => b.type === "text" && b.content) && (
+                      <div className="asst-actions">
+                        <span
+                          className="asst-actions-dot"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCopyMenuAsstIdx(copyMenuAsstIdx === item.assistantIdx ? null : item.assistantIdx!);
+                          }}
+                          title="更多操作"
+                        >
+                          ···
+                        </span>
+                        {copyMenuAsstIdx === item.assistantIdx && (
+                          <div className="asst-actions-popup">
+                            <button
+                              onClick={() => {
+                                const text = assistantMsg!.blocks
+                                  .filter(b => b.type === "text")
+                                  .map(b => b.type === "text" ? b.content : "")
+                                  .join("\n");
+                                navigator.clipboard.writeText(text).catch(() => {});
+                                setCopyMenuAsstIdx(null);
+                              }}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                              Copy
+                            </button>
+                            <button
+                              onClick={async () => {
+                                setCopyMenuAsstIdx(null);
+                                if (!currentSessionId) return;
+                                const cutoff = Math.floor(item.userIdx / 2);
+                                try {
+                                  const created = await agent.forkSession(currentSessionId, cutoff);
+                                  if (created?.sessionId) {
+                                    window.dispatchEvent(new CustomEvent("udash-sessions-changed"));
+                                    onSelectSession?.(created.sessionId);
+                                  }
+                                } catch (err) { console.error("Fork failed:", err); }
+                              }}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M16 3h5v5"/><path d="M21 3L10.5 13.5"/><path d="M8 14H3v-5"/><path d="M3 10l10.5 10.5"/></svg>
+                              Fork
+                            </button>
+                            <button
+                              onClick={() => {
+                                setCopyMenuAsstIdx(null);
+                                const userText = messages[item.userIdx]?.blocks[0]?.type === "text"
+                                  ? messages[item.userIdx].blocks[0].content : "";
+                                if (userText) {
+                                  setInput("");
+                                  // 在下一帧发送，确保 state 已更新
+                                  setTimeout(() => handleSend(userText), 0);
+                                }
+                              }}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="1 4 1 10 7 10"/><polyline points="23 20 23 14 17 14"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/></svg>
+                              Retry
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  {/* 复制按钮：仅已完成的消息 */}
-                  {!streaming && assistantMsg.blocks.some(b => b.type === "text" && b.content) && (
-                    <div className="asst-actions">
-                      <span
-                        className="asst-actions-dot"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCopyMenuAsstIdx(copyMenuAsstIdx === item.assistantIdx ? null : item.assistantIdx!);
-                        }}
-                        title="更多操作"
-                      >
-                        ···
-                      </span>
-                      {copyMenuAsstIdx === item.assistantIdx && (
-                        <div className="asst-actions-popup">
-                          <button
-                            onClick={() => {
-                              const text = assistantMsg!.blocks
-                                .filter(b => b.type === "text")
-                                .map(b => b.type === "text" ? b.content : "")
-                                .join("\n");
-                              navigator.clipboard.writeText(text).catch(() => {});
-                              setCopyMenuAsstIdx(null);
-                            }}
-                          >
-                            [copy]
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               )}
             </Fragment>
