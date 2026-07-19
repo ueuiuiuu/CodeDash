@@ -602,11 +602,26 @@ html, body, #root {
   word-break: break-all;
 }
 
+/* expanded：展开完整内容（未被顶走时在 sticky 中展示） */
 .user-msg-collapsible.expanded .user-msg-text {
   display: block;
   white-space: pre-wrap;
-  overflow: visible;
   word-break: break-word;
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+}
+
+/* 展开的完整用户消息（文档流中） */
+.expanded-user-content {
+  margin-top: -8px;
+  margin-bottom: 8px;
+}
+
+.expanded-user-content .msg-bubble {
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0.9;
+  border-left: 2px solid var(--accent);
 }
 
 .user-msg-collapsible:not(.expanded):hover {

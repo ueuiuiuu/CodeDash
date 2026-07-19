@@ -340,6 +340,7 @@ server.on("config/set", async (params) => {
       scope: "off" | "project" | "global";
       workspaceRoot?: string;
     }>;
+    promptOverrides?: Record<string, { customValue: string | null }>;
   } | null;
   if (!p) return { error: "params required" };
   if (p.baseUrl !== undefined) config.llm.baseUrl = p.baseUrl;
@@ -367,6 +368,7 @@ server.on("config/set", async (params) => {
   if (p.skillItems !== undefined) config.skills.items = p.skillItems;
   if (p.rulesEnabled !== undefined) config.rules.enabled = p.rulesEnabled;
   if (p.ruleItems !== undefined) config.rules.items = p.ruleItems;
+  if (p.promptOverrides !== undefined) config.promptOverrides = p.promptOverrides;
   // 持久化到磁盘
   saveConfig();
 

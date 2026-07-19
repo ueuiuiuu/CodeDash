@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Fragment } from "react";
+import { flushSync } from "react-dom";
 import {
   agent,
   type StreamState,
@@ -323,6 +324,10 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
   const [fileChanges, setFileChanges] = useState<FileChangeItem[]>([]);
   const [todos, setTodos] = useState<TodoItem[]>([]);
   const [expandedUserMsgs, setExpandedUserMsgs] = useState<Set<number>>(new Set());
+  /** 展开的消息中被新消息 sticky 顶走的集合（需分离标题栏+正文） */
+  const [pushedUserMsgs, setPushedUserMsgs] = useState<Set<number>>(new Set());
+  /** 展开消息的可见底部边界（px，相对容器顶部），由下一条消息的屏幕位置决定 */
+  const [stickyClipBottoms, setStickyClipBottoms] = useState<Map<number, number>>(new Map());
   // 浏览器导航跟随：已处理过的 tool call id 集合，避免重复导航
   const browserNavRef = useRef<Set<string>>(new Set());
   /** 渲染窗口大小：每页显示的 QA pair 数 */
@@ -555,6 +560,8 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
     setTodos([]);
     setPlanData(null);
     setExpandedUserMsgs(new Set());
+    setPushedUserMsgs(new Set());
+    setStickyClipBottoms(new Map());
     // 重新读取 render window size（可能被 Settings 更新了），同步到 loadedCount
     let windowSize = 8;
     try {
@@ -806,7 +813,76 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
       }
     });
     return () => cancelAnimationFrame(raf);
-  }, [overviewItems, messages.length, currentPage]);
+  }, [overviewItems, messages.length, currentPage, expandedUserMsgs]);
+
+  // 根据滚动位置判定哪些展开消息被顶走，同时计算裁剪边界
+  // 裁剪边界由下一条消息(C)的实际屏幕 bottom 决定——B 不能跨过 C 的底部
+  useEffect(() => {
+    const container = chatMessagesRef.current;
+    if (!container) return;
+
+    const check = () => {
+      if (expandedUserMsgs.size === 0) {
+        if (pushedUserMsgs.size > 0) setPushedUserMsgs(new Set());
+        if (stickyClipBottoms.size > 0) setStickyClipBottoms(new Map());
+        return;
+      }
+      const tops = overviewScrollTops.current;
+      const st = container.scrollTop;
+      const cr = container.getBoundingClientRect();
+      const newPushed = new Set<number>();
+      const newBottoms = new Map<number, number>();
+
+      const sections = container.querySelectorAll<HTMLElement>("[data-user-idx]");
+      for (let i = 0; i < sections.length; i++) {
+        const el = sections[i];
+        const userIdx = el.getAttribute("data-user-idx");
+        if (userIdx == null) continue;
+        const uid = parseInt(userIdx, 10);
+        if (!expandedUserMsgs.has(uid)) continue;
+        const ovAttr = el.getAttribute("data-overview-idx");
+        const ovIdx = ovAttr != null ? parseInt(ovAttr, 10) : -1;
+        if (ovIdx < 0) continue;
+
+        // 找下一条消息的 sticky-section
+        const nextEl = container.querySelector<HTMLElement>(`[data-overview-idx="${ovIdx + 1}"]`);
+        if (nextEl) {
+          const nr = nextEl.getBoundingClientRect();
+          // C 的 bottom 相对于容器顶部
+          const cBottom = nr.bottom - cr.top;
+          // C 进入 sticky 阈值区域（top ≤ 12，对应 sticky top:-12 实际显示从 0 开始）
+          if (nr.top <= cr.top + 12 && cBottom > 0) {
+            newBottoms.set(uid, Math.max(60, cBottom));
+          }
+        }
+
+        // 下一条消息到达 sticky 阈值时，标记为被顶走
+        const nextPos = tops[ovIdx + 1];
+        if (nextPos != null && st >= nextPos - 20) {
+          newPushed.add(uid);
+        }
+      }
+
+      setPushedUserMsgs((prev) => {
+        if (prev.size === newPushed.size && [...prev].every((x) => newPushed.has(x))) return prev;
+        return newPushed;
+      });
+      setStickyClipBottoms((prev) => {
+        if (prev.size === newBottoms.size) {
+          let same = true;
+          for (const [k, v] of newBottoms) {
+            if (prev.get(k) !== v) { same = false; break; }
+          }
+          if (same) return prev;
+        }
+        return newBottoms;
+      });
+    };
+
+    check();
+    container.addEventListener("scroll", check, { passive: true });
+    return () => container.removeEventListener("scroll", check);
+  }, [expandedUserMsgs]);
 
   // 监听用户手动滚动：离开底部时暂停自动跟随，滚回底部时恢复
   // 同时检测滚动边界，自动翻页
@@ -868,6 +944,36 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
 
     container.addEventListener("scroll", onScroll, { passive: true });
     return () => container.removeEventListener("scroll", onScroll);
+  }, []);
+
+  /**
+   * 展开/收折用户消息。
+   *
+   * sticky 标题栏始终只展示首行截断，展开时额外在文档流中插入完整内容。
+   * 只需按 delta 补偿滚动即可。
+   */
+  const handleToggleExpand = useCallback((userIdx: number, _e: React.MouseEvent) => {
+    const oldScrollHeight = chatMessagesRef.current?.scrollHeight ?? 0;
+
+    flushSync(() => {
+      setExpandedUserMsgs((prev) => {
+        const next = new Set(prev);
+        if (next.has(userIdx)) next.delete(userIdx);
+        else next.add(userIdx);
+        return next;
+      });
+    });
+
+    const container = chatMessagesRef.current;
+    if (!container) return;
+    const newScrollHeight = container.scrollHeight;
+    const delta = newScrollHeight - oldScrollHeight;
+    if (Math.abs(delta) <= 0.5) return;
+
+    if (!autoScrollPausedRef.current) {
+      container.scrollBy({ top: delta, behavior: "instant" as ScrollBehavior });
+    }
+    // 浏览历史时不补偿：展开内容在 sticky 下方，未影响上方已浏览区域
   }, []);
 
   // 跳转到指定消息 — overview bar 点击
@@ -1812,61 +1918,82 @@ export default function ChatPanel({ currentSessionId, onRefreshTree, onOpenDiff,
           return (
             <Fragment key={item.userIdx}>
               {/* sticky 容器：用户消息 + 可选 Plan 卡片 */}
-              {!userMsg.hidden && (
-                <div className="sticky-section" data-overview-idx={userMsgCounter}>
-                  <div className="chat-msg user">
+              {!userMsg.hidden && (() => {
+                const userText = userMsg.blocks[0]?.type === "text" ? userMsg.blocks[0].content : "";
+                const isExpanded = expandedUserMsgs.has(item.userIdx);
+                // 被新消息 sticky 顶走时（下一条消息已到达顶部），分离标题栏+正文
+                const beingPushed = pushedUserMsgs.has(item.userIdx);
+                const clipBottom = stickyClipBottoms.get(item.userIdx);
+
+                return (
+                  <>
+                    {/* sticky 区域：
+                        - 未展开 / 未被顶：展示消息（展开时完整，收折时截断）
+                        - 展开被顶：仅展示首行标题，正文分离到下方文档流 */}
                     <div
-                      className={`msg-bubble user-msg-collapsible${expandedUserMsgs.has(item.userIdx) ? ' expanded' : ''}`}
-                      onClick={() => {
-                        setExpandedUserMsgs((prev) => {
-                          const next = new Set(prev);
-                          if (next.has(item.userIdx)) next.delete(item.userIdx);
-                          else next.add(item.userIdx);
-                          return next;
-                        });
-                      }}
-                      title={expandedUserMsgs.has(item.userIdx) ? "点击收折" : "点击展开"}
+                      className="sticky-section"
+                      data-overview-idx={userMsgCounter}
+                      data-user-idx={item.userIdx}
                     >
-                      <span className="user-msg-text">
-                        {userMsg.blocks[0]?.type === "text"
-                          ? userMsg.blocks[0].content
-                          : ""}
-                      </span>
-                    </div>
-                  </div>
-                  {planData && item.userIdx === planMsgIndexRef.current && (
-                    <div className="plan-bar">
-                      <div className="plan-bar-left" onClick={handleOpenPlanFile} title="点击在编辑器中打开计划文件">
-                        <span className="plan-bar-title">📋 {planData.title}</span>
-                        <span className={`plan-bar-dot ${planData.status}`} />
+                      <div className="chat-msg user">
+                        <div
+                          className={`msg-bubble user-msg-collapsible${isExpanded && !beingPushed ? ' expanded' : ''}`}
+                          style={isExpanded && !beingPushed && clipBottom != null ? { maxHeight: clipBottom, overflow: "hidden" } : undefined}
+                          onClick={(e) => handleToggleExpand(item.userIdx, e)}
+                          title={
+                            beingPushed ? "已被新消息顶走" :
+                            isExpanded ? "点击收折" : "点击展开"
+                          }
+                        >
+                          <span className="user-msg-text">
+                            {userText}
+                          </span>
+                        </div>
                       </div>
-                      <div className="plan-bar-right">
-                        {planData.status === "draft" && (
-                          <button
-                            className="plan-execute-btn"
-                            onClick={(e) => { e.stopPropagation(); handleExecutePlan(); }}
-                            disabled={executingPlan}
-                          >
-                            {executingPlan ? "执行中..." : "▶ 执行计划"}
-                          </button>
-                        )}
-                        {planData.status === "completed" && (
-                          <span className="plan-done-label">已经执行</span>
-                        )}
-                        {planData.status === "failed" && (
-                          <span className="plan-done-label failed">执行失败</span>
-                        )}
-                        {planData.status === "executing" && (
-                          <span className="plan-done-label executing">执行中...</span>
-                        )}
-                      </div>
+                      {planData && item.userIdx === planMsgIndexRef.current && (
+                        <div className="plan-bar">
+                          <div className="plan-bar-left" onClick={handleOpenPlanFile} title="点击在编辑器中打开计划文件">
+                            <span className="plan-bar-title">📋 {planData.title}</span>
+                            <span className={`plan-bar-dot ${planData.status}`} />
+                          </div>
+                          <div className="plan-bar-right">
+                            {planData.status === "draft" && (
+                              <button
+                                className="plan-execute-btn"
+                                onClick={(e) => { e.stopPropagation(); handleExecutePlan(); }}
+                                disabled={executingPlan}
+                              >
+                                {executingPlan ? "执行中..." : "▶ 执行计划"}
+                              </button>
+                            )}
+                            {planData.status === "completed" && (
+                              <span className="plan-done-label">已经执行</span>
+                            )}
+                            {planData.status === "failed" && (
+                              <span className="plan-done-label failed">执行失败</span>
+                            )}
+                            {planData.status === "executing" && (
+                              <span className="plan-done-label executing">执行中...</span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {item.userIdx === todoAnchorIdx.current && todos.length > 0 && (
+                        <PlanTodos todos={todos} />
+                      )}
                     </div>
-                  )}
-                  {item.userIdx === todoAnchorIdx.current && todos.length > 0 && (
-                    <PlanTodos todos={todos} />
-                  )}
-                </div>
-              )}
+
+                    {/* 被顶走时：完整内容在正常文档流中 */}
+                    {beingPushed && (
+                      <div className="chat-msg user expanded-user-content">
+                        <div className="msg-bubble">
+                          {userText}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
 
               {assistantMsg && (
                 <div className="chat-msg assistant">

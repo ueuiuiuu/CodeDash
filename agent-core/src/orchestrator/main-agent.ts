@@ -61,6 +61,24 @@ const SUBAGENT_READONLY_TOOLS = new Set([
   "browser_navigate", "browser_snapshot",
 ]);
 
+/** 获取用户自定义的提示词覆盖值。返回 null 表示使用默认值 */
+function getPromptOverride(key: string): string | null {
+  const ov = config.promptOverrides[key];
+  return ov?.customValue ?? null;
+}
+
+/** 对工具列表应用描述覆盖 */
+function applyToolOverrides(tools: import("../types.js").ToolDef[]): import("../types.js").ToolDef[] {
+  return tools.map((t) => {
+    const overrideKey = `tool.${t.name}`;
+    const desc = getPromptOverride(overrideKey);
+    if (desc) {
+      return { ...t, description: desc };
+    }
+    return t;
+  });
+}
+
 // SubAgent 系统提示词
 const SUBAGENT_SYSTEM_PROMPT = `You are a read-only code exploration sub-agent. Your job is to thoroughly investigate a codebase and return a STRUCTURED, SELF-CONTAINED conclusion to the parent agent.
 
@@ -927,9 +945,10 @@ export class MainAgent {
       const toolCalls: ToolCall[] = [];
 
       // Plan 模式：function calling 也仅暴露只读工具，避免 LLM 在 schema 中看到写工具产生矛盾
-      const chatTools = isPlanMode
+      const chatToolsRaw = isPlanMode
         ? this.#registry.getAll().filter((t) => PLAN_READONLY_TOOLS.has(t.name))
         : this.#registry.getAll();
+      const chatTools = applyToolOverrides(chatToolsRaw);
 
       const assistantMsg = await this.#llm.chatStream(
         messages,
@@ -1220,18 +1239,19 @@ export class MainAgent {
 
     const trace: SubAgentTrace[] = [];
     const messages: Message[] = [
-      { role: "system", content: SUBAGENT_SYSTEM_PROMPT },
+      { role: "system", content: getPromptOverride("subagent.explore") ?? SUBAGENT_SYSTEM_PROMPT },
       { role: "user", content: prompt },
     ];
 
     // 过滤只读工具，并排除 subagent_explore 自身（防止递归）
-    const readOnlyTools = this.#registry
+    const readOnlyToolsRaw = this.#registry
       .getAll()
       .filter(
         (t) =>
           SUBAGENT_READONLY_TOOLS.has(t.name) &&
           t.name !== "subagent_explore",
       );
+    const readOnlyTools = applyToolOverrides(readOnlyToolsRaw);
 
     // 子Agent 的 LLM 循环（上限可配置，默认 30；WARN_AT/FORCE_AT 可独立调整）
     const maxLoops = Math.max(5, config.tools.subAgentMaxLoops ?? 30);
@@ -1437,21 +1457,50 @@ export class MainAgent {
     const tools = isPlanMode
       ? allTools.filter((t) => PLAN_READONLY_TOOLS.has(t.function.name))
       : allTools;
+    // 应用工具描述覆盖
     const toolDescs = tools
-      .map((t) => `${t.function.name}(${Object.keys(t.function.parameters.properties ?? {}).join(", ")}): ${t.function.description}`)
+      .map((t) => {
+        const name = t.function.name;
+        const overrideKey = `tool.${name}`;
+        const overriddenDesc = getPromptOverride(overrideKey);
+        const desc = overriddenDesc ?? t.function.description;
+        return `${name}(${Object.keys(t.function.parameters.properties ?? {}).join(", ")}): ${desc}`;
+      })
       .join("\n");
 
     const wsRoot = workspaceRoot ?? process.cwd();
 
+    // system.main 覆盖：完全替换整个 system prompt
+    const systemOverride = getPromptOverride("system.main");
+
     if (isPlanMode) {
       const sid = sessionId ?? this.#session.session.id;
       const planPath = getPlanPath(sid);
+      // plan.system 覆盖
+      const planOverride = getPromptOverride("plan.system");
+      if (planOverride) {
+        return planOverride
+          .replaceAll("{workspaceRoot}", wsRoot)
+          .replaceAll("{sessionId}", sid)
+          .replaceAll("{planFilePath}", planPath)
+          .replaceAll("{toolDescs}", toolDescs);
+      }
       return buildPlanSystemPrompt(toolDescs, wsRoot, sid, planPath);
     }
 
     // 构建 Skills/Rules 注入块（开关关闭时返回 null）
     const skillsBlock = buildSkillsBlock(config.skills, wsRoot);
     const rulesBlock = buildRulesBlock(config.rules, wsRoot);
+
+    // 如果有 system.main 覆盖，直接使用（替换动态变量）
+    if (systemOverride) {
+      return systemOverride
+        .replaceAll("{workspaceRoot}", wsRoot)
+        .replaceAll("{writableRoot}", config.tools.writableRoot)
+        .replaceAll("{toolDescs}", toolDescs)
+        .replaceAll("{skillsBlock}", skillsBlock ?? "")
+        .replaceAll("{rulesBlock}", rulesBlock ?? "");
+    }
 
     // 使用与原代码完全一致的扁平数组 join，保证开关关闭时输出零差异
     const lines: Array<string | null> = [
