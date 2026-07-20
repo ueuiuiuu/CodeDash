@@ -227,6 +227,7 @@ server.on("agent/chat", async (params) => {
     sessionId?: string;
     workspaceRoot?: string;
     mode?: "agent" | "plan";
+    allowedTools?: string[];
   } | null;
   if (!p?.message) {
     return { error: "message is required" };
@@ -250,6 +251,7 @@ server.on("agent/chat", async (params) => {
       workspaceRoot,
       undefined, // systemPrompt
       p.mode,    // mode: "agent" | "plan"
+      p.allowedTools, // RBAC tool filter
     );
 
     return {

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { agent, type ModelConfig, getModels, saveModels } from "../store/agent";
+import RBACSettings from "./RBACSettings";
 import {
   testSound,
   testToast,
@@ -140,6 +141,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: "theme", label: "Appearance" },
   { key: "notification", label: "Notification" },
   { key: "prompt", label: "Prompt" },
+  { key: "rbac", label: "RBAC" },
 ];
 
 // ---- Scope 按钮组 ----
@@ -1357,6 +1359,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
 
       case "prompt":
         return renderPromptSection();
+
+      case "rbac":
+        return <RBACSettings />;
 
       default:
         return null;

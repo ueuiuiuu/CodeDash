@@ -123,6 +123,7 @@ export type QueuedOperation = {
   workspaceRoot?: string;
   systemPrompt?: string;
   mode?: "agent" | "plan";
+  allowedTools?: string[];
   resolve: (turn: Turn) => void;
   reject: (err: Error) => void;
   send: StreamSender;
@@ -483,6 +484,7 @@ export class MainAgent {
     workspaceRoot?: string,
     systemPrompt?: string,
     mode?: "agent" | "plan",
+    allowedTools?: string[],
   ): Promise<Turn> {
     return new Promise<Turn>((resolve, reject) => {
       const op: QueuedOperation = {
@@ -492,6 +494,7 @@ export class MainAgent {
         workspaceRoot,
         systemPrompt,
         mode,
+        allowedTools,
         resolve,
         reject,
         send,
@@ -550,6 +553,7 @@ export class MainAgent {
           op.systemPrompt,
           op.sessionId,
           op.mode,
+          op.allowedTools,
         );
         op.resolve(turn);
       } catch (e) {
@@ -877,6 +881,7 @@ export class MainAgent {
     systemPrompt?: string,
     sessionId?: string,
     mode?: "agent" | "plan",
+    allowedTools?: string[],
   ): Promise<Turn> {
     // 如果指定了 sessionId 且不是当前会话，切换
     if (sessionId && sessionId !== this.#session.session.id) {
@@ -947,6 +952,7 @@ export class MainAgent {
         workspaceRoot,
         isPlanMode,
         this.#session.session.id,
+        allowedTools,
       );
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : String(e);
@@ -1024,9 +1030,14 @@ export class MainAgent {
       const toolCalls: ToolCall[] = [];
 
       // Plan 模式：function calling 也仅暴露只读工具，避免 LLM 在 schema 中看到写工具产生矛盾
-      const chatToolsRaw = isPlanMode
+      let chatToolsRaw = isPlanMode
         ? this.#registry.getAll().filter((t) => PLAN_READONLY_TOOLS.has(t.name))
         : this.#registry.getAll();
+      // RBAC 工具白名单过滤（Agent 模式）
+      if (!isPlanMode && allowedTools && allowedTools.length > 0) {
+        const allowedSet = new Set(allowedTools);
+        chatToolsRaw = chatToolsRaw.filter((t) => allowedSet.has(t.name));
+      }
       const chatTools = applyToolOverrides(chatToolsRaw);
 
       const assistantMsg = await this.#llm.chatStream(
@@ -1529,13 +1540,18 @@ export class MainAgent {
     workspaceRoot?: string,
     isPlanMode?: boolean,
     sessionId?: string,
+    allowedTools?: string[],
   ): string {
     const allTools = this.#registry.toOpenAIFormat();
     // Plan 模式：仅提供只读工具
-    const planReadOnlyTools = new Set(["ReadFile", "Grep", "Glob", "WebFetch", "expand_turn"]);
-    const tools = isPlanMode
+    let tools = isPlanMode
       ? allTools.filter((t) => PLAN_READONLY_TOOLS.has(t.function.name))
       : allTools;
+    // RBAC 工具白名单过滤（Agent 模式）
+    if (!isPlanMode && allowedTools && allowedTools.length > 0) {
+      const allowedSet = new Set(allowedTools);
+      tools = tools.filter((t) => allowedSet.has(t.function.name));
+    }
     // 应用工具描述覆盖
     const toolDescs = tools
       .map((t) => {
