@@ -6072,6 +6072,79 @@ class GitService {
     if (!this.git) throw new Error("Not a git repository");
     await this.git.fetch();
   }
+  /** 获取提交图数据（结构化，用于前端渲染 Graph） */
+  async getGraph(maxCount = 100) {
+    if (!this.git) throw new Error("Not a git repository");
+    const format = "%H|%h|%P|%s|%an|%ad";
+    const raw = await this.git.raw([
+      "log",
+      "--all",
+      `--max-count=${maxCount}`,
+      `--format=${format}`,
+      "--date=short"
+    ]);
+    return raw.split("\n").filter(Boolean).map((line) => {
+      const [hash, shortHash, parentsRaw, message, author, date] = line.split("|");
+      const parents = (parentsRaw == null ? void 0 : parentsRaw.trim()) ? parentsRaw.split(" ") : [];
+      return {
+        hash: hash || "",
+        shortHash: shortHash || "",
+        message: message || "",
+        author: author || "",
+        date: date || "",
+        // @ts-expect-error 额外字段用于图渲染
+        parents
+      };
+    });
+  }
+  /** 合并指定分支到当前分支 */
+  async merge(branchName) {
+    var _a2;
+    if (!this.git) throw new Error("Not a git repository");
+    try {
+      const result = await this.git.merge([branchName]);
+      return result.summary || "merged";
+    } catch (err) {
+      const msg = ((_a2 = err == null ? void 0 : err.git) == null ? void 0 : _a2.conflicts) ? `Merge conflict in: ${err.git.conflicts.map((c2) => c2.file).join(", ")}` : err.message || "Merge failed";
+      throw new Error(msg);
+    }
+  }
+  /** 执行原始 git 命令（仅限非破坏性查询，返回 stdout） */
+  async raw(args) {
+    if (!this.git) throw new Error("Not a git repository");
+    const result = await this.git.raw(args);
+    return { stdout: result || "", stderr: "" };
+  }
+  /** 获取单个 commit 的详细信息 */
+  async getCommitDetail(commitHash) {
+    if (!this.git) throw new Error("Not a git repository");
+    const format = "%H|%h|%s|%b|%an|%ad";
+    const logRaw = await this.git.raw([
+      "log",
+      "-1",
+      commitHash,
+      `--format=${format}`,
+      "--date=short"
+    ]);
+    const [hash, shortHash, message, body, author, date] = logRaw.split("|");
+    const filesRaw = await this.git.raw([
+      "diff-tree",
+      "--no-commit-id",
+      "--name-only",
+      "-r",
+      commitHash
+    ]);
+    const files = filesRaw.trim().split("\n").filter(Boolean);
+    return {
+      hash: hash || commitHash,
+      shortHash: shortHash || commitHash.slice(0, 7),
+      message: message || "",
+      body: body || "",
+      author: author || "",
+      date: date || "",
+      files
+    };
+  }
   /** 定时轮询 git status（2 秒间隔） */
   startPolling() {
     this.stopPolling();
@@ -7101,6 +7174,20 @@ function registerGitHandlers() {
   electron.ipcMain.handle("git:fetch", async () => {
     await gitService.fetch();
     await gitService.refresh();
+  });
+  electron.ipcMain.handle("git:graph", async (_event, maxCount) => {
+    return gitService.getGraph(maxCount);
+  });
+  electron.ipcMain.handle("git:merge", async (_event, branchName) => {
+    const summary = await gitService.merge(branchName);
+    await gitService.refresh();
+    return { summary };
+  });
+  electron.ipcMain.handle("git:raw", async (_event, args) => {
+    return gitService.raw(args);
+  });
+  electron.ipcMain.handle("git:commit-detail", async (_event, commitHash) => {
+    return gitService.getCommitDetail(commitHash);
   });
 }
 function createWindow() {

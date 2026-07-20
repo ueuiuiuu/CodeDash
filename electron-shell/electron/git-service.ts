@@ -317,6 +317,89 @@ export class GitService {
     await this.git.fetch();
   }
 
+  /** 获取提交图数据（结构化，用于前端渲染 Graph） */
+  async getGraph(maxCount: number = 100): Promise<GitCommitInfo[]> {
+    if (!this.git) throw new Error("Not a git repository");
+
+    // 使用 %P 获取 parent hashes (空格分隔)
+    const format = "%H|%h|%P|%s|%an|%ad";
+    const raw = await this.git.raw([
+      "log", "--all", `--max-count=${maxCount}`,
+      `--format=${format}`, "--date=short",
+    ]);
+
+    return raw.split("\n").filter(Boolean).map((line) => {
+      const [hash, shortHash, parentsRaw, message, author, date] = line.split("|");
+      const parents = parentsRaw?.trim() ? parentsRaw.split(" ") : [];
+      return {
+        hash: hash || "",
+        shortHash: shortHash || "",
+        message: message || "",
+        author: author || "",
+        date: date || "",
+        // @ts-expect-error 额外字段用于图渲染
+        parents,
+      } as any;
+    }) as GitCommitInfo[];
+  }
+
+  /** 合并指定分支到当前分支 */
+  async merge(branchName: string): Promise<string> {
+    if (!this.git) throw new Error("Not a git repository");
+    try {
+      const result = await this.git.merge([branchName]);
+      return result.summary || "merged";
+    } catch (err: any) {
+      // simple-git 在 merge conflict 时也会抛异常
+      const msg = err?.git?.conflicts
+        ? `Merge conflict in: ${err.git.conflicts.map((c: any) => c.file).join(", ")}`
+        : (err.message || "Merge failed");
+      throw new Error(msg);
+    }
+  }
+
+  /** 执行原始 git 命令（仅限非破坏性查询，返回 stdout） */
+  async raw(args: string[]): Promise<{ stdout: string; stderr: string }> {
+    if (!this.git) throw new Error("Not a git repository");
+    const result = await this.git.raw(args);
+    return { stdout: result || "", stderr: "" };
+  }
+
+  /** 获取单个 commit 的详细信息 */
+  async getCommitDetail(commitHash: string): Promise<{
+    hash: string;
+    shortHash: string;
+    message: string;
+    body: string;
+    author: string;
+    date: string;
+    files: string[];
+  }> {
+    if (!this.git) throw new Error("Not a git repository");
+
+    const format = "%H|%h|%s|%b|%an|%ad";
+    const logRaw = await this.git.raw([
+      "log", "-1", commitHash, `--format=${format}`, "--date=short",
+    ]);
+    const [hash, shortHash, message, body, author, date] = logRaw.split("|");
+
+    // 获取变更文件列表
+    const filesRaw = await this.git.raw([
+      "diff-tree", "--no-commit-id", "--name-only", "-r", commitHash,
+    ]);
+    const files = filesRaw.trim().split("\n").filter(Boolean);
+
+    return {
+      hash: hash || commitHash,
+      shortHash: shortHash || commitHash.slice(0, 7),
+      message: message || "",
+      body: body || "",
+      author: author || "",
+      date: date || "",
+      files,
+    };
+  }
+
   /** 定时轮询 git status（2 秒间隔） */
   startPolling(): void {
     this.stopPolling();

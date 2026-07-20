@@ -120,6 +120,10 @@ const CHANNEL_MAP: Record<string, string> = {
   "git:push": "gitPush",
   "git:pull": "gitPull",
   "git:fetch": "gitFetch",
+  "git:graph": "gitGraph",
+  "git:merge": "gitMerge",
+  "git:raw": "gitRaw",
+  "git:commit-detail": "gitCommitDetail",
 };
 
 async function ipcInvoke<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -301,6 +305,26 @@ export const gitStore = {
   /** 获取某个 commit 的 diff */
   async getCommitDiff(commitHash: string): Promise<string> {
     return ipcInvoke<string>("git:commit-diff", commitHash);
+  },
+
+  /** 获取提交图数据 */
+  async getGraph(maxCount: number = 100): Promise<any[]> {
+    return ipcInvoke<any[]>("git:graph", maxCount);
+  },
+
+  /** 合并分支 */
+  async mergeBranch(branchName: string): Promise<{ summary: string }> {
+    return ipcInvoke<{ summary: string }>("git:merge", branchName);
+  },
+
+  /** 执行原始 git 命令 */
+  async raw(args: string[]): Promise<{ stdout: string; stderr: string }> {
+    return ipcInvoke<{ stdout: string; stderr: string }>("git:raw", args);
+  },
+
+  /** 获取 commit 详情 */
+  async getCommitDetail(commitHash: string): Promise<any> {
+    return ipcInvoke<any>("git:commit-detail", commitHash);
   },
 };
 

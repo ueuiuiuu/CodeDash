@@ -181,6 +181,14 @@ const api = {
   gitPull: () => electron.ipcRenderer.invoke("git:pull"),
   /** Fetch */
   gitFetch: () => electron.ipcRenderer.invoke("git:fetch"),
+  /** 获取提交 graph 数据 */
+  gitGraph: (maxCount) => electron.ipcRenderer.invoke("git:graph", maxCount),
+  /** 合并分支 */
+  gitMerge: (branchName) => electron.ipcRenderer.invoke("git:merge", branchName),
+  /** 执行原始 git 命令 */
+  gitRaw: (args) => electron.ipcRenderer.invoke("git:raw", args),
+  /** 获取 commit 详情 */
+  gitCommitDetail: (commitHash) => electron.ipcRenderer.invoke("git:commit-detail", commitHash),
   /** 获取 commit diff */
   gitCommitDiff: (commitHash) => electron.ipcRenderer.invoke("git:commit-diff", commitHash),
   /** 监听 Git 状态推送更新 */

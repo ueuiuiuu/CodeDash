@@ -266,6 +266,22 @@ const api = {
   gitFetch: (): Promise<void> =>
     ipcRenderer.invoke("git:fetch"),
 
+  /** 获取提交 graph 数据 */
+  gitGraph: (maxCount: number): Promise<unknown[]> =>
+    ipcRenderer.invoke("git:graph", maxCount),
+
+  /** 合并分支 */
+  gitMerge: (branchName: string): Promise<{ summary: string }> =>
+    ipcRenderer.invoke("git:merge", branchName),
+
+  /** 执行原始 git 命令 */
+  gitRaw: (args: string[]): Promise<{ stdout: string; stderr: string }> =>
+    ipcRenderer.invoke("git:raw", args),
+
+  /** 获取 commit 详情 */
+  gitCommitDetail: (commitHash: string): Promise<any> =>
+    ipcRenderer.invoke("git:commit-detail", commitHash),
+
   /** 获取 commit diff */
   gitCommitDiff: (commitHash: string): Promise<string> =>
     ipcRenderer.invoke("git:commit-diff", commitHash),

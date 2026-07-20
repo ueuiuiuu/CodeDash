@@ -1317,6 +1317,28 @@ function registerGitHandlers(): void {
     await gitService.fetch();
     await gitService.refresh();
   });
+
+  // git:graph — 获取提交图数据
+  ipcMain.handle("git:graph", async (_event, maxCount: number) => {
+    return gitService.getGraph(maxCount);
+  });
+
+  // git:merge — 合并分支
+  ipcMain.handle("git:merge", async (_event, branchName: string) => {
+    const summary = await gitService.merge(branchName);
+    await gitService.refresh();
+    return { summary };
+  });
+
+  // git:raw — 执行原始 git 命令
+  ipcMain.handle("git:raw", async (_event, args: string[]) => {
+    return gitService.raw(args);
+  });
+
+  // git:commit-detail — 获取 commit 详情
+  ipcMain.handle("git:commit-detail", async (_event, commitHash: string) => {
+    return gitService.getCommitDetail(commitHash);
+  });
 }
 
 // --- 创建窗口 ---
