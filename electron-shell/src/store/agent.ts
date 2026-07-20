@@ -723,6 +723,40 @@ export const agent = {
     return result.history ?? [];
   },
 
+  /** Fork 会话：复制截止到指定 turn 的历史到新会话 */
+  async forkSession(sessionId: string, cutoffTurnIndex: number): Promise<{
+    sessionId: string;
+    state: string;
+    workspaceRoot?: string;
+    compressionMode?: string;
+    createdAt: number;
+  } | null> {
+    try {
+      const result = await this.request("session/fork", { sessionId, cutoffTurnIndex }) as any;
+      if (result?.error) return null;
+      return result as any;
+    } catch {
+      return null;
+    }
+  },
+
+  /** Copy 会话：完整复制全部 turns */
+  async copySession(sessionId: string): Promise<{
+    sessionId: string;
+    state: string;
+    workspaceRoot?: string;
+    compressionMode?: string;
+    createdAt: number;
+  } | null> {
+    try {
+      const result = await this.request("session/copy", { sessionId }) as any;
+      if (result?.error) return null;
+      return result as any;
+    } catch {
+      return null;
+    }
+  },
+
   /** 为会话生成标题（LLM 总结或首条消息截断） */
   async generateSessionTitle(sessionId: string): Promise<string> {
     const result = (await this.request("session/title", { sessionId })) as any;

@@ -191,6 +191,107 @@ const api = {
     ipcRenderer.on("stt:result", listener);
     return () => ipcRenderer.removeListener("stt:result", listener);
   },
+
+  // ─── Git API ──────────────────────────────────────────
+
+  /** 打开 Git 仓库，返回初始状态 */
+  gitOpen: (repoPath: string): Promise<unknown> =>
+    ipcRenderer.invoke("git:open", repoPath),
+
+  /** 关闭 Git 仓库 */
+  gitClose: (): Promise<void> =>
+    ipcRenderer.invoke("git:close"),
+
+  /** 刷新 Git 状态 */
+  gitRefresh: (): Promise<unknown> =>
+    ipcRenderer.invoke("git:refresh"),
+
+  /** 获取文件 diff */
+  gitDiff: (filePath: string, staged: boolean): Promise<unknown> =>
+    ipcRenderer.invoke("git:diff", filePath, staged),
+
+  /** 获取文件 vs HEAD diff */
+  gitDiffVsHead: (filePath: string): Promise<string> =>
+    ipcRenderer.invoke("git:diff-vs-head", filePath),
+
+  /** 暂存文件 */
+  gitStageFile: (filePath: string): Promise<void> =>
+    ipcRenderer.invoke("git:stage-file", filePath),
+
+  /** 暂存全部 */
+  gitStageAll: (): Promise<void> =>
+    ipcRenderer.invoke("git:stage-all"),
+
+  /** 取消暂存文件 */
+  gitUnstageFile: (filePath: string): Promise<void> =>
+    ipcRenderer.invoke("git:unstage-file", filePath),
+
+  /** 取消全部暂存 */
+  gitUnstageAll: (): Promise<void> =>
+    ipcRenderer.invoke("git:unstage-all"),
+
+  /** 丢弃工作区变更 */
+  gitDiscardFile: (filePath: string): Promise<void> =>
+    ipcRenderer.invoke("git:discard-file", filePath),
+
+  /** 提交 */
+  gitCommit: (message: string): Promise<void> =>
+    ipcRenderer.invoke("git:commit", message),
+
+  /** 获取分支列表 */
+  gitBranches: (): Promise<unknown> =>
+    ipcRenderer.invoke("git:branches"),
+
+  /** 切换分支 */
+  gitSwitchBranch: (name: string): Promise<void> =>
+    ipcRenderer.invoke("git:switch-branch", name),
+
+  /** 创建分支 */
+  gitCreateBranch: (name: string): Promise<void> =>
+    ipcRenderer.invoke("git:create-branch", name),
+
+  /** 获取提交日志 */
+  gitLog: (maxCount: number): Promise<unknown> =>
+    ipcRenderer.invoke("git:log", maxCount),
+
+  /** Push */
+  gitPush: (): Promise<void> =>
+    ipcRenderer.invoke("git:push"),
+
+  /** Pull */
+  gitPull: (): Promise<void> =>
+    ipcRenderer.invoke("git:pull"),
+
+  /** Fetch */
+  gitFetch: (): Promise<void> =>
+    ipcRenderer.invoke("git:fetch"),
+
+  /** 获取提交 graph 数据 */
+  gitGraph: (maxCount: number): Promise<unknown[]> =>
+    ipcRenderer.invoke("git:graph", maxCount),
+
+  /** 合并分支 */
+  gitMerge: (branchName: string): Promise<{ summary: string }> =>
+    ipcRenderer.invoke("git:merge", branchName),
+
+  /** 执行原始 git 命令 */
+  gitRaw: (args: string[]): Promise<{ stdout: string; stderr: string }> =>
+    ipcRenderer.invoke("git:raw", args),
+
+  /** 获取 commit 详情 */
+  gitCommitDetail: (commitHash: string): Promise<any> =>
+    ipcRenderer.invoke("git:commit-detail", commitHash),
+
+  /** 获取 commit diff */
+  gitCommitDiff: (commitHash: string): Promise<string> =>
+    ipcRenderer.invoke("git:commit-diff", commitHash),
+
+  /** 监听 Git 状态推送更新 */
+  onGitStatusUpdated: (callback: (info: unknown) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, info: unknown) => callback(info);
+    ipcRenderer.on("git:status-updated", handler);
+    return () => ipcRenderer.removeListener("git:status-updated", handler);
+  },
 };
 
 contextBridge.exposeInMainWorld("udash", api);

@@ -221,6 +221,9 @@ export const config = {
       workspaceRoot?: string;
     }>,
   },
+
+  // 提示词覆盖 (前端 Settings → Prompt 面板设置)
+  promptOverrides: {} as Record<string, { customValue: string | null }>,
 };
 
 /** 判断是否启用了任何 embedding 后端（本地模型 或 远程 API） */

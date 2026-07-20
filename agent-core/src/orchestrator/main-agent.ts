@@ -61,6 +61,24 @@ const SUBAGENT_READONLY_TOOLS = new Set([
   "browser_navigate", "browser_snapshot",
 ]);
 
+/** 获取用户自定义的提示词覆盖值。返回 null 表示使用默认值 */
+function getPromptOverride(key: string): string | null {
+  const ov = config.promptOverrides[key];
+  return ov?.customValue ?? null;
+}
+
+/** 对工具列表应用描述覆盖 */
+function applyToolOverrides(tools: import("../types.js").ToolDef[]): import("../types.js").ToolDef[] {
+  return tools.map((t) => {
+    const overrideKey = `tool.${t.name}`;
+    const desc = getPromptOverride(overrideKey);
+    if (desc) {
+      return { ...t, description: desc };
+    }
+    return t;
+  });
+}
+
 // SubAgent 系统提示词
 const SUBAGENT_SYSTEM_PROMPT = `You are a read-only code exploration sub-agent. Your job is to thoroughly investigate a codebase and return a STRUCTURED, SELF-CONTAINED conclusion to the parent agent.
 
@@ -772,6 +790,85 @@ export class MainAgent {
     );
   }
 
+  /** Fork 会话：复制截止到指定 turn 的历史到新会话 */
+  forkSession(sessionId: string, cutoffTurnIndex: number): Session | null {
+    const source = this.#store.load(sessionId);
+    if (!source) return null;
+    if (cutoffTurnIndex < 0 || cutoffTurnIndex >= source.turns.length) return null;
+    return this.#doFork(source, cutoffTurnIndex);
+  }
+
+  /** Copy 会话：复制全部 turns 到新会话 */
+  copySession(sessionId: string): Session | null {
+    const source = this.#store.load(sessionId);
+    if (!source) return null;
+    return this.#doFork(source, source.turns.length - 1);
+  }
+
+  /** 内部 Fork/Copy 实现 */
+  #doFork(source: Session, cutoffTurnIndex: number): Session | null {
+
+    // 创建新会话，继承 workspaceRoot 和 compressionMode
+    const newSession = this.#store.create(source.workspaceRoot, source.compressionMode);
+    if (!newSession) return null;
+
+    // Fork 命名：始终用根标题（剥离已有 Fork 前缀），确保同一源会话的 Fork 序号递增
+    const rootTitle = (source.title || "Untitled").replace(/^Fork\(\d+\)\s+/, "");
+    let maxN = 0;
+    const escaped = rootTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(`^Fork\\((\\d+)\\)\\s${escaped}$`);
+    for (const id of this.#store.listIds()) {
+      const s = this.#store.load(id);
+      if (s?.title) {
+        const m = s.title.match(pattern);
+        if (m) maxN = Math.max(maxN, parseInt(m[1], 10));
+      }
+    }
+    newSession.title = `Fork(${maxN + 1}) ${rootTitle}`;
+    newSession.updatedAt = Date.now();
+
+    // 复制截止到 cutoffTurnIndex 的 turns（深拷贝，避免引用污染）
+    const clonedTurns = source.turns.slice(0, cutoffTurnIndex + 1).map((turn) => ({
+      ...turn,
+      messages: turn.messages.map((m) => ({ ...m })),
+    }));
+    newSession.turns = clonedTurns;
+    // 仅复制与该 turn 范围相关的 tasks（taskId 匹配 turn 中的 tool call）
+    const relevantTaskIds = new Set<string>();
+    for (const turn of clonedTurns) {
+      for (const msg of turn.messages) {
+        if (msg.tool_calls) {
+          for (const tc of msg.tool_calls) {
+            if (tc.taskId) relevantTaskIds.add(tc.taskId);
+          }
+        }
+      }
+    }
+    newSession.tasks = (source.tasks ?? []).filter((t) => relevantTaskIds.has(t.taskId));
+    this.#store.save(newSession);
+
+    // 为新会话构建并持久化索引（使用临时层，不污染当前 agent 的内存状态）
+    const tmpTaskLayer = new TaskLayer();
+    const tmpTurnLayer = new TurnLayer();
+    for (const task of newSession.tasks) {
+      if (task.embedding) {
+        const emb = task.embedding instanceof Float32Array
+          ? task.embedding
+          : Array.isArray(task.embedding)
+            ? new Float32Array(task.embedding)
+            : new Float32Array(Object.values(task.embedding as Record<string, number>));
+        if (emb.length > 0) tmpTaskLayer.setEmbedding(task.taskId, emb);
+      }
+      tmpTaskLayer.addTask(task);
+    }
+    for (const turn of newSession.turns) {
+      tmpTurnLayer.addTurn(turn);
+    }
+    this.#store.saveIndexes(newSession.id, tmpTaskLayer.serialize(), tmpTurnLayer.serialize());
+
+    return newSession;
+  }
+
   /** 运行一次 turn */
   async runTurn(
     userMessage: string,
@@ -927,9 +1024,10 @@ export class MainAgent {
       const toolCalls: ToolCall[] = [];
 
       // Plan 模式：function calling 也仅暴露只读工具，避免 LLM 在 schema 中看到写工具产生矛盾
-      const chatTools = isPlanMode
+      const chatToolsRaw = isPlanMode
         ? this.#registry.getAll().filter((t) => PLAN_READONLY_TOOLS.has(t.name))
         : this.#registry.getAll();
+      const chatTools = applyToolOverrides(chatToolsRaw);
 
       const assistantMsg = await this.#llm.chatStream(
         messages,
@@ -1220,18 +1318,19 @@ export class MainAgent {
 
     const trace: SubAgentTrace[] = [];
     const messages: Message[] = [
-      { role: "system", content: SUBAGENT_SYSTEM_PROMPT },
+      { role: "system", content: getPromptOverride("subagent.explore") ?? SUBAGENT_SYSTEM_PROMPT },
       { role: "user", content: prompt },
     ];
 
     // 过滤只读工具，并排除 subagent_explore 自身（防止递归）
-    const readOnlyTools = this.#registry
+    const readOnlyToolsRaw = this.#registry
       .getAll()
       .filter(
         (t) =>
           SUBAGENT_READONLY_TOOLS.has(t.name) &&
           t.name !== "subagent_explore",
       );
+    const readOnlyTools = applyToolOverrides(readOnlyToolsRaw);
 
     // 子Agent 的 LLM 循环（上限可配置，默认 30；WARN_AT/FORCE_AT 可独立调整）
     const maxLoops = Math.max(5, config.tools.subAgentMaxLoops ?? 30);
@@ -1437,21 +1536,50 @@ export class MainAgent {
     const tools = isPlanMode
       ? allTools.filter((t) => PLAN_READONLY_TOOLS.has(t.function.name))
       : allTools;
+    // 应用工具描述覆盖
     const toolDescs = tools
-      .map((t) => `${t.function.name}(${Object.keys(t.function.parameters.properties ?? {}).join(", ")}): ${t.function.description}`)
+      .map((t) => {
+        const name = t.function.name;
+        const overrideKey = `tool.${name}`;
+        const overriddenDesc = getPromptOverride(overrideKey);
+        const desc = overriddenDesc ?? t.function.description;
+        return `${name}(${Object.keys(t.function.parameters.properties ?? {}).join(", ")}): ${desc}`;
+      })
       .join("\n");
 
     const wsRoot = workspaceRoot ?? process.cwd();
 
+    // system.main 覆盖：完全替换整个 system prompt
+    const systemOverride = getPromptOverride("system.main");
+
     if (isPlanMode) {
       const sid = sessionId ?? this.#session.session.id;
       const planPath = getPlanPath(sid);
+      // plan.system 覆盖
+      const planOverride = getPromptOverride("plan.system");
+      if (planOverride) {
+        return planOverride
+          .replaceAll("{workspaceRoot}", wsRoot)
+          .replaceAll("{sessionId}", sid)
+          .replaceAll("{planFilePath}", planPath)
+          .replaceAll("{toolDescs}", toolDescs);
+      }
       return buildPlanSystemPrompt(toolDescs, wsRoot, sid, planPath);
     }
 
     // 构建 Skills/Rules 注入块（开关关闭时返回 null）
     const skillsBlock = buildSkillsBlock(config.skills, wsRoot);
     const rulesBlock = buildRulesBlock(config.rules, wsRoot);
+
+    // 如果有 system.main 覆盖，直接使用（替换动态变量）
+    if (systemOverride) {
+      return systemOverride
+        .replaceAll("{workspaceRoot}", wsRoot)
+        .replaceAll("{writableRoot}", config.tools.writableRoot)
+        .replaceAll("{toolDescs}", toolDescs)
+        .replaceAll("{skillsBlock}", skillsBlock ?? "")
+        .replaceAll("{rulesBlock}", rulesBlock ?? "");
+    }
 
     // 使用与原代码完全一致的扁平数组 join，保证开关关闭时输出零差异
     const lines: Array<string | null> = [

@@ -143,6 +143,59 @@ const api = {
     const listener = (_event, result) => callback(result);
     electron.ipcRenderer.on("stt:result", listener);
     return () => electron.ipcRenderer.removeListener("stt:result", listener);
+  },
+  // ─── Git API ──────────────────────────────────────────
+  /** 打开 Git 仓库，返回初始状态 */
+  gitOpen: (repoPath) => electron.ipcRenderer.invoke("git:open", repoPath),
+  /** 关闭 Git 仓库 */
+  gitClose: () => electron.ipcRenderer.invoke("git:close"),
+  /** 刷新 Git 状态 */
+  gitRefresh: () => electron.ipcRenderer.invoke("git:refresh"),
+  /** 获取文件 diff */
+  gitDiff: (filePath, staged) => electron.ipcRenderer.invoke("git:diff", filePath, staged),
+  /** 获取文件 vs HEAD diff */
+  gitDiffVsHead: (filePath) => electron.ipcRenderer.invoke("git:diff-vs-head", filePath),
+  /** 暂存文件 */
+  gitStageFile: (filePath) => electron.ipcRenderer.invoke("git:stage-file", filePath),
+  /** 暂存全部 */
+  gitStageAll: () => electron.ipcRenderer.invoke("git:stage-all"),
+  /** 取消暂存文件 */
+  gitUnstageFile: (filePath) => electron.ipcRenderer.invoke("git:unstage-file", filePath),
+  /** 取消全部暂存 */
+  gitUnstageAll: () => electron.ipcRenderer.invoke("git:unstage-all"),
+  /** 丢弃工作区变更 */
+  gitDiscardFile: (filePath) => electron.ipcRenderer.invoke("git:discard-file", filePath),
+  /** 提交 */
+  gitCommit: (message) => electron.ipcRenderer.invoke("git:commit", message),
+  /** 获取分支列表 */
+  gitBranches: () => electron.ipcRenderer.invoke("git:branches"),
+  /** 切换分支 */
+  gitSwitchBranch: (name) => electron.ipcRenderer.invoke("git:switch-branch", name),
+  /** 创建分支 */
+  gitCreateBranch: (name) => electron.ipcRenderer.invoke("git:create-branch", name),
+  /** 获取提交日志 */
+  gitLog: (maxCount) => electron.ipcRenderer.invoke("git:log", maxCount),
+  /** Push */
+  gitPush: () => electron.ipcRenderer.invoke("git:push"),
+  /** Pull */
+  gitPull: () => electron.ipcRenderer.invoke("git:pull"),
+  /** Fetch */
+  gitFetch: () => electron.ipcRenderer.invoke("git:fetch"),
+  /** 获取提交 graph 数据 */
+  gitGraph: (maxCount) => electron.ipcRenderer.invoke("git:graph", maxCount),
+  /** 合并分支 */
+  gitMerge: (branchName) => electron.ipcRenderer.invoke("git:merge", branchName),
+  /** 执行原始 git 命令 */
+  gitRaw: (args) => electron.ipcRenderer.invoke("git:raw", args),
+  /** 获取 commit 详情 */
+  gitCommitDetail: (commitHash) => electron.ipcRenderer.invoke("git:commit-detail", commitHash),
+  /** 获取 commit diff */
+  gitCommitDiff: (commitHash) => electron.ipcRenderer.invoke("git:commit-diff", commitHash),
+  /** 监听 Git 状态推送更新 */
+  onGitStatusUpdated: (callback) => {
+    const handler = (_e, info) => callback(info);
+    electron.ipcRenderer.on("git:status-updated", handler);
+    return () => electron.ipcRenderer.removeListener("git:status-updated", handler);
   }
 };
 electron.contextBridge.exposeInMainWorld("udash", api);

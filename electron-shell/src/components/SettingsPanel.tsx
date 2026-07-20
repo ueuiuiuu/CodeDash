@@ -8,6 +8,16 @@ import {
   SOUND_TYPES,
   type SoundType,
 } from "../utils/notifications";
+import {
+  PROMPT_DEFS,
+  getDefaultOverrides,
+  loadPromptOverrides,
+  savePromptOverrides,
+  type PromptDef,
+  type PromptOverride,
+  type PromptOverrides,
+  type PromptCategory,
+} from "../store/prompts";
 
 // ---- 类型定义 ----
 
@@ -129,6 +139,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: "rules", label: "Rules" },
   { key: "theme", label: "Appearance" },
   { key: "notification", label: "Notification" },
+  { key: "prompt", label: "Prompt" },
 ];
 
 // ---- Scope 按钮组 ----
@@ -269,6 +280,13 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
   const [rulesEnabled, setRulesEnabled] = useState(false);
   const [ruleItems, setRuleItems] = useState<RuleItem[]>([]);
 
+  // Prompts
+  const [promptOverrides, setPromptOverrides] = useState<PromptOverrides>(getDefaultOverrides);
+  const [promptEditingKey, setPromptEditingKey] = useState<string | null>(null);
+  const [promptEditText, setPromptEditText] = useState("");
+  const [promptFilter, setPromptFilter] = useState("");
+  const [promptCategory, setPromptCategory] = useState<PromptCategory | "all">("all");
+
   // 导航
   const [activeNav, setActiveNav] = useState("models");
 
@@ -369,6 +387,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       setToastEnabled(saved.toastEnabled ?? saved.notificationPopupEnabled ?? true);
       setSystemNotificationEnabled(saved.systemNotificationEnabled ?? true);
       setSoundType(saved.soundType ?? "ding");
+      setPromptOverrides(loadPromptOverrides());
 
       // 非 Info 项目：把 localStorage 的 theme/minimap 同步到 DOM
       if (!isInfo) {
@@ -683,6 +702,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
           ...item,
           workspaceRoot: item.scope === "project" ? wsRoot : item.workspaceRoot,
         })),
+        promptOverrides,
       });
     } catch (e) {
       setStatus("agent-core config/set failed: " + (e instanceof Error ? e.message : String(e)));
@@ -695,6 +715,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       saveConfig(cfg);
     }
     saveModels(modelConfigs);
+    savePromptOverrides(promptOverrides);
 
     // Info 项目：将设置同步写入项目目录的 .udash/project.json
     if (projectType === "info" && wsRoot) {
@@ -1334,9 +1355,292 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
           </div>
         );
 
+      case "prompt":
+        return renderPromptSection();
+
       default:
         return null;
     }
+  };
+
+  // ── Prompt 编辑区 ──
+  const renderPromptSection = () => {
+    const categories: Array<{ key: PromptCategory | "all"; label: string }> = [
+      { key: "all", label: "全部" },
+      { key: "system", label: "System" },
+      { key: "subagent", label: "SubAgent" },
+      { key: "plan", label: "Plan" },
+      { key: "tool", label: "Tool" },
+    ];
+
+    const filteredDefs = PROMPT_DEFS.filter((d) => {
+      if (promptCategory !== "all" && d.category !== promptCategory) return false;
+      if (promptFilter) {
+        const q = promptFilter.toLowerCase();
+        return d.label.toLowerCase().includes(q) || d.key.toLowerCase().includes(q);
+      }
+      return true;
+    });
+
+    // 统计各分类中有自定义值的数量
+    const getCustomCount = (cat: PromptCategory) =>
+      PROMPT_DEFS.filter((d) => d.category === cat && promptOverrides[d.key]?.customValue !== null).length;
+
+    const handleStartEdit = (def: PromptDef) => {
+      const current = promptOverrides[def.key]?.customValue ?? def.defaultValue;
+      setPromptEditText(current);
+      setPromptEditingKey(def.key);
+    };
+
+    const handleSaveEdit = () => {
+      if (!promptEditingKey) return;
+      const def = PROMPT_DEFS.find((d) => d.key === promptEditingKey);
+      if (!def) return;
+      const trimmed = promptEditText.trim();
+      const isCustom = trimmed !== def.defaultValue;
+      setPromptOverrides((prev) => ({
+        ...prev,
+        [promptEditingKey]: { customValue: isCustom ? trimmed : null },
+      }));
+      setPromptEditingKey(null);
+      setPromptEditText("");
+    };
+
+    const handleResetEdit = () => {
+      if (!promptEditingKey) return;
+      const def = PROMPT_DEFS.find((d) => d.key === promptEditingKey);
+      if (!def) return;
+      setPromptOverrides((prev) => ({
+        ...prev,
+        [promptEditingKey]: { customValue: null },
+      }));
+      setPromptEditingKey(null);
+      setPromptEditText("");
+    };
+
+    const handleCancelEdit = () => {
+      setPromptEditingKey(null);
+      setPromptEditText("");
+    };
+
+    return (
+      <div className="settings-content-section">
+        <h3>Prompt 覆盖</h3>
+        <p className="settings-note">
+          查看和自定义注入到大模型的提示词。默认显示的是当前内置值（灰色，不可直接编辑）。
+          点击 [编辑] 按钮后可以修改，修改内容将替代默认提示词注入。
+          点击 [还原默认] 可恢复到内置原始值。
+        </p>
+
+        {/* 分类切换 */}
+        <div style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
+          {categories.map((cat) => (
+            <button
+              key={cat.key}
+              className={`tb-btn${promptCategory === cat.key ? " active" : ""}`}
+              style={{
+                fontSize: 11,
+                padding: "3px 10px",
+                background: promptCategory === cat.key ? "var(--accent)" : "var(--bg-hover)",
+                color: promptCategory === cat.key ? "#fff" : "var(--fg)",
+                border: "1px solid var(--border)",
+              }}
+              onClick={() => setPromptCategory(cat.key)}
+            >
+              {cat.label}
+              {cat.key !== "all" && (
+                <span style={{ marginLeft: 4, opacity: 0.7 }}>
+                  ({getCustomCount(cat.key as PromptCategory)})
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+
+        {/* 搜索 */}
+        <input
+          type="text"
+          placeholder="搜索提示词...（名称或 key）"
+          value={promptFilter}
+          onChange={(e) => setPromptFilter(e.target.value)}
+          style={{
+            width: "100%",
+            padding: "6px 10px",
+            fontSize: 12,
+            background: "var(--bg)",
+            color: "var(--fg)",
+            border: "1px solid var(--border)",
+            borderRadius: 4,
+            marginBottom: 12,
+          }}
+        />
+
+        {/* 列表 */}
+        <div style={{ maxHeight: "calc(100vh - 320px)", overflow: "auto" }}>
+          {filteredDefs.length === 0 ? (
+            <span className="field-hint">没有匹配的提示词</span>
+          ) : (
+            filteredDefs.map((def) => {
+              const override = promptOverrides[def.key];
+              const isCustom = override?.customValue !== null;
+              const isEditing = promptEditingKey === def.key;
+              const displayText = isCustom ? override!.customValue! : def.defaultValue;
+
+              return (
+                <div
+                  key={def.key}
+                  style={{
+                    marginBottom: 16,
+                    border: isEditing
+                      ? "1px solid var(--accent)"
+                      : isCustom
+                      ? "1px solid var(--accent-subtle)"
+                      : "1px solid var(--border)",
+                    borderRadius: 6,
+                    overflow: "hidden",
+                  }}
+                >
+                  {/* Header */}
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "6px 10px",
+                      background: "var(--bg-hover)",
+                      borderBottom: "1px solid var(--border)",
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: "1px 5px",
+                          borderRadius: 3,
+                          background: "var(--accent)",
+                          color: "#fff",
+                          textTransform: "uppercase",
+                        }}
+                      >
+                        {def.category}
+                      </span>
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>{def.label}</span>
+                      {def.toolSignature && (
+                        <span style={{ fontSize: 10, color: "var(--fg-dim)", fontFamily: "monospace" }}>
+                          {def.toolSignature}
+                        </span>
+                      )}
+                      {isCustom && (
+                        <span
+                          style={{
+                            fontSize: 9,
+                            padding: "1px 5px",
+                            borderRadius: 3,
+                            background: "#f59e0b",
+                            color: "#000",
+                          }}
+                        >
+                          已覆盖
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ display: "flex", gap: 4 }}>
+                      {isEditing ? (
+                        <>
+                          <button
+                            className="tb-btn"
+                            style={{ fontSize: 11, padding: "2px 8px", background: "var(--accent)", color: "#fff" }}
+                            onClick={handleSaveEdit}
+                          >
+                            保存
+                          </button>
+                          <button
+                            className="tb-btn"
+                            style={{ fontSize: 11, padding: "2px 8px" }}
+                            onClick={handleResetEdit}
+                          >
+                            还原默认
+                          </button>
+                          <button
+                            className="tb-btn"
+                            style={{ fontSize: 11, padding: "2px 8px" }}
+                            onClick={handleCancelEdit}
+                          >
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            className="tb-btn"
+                            style={{ fontSize: 11, padding: "2px 8px" }}
+                            onClick={() => handleStartEdit(def)}
+                          >
+                            编辑
+                          </button>
+                          {isCustom && (
+                            <button
+                              className="tb-btn"
+                              style={{ fontSize: 11, padding: "2px 8px", color: "#ef4444" }}
+                              onClick={() => {
+                                setPromptOverrides((prev) => ({
+                                  ...prev,
+                                  [def.key]: { customValue: null },
+                                }));
+                              }}
+                            >
+                              还原默认
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Body */}
+                  {isEditing ? (
+                    <textarea
+                      value={promptEditText}
+                      onChange={(e) => setPromptEditText(e.target.value)}
+                      style={{
+                        width: "100%",
+                        minHeight: 120,
+                        padding: "8px 10px",
+                        fontSize: 11,
+                        fontFamily: "monospace",
+                        background: "var(--bg)",
+                        color: "var(--fg)",
+                        border: "none",
+                        resize: "vertical",
+                        lineHeight: 1.5,
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        padding: "8px 10px",
+                        fontSize: 11,
+                        fontFamily: "monospace",
+                        color: isCustom ? "var(--fg)" : "var(--fg-dim)",
+                        background: isCustom ? "var(--bg)" : "var(--bg-hover)",
+                        whiteSpace: "pre-wrap",
+                        lineHeight: 1.5,
+                        maxHeight: 150,
+                        overflow: "auto",
+                        opacity: isCustom ? 1 : 0.7,
+                      }}
+                    >
+                      {displayText}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    );
   };
 
   return (

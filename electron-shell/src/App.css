@@ -590,7 +590,6 @@ html, body, #root {
 /* 用户消息收折：默认一行截断，点击展开 */
 .user-msg-collapsible {
   cursor: pointer;
-  user-select: none;
   transition: max-height 0.2s ease;
 }
 
@@ -602,11 +601,26 @@ html, body, #root {
   word-break: break-all;
 }
 
+/* expanded：展开完整内容（未被顶走时在 sticky 中展示） */
 .user-msg-collapsible.expanded .user-msg-text {
   display: block;
   white-space: pre-wrap;
-  overflow: visible;
   word-break: break-word;
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+}
+
+/* 展开的完整用户消息（文档流中） */
+.expanded-user-content {
+  margin-top: -8px;
+  margin-bottom: 8px;
+}
+
+.expanded-user-content .msg-bubble {
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0.9;
+  border-left: 2px solid var(--accent);
 }
 
 .user-msg-collapsible:not(.expanded):hover {
@@ -1905,6 +1919,8 @@ html, body, #root {
   font-size: 13px;
   resize: none;
   font-family: inherit;
+  user-select: text !important;
+  -webkit-user-select: text !important;
 }
 
 .chat-input:focus {
@@ -3159,12 +3175,11 @@ html, body, #root {
   color: #2196f3;
 }
 
-/* ---- Assistant 底部操作栏（右下角小点 ···） ---- */
+/* ---- Assistant 底部操作栏（消息体内右下角） ---- */
 .asst-actions {
   position: relative;
   text-align: right;
-  padding: 0 8px 2px 0;
-  margin-top: -8px;
+  padding: 2px 0 0 0;
   line-height: 0;
 }
 .asst-actions-dot {
@@ -3184,22 +3199,26 @@ html, body, #root {
 }
 .asst-actions-popup {
   position: absolute;
-  bottom: calc(100% + 2px);
-  right: 4px;
+  bottom: calc(100% + 4px);
+  right: 0;
   background: var(--bg-lighter);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 6px;
   z-index: 20;
   box-shadow: 0 -2px 12px rgba(0,0,0,0.3);
+  min-width: 130px;
+  overflow: hidden;
 }
 .asst-actions-popup button {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
   text-align: left;
   background: none;
   border: none;
   color: var(--fg);
-  padding: 6px 14px;
+  padding: 7px 14px;
   font-size: 12px;
   cursor: pointer;
   font-family: inherit;
@@ -3207,7 +3226,7 @@ html, body, #root {
 }
 .asst-actions-popup button:hover {
   background: var(--bg-hover);
-  color: var(--accent);
+  color: var(--fg-bright);
 }
 
 /* ---- Model 选择下拉框（Chat 底部） ---- */

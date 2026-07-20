@@ -169,6 +169,39 @@ server.on("session/history", async (params) => {
   return { history };
 });
 
+// session/fork — Fork 会话到指定 turn，创建新分支
+server.on("session/fork", async (params) => {
+  const p = params as { sessionId: string; cutoffTurnIndex: number } | null;
+  if (!p?.sessionId) return { error: "sessionId required" };
+  if (typeof p.cutoffTurnIndex !== "number" || p.cutoffTurnIndex < 0) {
+    return { error: "cutoffTurnIndex must be a non-negative number" };
+  }
+  const newSession = agent.forkSession(p.sessionId, p.cutoffTurnIndex);
+  if (!newSession) return { error: "fork failed" };
+  return {
+    sessionId: newSession.id,
+    state: newSession.state,
+    workspaceRoot: newSession.workspaceRoot,
+    compressionMode: newSession.compressionMode,
+    createdAt: newSession.createdAt,
+  };
+});
+
+// session/copy — 完整复制会话（所有 turns）
+server.on("session/copy", async (params) => {
+  const p = params as { sessionId: string } | null;
+  if (!p?.sessionId) return { error: "sessionId required" };
+  const newSession = agent.copySession(p.sessionId);
+  if (!newSession) return { error: "copy failed" };
+  return {
+    sessionId: newSession.id,
+    state: newSession.state,
+    workspaceRoot: newSession.workspaceRoot,
+    compressionMode: newSession.compressionMode,
+    createdAt: newSession.createdAt,
+  };
+});
+
 // session/title — 生成或设置会话标题
 server.on("session/title", async (params) => {
   const p = params as { sessionId: string; title?: string } | null;
@@ -340,6 +373,7 @@ server.on("config/set", async (params) => {
       scope: "off" | "project" | "global";
       workspaceRoot?: string;
     }>;
+    promptOverrides?: Record<string, { customValue: string | null }>;
   } | null;
   if (!p) return { error: "params required" };
   if (p.baseUrl !== undefined) config.llm.baseUrl = p.baseUrl;
@@ -367,6 +401,7 @@ server.on("config/set", async (params) => {
   if (p.skillItems !== undefined) config.skills.items = p.skillItems;
   if (p.rulesEnabled !== undefined) config.rules.enabled = p.rulesEnabled;
   if (p.ruleItems !== undefined) config.rules.items = p.ruleItems;
+  if (p.promptOverrides !== undefined) config.promptOverrides = p.promptOverrides;
   // 持久化到磁盘
   saveConfig();
 
