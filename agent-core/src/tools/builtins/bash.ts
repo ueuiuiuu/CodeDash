@@ -15,7 +15,15 @@ type Args = {
 export const bashTool: ToolDef = {
   name: "Bash",
   description:
-    "Execute a shell command. Use with caution. Commands exceeding timeout will be killed.",
+    "Execute a shell command in the project environment. Use this to:\n" +
+    "- Run build/test/lint commands (npm test, cargo build, go test, etc.)\n" +
+    "- Check file existence, permissions, or directory structure (ls, stat, test, find)\n" +
+    "- Run project-specific CLI tools\n" +
+    "- Install or update dependencies\n" +
+    "- Start/stop development servers\n" +
+    "STRATEGY: Prefer ReadFile/Grep over shell cat/grep. Always use absolute paths. " +
+    "Set timeout proportionally to expected command duration. " +
+    "If command fails, check: 1) syntax 2) current directory 3) dependencies 4) env vars.",
   parameters: {
     type: "object",
     properties: {

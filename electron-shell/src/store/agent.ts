@@ -265,6 +265,7 @@ async function _chatInternal(
   onEvent: (state: StreamState) => void,
   sessionId?: string,
   mode?: "agent" | "plan" | "chain",
+  allowedTools?: string[],
 ): Promise<void> {
   const id = _randomId();
 
@@ -503,6 +504,7 @@ async function _chatInternal(
       sessionId: sessionId ?? "default",
       workspaceRoot: _workspaceRoot || undefined,
       mode: mode ?? "agent",
+      allowedTools: allowedTools ?? undefined,
     })) as { error?: string };
 
     if (result && typeof result.error === "string" && !state.done) {
@@ -562,8 +564,9 @@ export const agent = {
     onEvent: (state: StreamState) => void,
     sessionId?: string,
     mode?: "agent" | "plan" | "chain",
+    allowedTools?: string[],
   ): Promise<void> {
-    await _chatInternal(message, onEvent, sessionId, mode);
+    await _chatInternal(message, onEvent, sessionId, mode, allowedTools);
   },
 
   /**
@@ -685,7 +688,7 @@ export const agent = {
 
   async createSession(
     workspaceRoot?: string,
-    compressionMode?: "async" | "sync",
+    compressionMode?: "async" | "sync" | "manual",
   ): Promise<{
     sessionId: string;
     state: string;

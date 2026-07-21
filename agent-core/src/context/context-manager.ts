@@ -51,13 +51,13 @@ export type CompressionExecutor = {
 
 export class ContextManager {
   #taskLayer: TaskLayer;
-  #compressionMode: "async" | "sync";
+  #compressionMode: "async" | "sync" | "manual";
   #executor?: CompressionExecutor;
 
   /** 防止同一次级联重复触发 */
   #compressing = false;
 
-  constructor(taskLayer: TaskLayer, compressionMode: "async" | "sync" = "async") {
+  constructor(taskLayer: TaskLayer, compressionMode: "async" | "sync" | "manual" = "async") {
     this.#taskLayer = taskLayer;
     this.#compressionMode = compressionMode;
   }
@@ -68,7 +68,7 @@ export class ContextManager {
   }
 
   /** 更新压缩模式 */
-  setCompressionMode(mode: "async" | "sync"): void {
+  setCompressionMode(mode: "async" | "sync" | "manual"): void {
     this.#compressionMode = mode;
   }
 
@@ -113,7 +113,7 @@ export class ContextManager {
       messages.push({ role: "system", content: timeline });
     }
 
-    // 3. 分层上下文 (异步模式) 或 跳过 (同步模式)
+    // 3. 分层上下文 (异步模式) 或 跳过 (同步/窗口模式)
     if (this.#compressionMode === "async") {
       const ctx = this.#buildLayeredContext(recentTurns, allTurns);
       const ctxMsg = ctx.filter(Boolean).join("\n\n");
@@ -122,12 +122,13 @@ export class ContextManager {
       }
     }
     // 同步模式：没有分层上下文，所有 turn 直接全量注入
+    // 窗口模式：没有分层上下文，只用热窗口
 
     // 4. 消息注入
     let totalTokens = estimateMessageTokens(messages);
     const turnsToInject = this.#compressionMode === "sync"
       ? allTurns  // 同步模式：全量注入
-      : recentTurns; // 异步模式：只用热窗口
+      : recentTurns; // 异步/窗口模式：只用热窗口
 
     for (const turn of turnsToInject) {
       for (const msg of turn.messages) {
@@ -167,6 +168,7 @@ export class ContextManager {
         preserveLast: config.compression.preserveLastTurns,
       };
     }
+    // 窗口模式：无任何压缩任务
 
     return {
       messages: this.#trimToTarget(messages, totalTokens),

@@ -50,10 +50,9 @@ function peekNextNonSpace(s: string, start: number): { ch: string; idx: number }
 /**
  * 修复 JSON 字符串中的真实控制字符和未转义内部双引号。
  *
- * 关键改进：
- *   - 当 inString=true 且遇到 " 时，前瞻判断它是否后跟 , } ] 或 EOF
- *     若是 → 合法字符串结束，正常切换状态
- *     否则 → 未转义的内部引号（如 HTML 属性），对其转义为 \"
+ * 修复策略：
+ *   - JSON 合法转义后接 : 也视为合法终止符（避免误伤 key 的结束 "）
+ *   - 遇到非法转义序列（如 Windows 路径的 \C）自动补反斜杠
  *   - 字符串内部真实换行符 \n \r \t 转为转义形式
  *   - 保留已正确转义的 \\ 序列
  */
@@ -67,7 +66,14 @@ function fixUnescapedContent(json: string): string {
 
     if (escaped) {
       escaped = false;
-      result += ch;
+      // 检查是否为非法转义序列（如 Windows 路径的 \C, \0, \U, \T 等）
+      // JSON 合法转义字符: " \ / b f n r t u
+      if (inString && !['"', "\\", "/", "b", "f", "n", "r", "t", "u"].includes(ch)) {
+        // 非法转义：将 \X 改为 \\X（去掉之前加的 \，改为 \\）
+        result = result.slice(0, -1) + "\\\\" + ch;
+      } else {
+        result += ch;
+      }
       continue;
     }
 
@@ -81,12 +87,13 @@ function fixUnescapedContent(json: string): string {
       if (inString) {
         // 前瞻：判断此 " 是否合法结束字符串
         const peek = peekNextNonSpace(json, i + 1);
-        if (peek.ch === "," || peek.ch === "}" || peek.ch === "]" || peek.ch === "") {
+        // 合法终止符: , } ] :（加 : 避免误伤 JSON key 的结束 "）
+        if (peek.ch === "," || peek.ch === "}" || peek.ch === "]" || peek.ch === ":" || peek.ch === "") {
           // 合法结束
           inString = false;
           result += ch;
         } else {
-          // 未转义的内部引号 → 转义它
+          // 未转义的内部引号（如 HTML 属性）→ 转义它
           result += '\\"';
         }
       } else {
@@ -243,6 +250,41 @@ export class ToolExecutor {
     return groups;
   }
 
+  /**
+   * 根据工具名和执行参数生成恢复提示。
+   * 这些提示被追加到错误消息尾部，指导 LLM 如何从失败中恢复。
+   */
+  static buildRecoveryHint(toolName: string, args?: Record<string, unknown>): string {
+    switch (toolName) {
+      case "EditFile":
+        return `\n[恢复提示] EditFile 因字符串不匹配失败，请先用 ReadFile 读取文件最新内容，再用找到的准确字符串重试 EditFile。`;
+      case "WriteFile":
+        return `\n[恢复提示] WriteFile 写入失败，请确认 file_path 的父目录存在，且文件未被其他进程锁定。`;
+      case "ReadFile":
+        return `\n[恢复提示] ReadFile 读取失败，请确认文件路径存在且可读。使用 Glob 查找正确路径。`;
+      case "Bash":
+        return `\n[恢复提示] Bash 执行失败，请检查：1) 命令语法是否正确 2) 路径/文件名是否存在 3) 是否有执行权限 4) 是否需要安装依赖。`;
+      case "Grep":
+        return `\n[恢复提示] Grep 搜索失败，请检查 pattern 是否为正则表达式格式有效，path 是否存在。`;
+      case "Glob":
+        return `\n[恢复提示] Glob 匹配失败，请确认 pattern 格式正确，目标目录存在。`;
+      case "WebFetch":
+        return `\n[恢复提示] WebFetch 请求失败，请检查：1) URL 格式是否正确 2) 网络是否可达 3) 是否需要更换镜像/代理。`;
+      case "subagent_explore":
+        return `\n[恢复提示] SubAgent 探索失败，请简化探索范围，或改用 Grep/Glob 手动探索。`;
+      case "code_search":
+        return `\n[恢复提示] 代码搜索失败，请尝试更换查询词或改用 Grep 进行正则搜索。`;
+      default:
+        if (toolName.startsWith("Browser")) {
+          return `\n[恢复提示] 浏览器操作失败，请先用 BrowserNavigate 确认页面已加载，再用 BrowserSnapshot 获取当前页面状态。`;
+        }
+        if (toolName.startsWith("Computer")) {
+          return `\n[恢复提示] 桌面操作失败，请先用 ComputerScreenshot 确认当前桌面状态，再重试操作。`;
+        }
+        return "";
+    }
+  }
+
   async #executeOne(
     call: ToolCall,
     permissionMode: "ask" | "yolo",
@@ -261,14 +303,46 @@ export class ToolExecutor {
       }
     }
 
+    let args: Record<string, unknown>;
     try {
-      const args = safeParseJson(call.function.arguments);
-      return await tool.execute(args, { onProgress });
+      args = safeParseJson(call.function.arguments);
     } catch (err) {
+      const parseErr = err instanceof Error ? err.message : String(err);
       return {
         success: false,
         output: "",
-        error: err instanceof Error ? err.message : String(err),
+        error: `Failed to parse arguments for ${call.function.name}: ${parseErr}${ToolExecutor.buildRecoveryHint(call.function.name)}`,
+      };
+    }
+
+    // 校验必要参数是否存在
+    if (tool.parameters.required && Array.isArray(tool.parameters.required)) {
+      const missing = tool.parameters.required.filter((k: string) => args![k] === undefined || args![k] === null);
+      if (missing.length > 0) {
+        return {
+          success: false,
+          output: "",
+          error: `Missing required arguments for ${call.function.name}: ${missing.join(", ")}`,
+        };
+      }
+    }
+
+    try {
+      const result = await tool.execute(args, { onProgress });
+      if (!result.success) {
+        // 工具执行成功（无异常）但返回了失败结果 → 追加恢复提示
+        return {
+          ...result,
+          error: (result.error ?? "Unknown error") + ToolExecutor.buildRecoveryHint(call.function.name, args),
+        };
+      }
+      return result;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      return {
+        success: false,
+        output: "",
+        error: errMsg + ToolExecutor.buildRecoveryHint(call.function.name, args!),
       };
     }
   }

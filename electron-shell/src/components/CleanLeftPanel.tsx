@@ -506,7 +506,7 @@ export default function CleanLeftPanel({
                         {timeLabel(s.createdAt)}
                         {s.compressionMode && (
                           <span className="clean-session-mode">
-                            {s.compressionMode === "sync" ? "同步" : "异步"}
+                            {s.compressionMode === "sync" ? "同步" : s.compressionMode === "manual" ? "手动" : "异步"}
                           </span>
                         )}
                       </div>

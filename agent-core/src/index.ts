@@ -124,7 +124,7 @@ server.on("config/get", async () => config);
 
 // session/create — 创建新会话
 server.on("session/create", async (params) => {
-  const p = params as { workspaceRoot?: string; compressionMode?: "async" | "sync" } | null;
+  const p = params as { workspaceRoot?: string; compressionMode?: "async" | "sync" | "manual" } | null;
   const session = agent.createNewSession(p?.workspaceRoot, p?.compressionMode);
   return {
     sessionId: session.id,
@@ -227,6 +227,7 @@ server.on("agent/chat", async (params) => {
     sessionId?: string;
     workspaceRoot?: string;
     mode?: "agent" | "plan";
+    allowedTools?: string[];
   } | null;
   if (!p?.message) {
     return { error: "message is required" };
@@ -250,6 +251,7 @@ server.on("agent/chat", async (params) => {
       workspaceRoot,
       undefined, // systemPrompt
       p.mode,    // mode: "agent" | "plan"
+      p.allowedTools, // RBAC tool filter
     );
 
     return {
@@ -774,7 +776,7 @@ server.on("automation/save", async (params) => {
       sessionMode?: "new" | "bind";
       sessionId?: string;
       sessionTitle?: string;
-      compressionMode?: "async" | "sync";
+      compressionMode?: "async" | "sync" | "manual";
     };
   } | null;
   if (!p?.projectPath || !p?.task) return { error: "projectPath and task required" };

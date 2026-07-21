@@ -32,7 +32,7 @@ type AutomationTask = {
   sessionMode?: "new" | "bind";
   sessionId?: string;
   sessionTitle?: string;
-  compressionMode?: "async" | "sync";
+  compressionMode?: "async" | "sync" | "manual";
 };
 
 // ============ Props ============
@@ -103,7 +103,7 @@ export default function AutoPanel({ workspaceRoot, currentSessionId, onClose }: 
   const [availableSessions, setAvailableSessions] = useState<Array<{ id: string; title?: string }>>([]);
   // 新建会话名称 & 压缩模式
   const [formSessionTitle, setFormSessionTitle] = useState("");
-  const [formCompressionMode, setFormCompressionMode] = useState<"async" | "sync">("async");
+  const [formCompressionMode, setFormCompressionMode] = useState<"async" | "sync" | "manual">("async");
   // 调度器检查间隔（秒）
   const [schedulerIntervalSec, setSchedulerIntervalSec] = useState(30);
 
@@ -823,7 +823,7 @@ export default function AutoPanel({ workspaceRoot, currentSessionId, onClose }: 
                   />
                   <select
                     value={formCompressionMode}
-                    onChange={(e) => setFormCompressionMode(e.target.value as "async" | "sync")}
+                    onChange={(e) => setFormCompressionMode(e.target.value as "async" | "sync" | "manual")}
                     style={{
                       width: "100%",
                       marginTop: 4,
@@ -838,6 +838,7 @@ export default function AutoPanel({ workspaceRoot, currentSessionId, onClose }: 
                   >
                     <option value="async">异步压缩</option>
                     <option value="sync">同步压缩</option>
+                    <option value="manual">手动模式 (滑动窗口+compact)</option>
                   </select>
                 </>
               )}

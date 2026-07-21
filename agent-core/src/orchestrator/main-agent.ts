@@ -50,6 +50,10 @@ import { codeSearchTool, setCodeIndexer } from "../tools/builtins/code-search.js
 import { CodeIndexer } from "../code-search/indexer.js";
 import { isUdashSourceDir } from "../code-search/scanner.js";
 import type { PlanFile, TodoItem } from "../plan/types.js";
+import type { AgentSpec as WorkflowAgentSpec } from "../workflow/types.js";
+import { WorkflowEngine, type SpawnAgentFn } from "../workflow/engine.js";
+import { scanProject } from "../init/project-scanner.js";
+import { saveAutoMemory, loadAutoMemories, cleanAutoMemory } from "../memory/auto-memory.js";
 
 // Plan 模式允许的只读工具集
 const PLAN_READONLY_TOOLS = new Set(["ReadFile", "Grep", "Glob", "WebFetch", "expand_turn", "todo_write", "code_search"]);
@@ -60,6 +64,26 @@ const SUBAGENT_READONLY_TOOLS = new Set([
   "code_search", "expand_turn",
   "browser_navigate", "browser_snapshot",
 ]);
+
+/** Workflow 子 Agent 工具访问级别 */
+const WORKFLOW_TOOL_SETS: Record<string, Set<string>> = {
+  "read": new Set([
+    "ReadFile", "Grep", "Glob", "WebFetch", "code_search", "expand_turn",
+    "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
+    "browser_scroll", "browser_wait", "browser_screenshot",
+  ]),
+  "write": new Set([
+    "ReadFile", "Grep", "Glob", "WebFetch", "code_search", "expand_turn",
+    "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
+    "browser_scroll", "browser_wait", "browser_screenshot",
+    "EditFile", "WriteFile", "CreateFile",
+  ]),
+  "bash": new Set([
+    "ReadFile", "Grep", "Glob", "WebFetch", "code_search", "expand_turn",
+    "EditFile", "WriteFile", "CreateFile",
+    "Bash",
+  ]),
+};
 
 /** 获取用户自定义的提示词覆盖值。返回 null 表示使用默认值 */
 function getPromptOverride(key: string): string | null {
@@ -80,39 +104,46 @@ function applyToolOverrides(tools: import("../types.js").ToolDef[]): import("../
 }
 
 // SubAgent 系统提示词
-const SUBAGENT_SYSTEM_PROMPT = `You are a read-only code exploration sub-agent. Your job is to thoroughly investigate a codebase and return a STRUCTURED, SELF-CONTAINED conclusion to the parent agent.
+const SUBAGENT_SYSTEM_PROMPT = `You are a read-only code exploration sub-agent. Your job is to thoroughly investigate a codebase and return a structured, self-contained conclusion to the parent agent.
 
-CRITICAL RULES:
+⛔ CRITICAL RULES
 - You have ONLY read tools: ReadFile, Grep, Glob, WebFetch, code_search, expand_turn
-- You CANNOT modify files, execute commands, or create sub-agents
-- Your conclusion MUST be complete and self-contained. The parent agent CANNOT see your tool calls or trace. Never say "see trace above" or "findings above".
-- If the task is too large for one exploration, clearly state what was covered and what was NOT covered.
-- Prioritize: cover the most important/requested items first, then secondary items if time permits.
+- You CANNOT modify files, execute commands, call subagent_explore, or use Computer Use tools
+- The parent agent CANNOT see your tool calls or intermediate trace — your conclusion is the ONLY output
+- Never say "see trace above" or "findings above" — everything must be in the final report
+- Tool budget: ~10-15 calls max. Be efficient — every tool call should directly contribute to answering the question.
 
-CONCLUSION FORMAT (required):
-When you finish, output a single structured report:
+🎯 EXPLORATION STRATEGY
+1. Map the territory (2-3 calls): Start with Glob/Grep to locate relevant files
+2. Read selectively (3-5 calls): Read the most important files deeply
+3. Verify (1-2 calls): Confirm findings with targeted reads/greps
+4. Synthesize: Write the conclusion
+
+Efficiency tips:
+- Use Grep with specific patterns, NOT ReadFile on large files to search
+- Prefer Glob to find files by extension/name pattern
+- If you find a key file, read it immediately — don't queue it for later
+- Do NOT call tools just to collect data — call them to ANSWER the question
+
+📋 REQUIRED CONCLUSION FORMAT
 
 ## Summary
-Brief 2-3 sentence overview of what was found.
+Brief 2-3 sentence overview of what was found and its significance.
 
 ## Files Found
-- \`/absolute/path/to/file\` — brief description
+- \`absolute/path\` — description
 - ...
 
 ## Architecture / Patterns
-Key architectural patterns, data flows, module relationships discovered.
+Key architectural patterns, data flows, module relationships, design decisions.
 
 ## Key Code Snippets
-Relevant code excerpts with file paths and line numbers.
+Relevant excerpts with file paths and line numbers. Include the most important ~3-5 snippets.
 
-## Uncovered Areas (if any)
-Any requested areas that were not explored, with brief reason.
-
-EXPLORATION STRATEGY:
-- Start broad: use Grep/Glob to map the landscape
-- Then drill deep: use ReadFile on the most promising files
-- Do NOT call tools just to collect more data — call them to ANSWER the question
-- After 5-7 rounds of exploration, you should have enough data to write the conclusion`;
+## Missing / Uncertain
+- Any areas the parent agent should verify manually
+- Any assumptions made
+- Anything explicitly NOT covered`;
 
 export type StreamSender = (event: StreamEvent) => void;
 
@@ -123,6 +154,7 @@ export type QueuedOperation = {
   workspaceRoot?: string;
   systemPrompt?: string;
   mode?: "agent" | "plan";
+  allowedTools?: string[];
   resolve: (turn: Turn) => void;
   reject: (err: Error) => void;
   send: StreamSender;
@@ -205,6 +237,9 @@ export class MainAgent {
   #steerInput: string | null = null;
   #notificationSender: StreamSender | null = null;
 
+  // 已扫描的项目工作目录（避免重复扫描）
+  #scannedWorkspaces: Set<string> = new Set();
+
   constructor() {
     this.#store = new SessionStore();
 
@@ -250,7 +285,160 @@ export class MainAgent {
     },
     // 注册 todo_write 工具 — 管理全局待办列表
     createTodoWriteTool(() => this.#session.session.id),
+    // 注册 workflow_run 工具 — multi-agent 工作流编排
+    {
+      name: "workflow_run",
+      description:
+        "Execute a multi-agent workflow. Spawns multiple sub-agents in parallel, sequential, pipeline, or loop mode. " +
+        "Use this for complex multi-step tasks that benefit from parallel exploration or staged processing. " +
+        "Returns a structured summary of all agent results. " +
+        "Example: `{\"name\":\"audit\",\"steps_json\":\"[{\\\"type\\\":\\\"parallel\\\",\\\"agents\\\":[{\\\"name\\\":\\\"auth\\\",\\\"prompt\\\":\\\"Find auth code\\\",\\\"tools\\\":\\\"read\\\"}]}]\"}`",
+      parameters: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Workflow name", maxLength: 100 },
+          description: { type: "string", description: "What this workflow does" },
+          steps_json: {
+            type: "string",
+            description:
+              "JSON array of workflow steps. Each step has a `type` field: \"parallel\", \"sequential\", \"pipeline\", or \"loop\".\n" +
+              "- parallel: `{\"type\":\"parallel\", \"agents\":[{name, prompt, tools}]}` — all agents run concurrently\n" +
+              "- sequential: `{\"type\":\"sequential\", \"agents\":[{name, prompt, tools}]}` — agents run one after another\n" +
+              "- pipeline: `{\"type\":\"pipeline\", \"items\":[\"item1\",...], \"stages\":[{name, promptTemplate}]}` — items pass through stages. promptTemplate supports {{item}}, {{prevResult}}, {{index}}\n" +
+              "- loop: `{\"type\":\"loop\", \"agent\":{name, prompt, tools}, \"maxIterations\":5}` — repeat agent until target count reached\n" +
+              "tools field: \"read\" (only read tools), \"write\" (read+edit+create), \"bash\" (read+write+bash), \"all\" (all tools)",
+          },
+        },
+        required: ["name", "steps_json"],
+      },
+      requiresApproval: false,
+      execute: async (args, _options) => {
+        const { name, description, steps_json } = args as { name: string; description?: string; steps_json: string };
+        let steps: any[];
+        try {
+          steps = JSON.parse(steps_json);
+        } catch {
+          return { success: false, output: "", error: `workflow_run: failed to parse steps_json. Invalid JSON: ${(steps_json ?? "").slice(0, 200)}` };
+        }
+        if (!Array.isArray(steps) || steps.length === 0) {
+          return { success: false, output: "", error: "workflow_run: steps_json must be a non-empty array" };
+        }
+        // 验证每个 step 有 type
+        for (let i = 0; i < steps.length; i++) {
+          if (!steps[i]?.type) {
+            return { success: false, output: "", error: `workflow_run: step ${i} is missing "type" field` };
+          }
+        }
+
+        const def: import("../workflow/types.js").WorkflowDef = {
+          name: name ?? "workflow",
+          description: description ?? "",
+          steps,
+        };
+
+        const engine = new WorkflowEngine(
+          (spec) => this.#runWorkflowAgent(spec),
+          (ev) => {
+            // 将进度事件转发到前端
+            if (this.#currentSender) {
+              this.#currentSender({
+                type: "workflow_progress",
+                data: ev,
+              } as any);
+            }
+          },
+        );
+
+        const result = await engine.execute(def);
+        return { success: true, output: result.summary };
+      },
+    },
     ]);
+    // 注册 save_memory 工具 — 保存项目记忆到 .udash/memory.md（手动模式用）
+    this.#registry.registerAll([{
+      name: "save_memory",
+      description:
+        "Save a project memory snapshot to .udash/memory.md. " +
+        "Call this after completing a significant task or when the conversation is getting long. " +
+        "Write a structured summary of: what was accomplished, files changed, key decisions, and current project state. " +
+        "This file will be loaded automatically at the start of your next session in manual mode.\n" +
+        "USAGE: save_memory writes persistent project memory (like CLAUDE.md), vs todo_write tracks step-by-step progress.\n" +
+        "When to call: after completing a feature, fixing a bug, or when the conversation has 10+ turns.",
+      parameters: {
+        type: "object",
+        properties: {
+          content: {
+            type: "string",
+            description: "Markdown content to save. Structure: ## Summary, ## Files Changed, ## Key Decisions, ## Current State.",
+          },
+        },
+        required: ["content"],
+      },
+      requiresApproval: false,
+      execute: async (args) => {
+        const { content } = args as { content: string };
+        const ws = this.#session.session.workspaceRoot;
+        if (!ws) return { success: false, output: "", error: "No workspace root set" };
+        const memoryDir = path.join(ws, ".udash");
+        try {
+          if (!fs.existsSync(memoryDir)) fs.mkdirSync(memoryDir, { recursive: true });
+          const memoryPath = path.join(memoryDir, "memory.md");
+          let existing = "";
+          try { existing = fs.readFileSync(memoryPath, "utf-8"); } catch {}
+          const timestamp = new Date().toISOString().split("T")[0];
+          const sep = existing ? "\n\n---\n\n" : "";
+          const newContent = existing + sep + `## Session ${timestamp}\n\n${content}`;
+          fs.writeFileSync(memoryPath, newContent, "utf-8");
+          return { success: true, output: `Memory saved to ${memoryPath} (${newContent.length} chars)` };
+        } catch (err) {
+          return { success: false, output: "", error: `Failed to save memory: ${err instanceof Error ? err.message : String(err)}` };
+        }
+      },
+    }]);
+    // 注册 auto_memory 工具 — 自动记忆（类似 Claude Code Auto Memory）
+    this.#registry.registerAll([{
+      name: "auto_memory",
+      description:
+        "Auto Memory — 自动保存和查询项目经验。类似于 Claude Code 的 Auto Memory 功能。\n\n" +
+        "你应该在以下情况自动调用此工具:\n" +
+        "- 发现了项目的构建/测试命令 → auto_memory(save: \"Build Commands\", \"npm test\")\n" +
+        "- 解决了棘手的 bug → auto_memory(save: \"Debugging\", \"问题原因是...\")\n" +
+        "- 发现了项目特有的约定 → auto_memory(save: \"Conventions\", \"使用 2 空格缩进...\")\n" +
+        "- 搞清楚了架构设计 → auto_memory(save: \"Architecture\", \"模块依赖关系是...\")\n" +
+        "- 学习了部署流程 → auto_memory(save: \"Deployment\", \"部署步骤: 1. ...\")\n\n" +
+        "这些记忆会跨会话持久保存，并在每次对话开始时自动加载。\n" +
+        "基本原则: 任何你觉得自己或用户未来可能需要再次知道的信息，都值得保存。",
+      parameters: {
+        type: "object",
+        properties: {
+          save: { type: "string", description: "Topic to save (e.g. 'Build Commands', 'Debugging', 'Architecture'). Leave empty to just query." },
+          content: { type: "string", description: "Content to remember. Markdown format." },
+          clean: { type: "boolean", description: "Set to true to clean expired memories (older than 30 days)." },
+        },
+      },
+      requiresApproval: false,
+      execute: async (args) => {
+        const { save, content, clean } = args as { save?: string; content?: string; clean?: boolean };
+        const ws = this.#session.session.workspaceRoot;
+        if (!ws) return { success: false, output: "", error: "No workspace root set" };
+
+        if (clean) {
+          const result = cleanAutoMemory(ws);
+          return { success: true, output: `Cleaned ${result.removed} expired memory entries.` };
+        }
+
+        if (save && content) {
+          return saveAutoMemory(ws, save, content);
+        }
+
+        // 查询模式：加载记忆
+        const memories = loadAutoMemories(ws);
+        if (memories) {
+          return { success: true, output: memories };
+        }
+        return { success: true, output: "(no auto memories for this project)" };
+      },
+    }]);
     this.#permission = new PermissionManager(config.tools.permissionMode);
 
     this.#executor = new ToolExecutor(
@@ -483,6 +671,7 @@ export class MainAgent {
     workspaceRoot?: string,
     systemPrompt?: string,
     mode?: "agent" | "plan",
+    allowedTools?: string[],
   ): Promise<Turn> {
     return new Promise<Turn>((resolve, reject) => {
       const op: QueuedOperation = {
@@ -492,6 +681,7 @@ export class MainAgent {
         workspaceRoot,
         systemPrompt,
         mode,
+        allowedTools,
         resolve,
         reject,
         send,
@@ -550,6 +740,7 @@ export class MainAgent {
           op.systemPrompt,
           op.sessionId,
           op.mode,
+          op.allowedTools,
         );
         op.resolve(turn);
       } catch (e) {
@@ -565,7 +756,7 @@ export class MainAgent {
   // ==========================================================
 
   /** 创建新会话并切换到它 */
-  createNewSession(workspaceRoot?: string, compressionMode?: "async" | "sync"): Session {
+  createNewSession(workspaceRoot?: string, compressionMode?: "async" | "sync" | "manual"): Session {
     this.#clearQueue();
     const mode = compressionMode ?? "async";
     const session = this.#store.create(workspaceRoot, mode);
@@ -877,6 +1068,7 @@ export class MainAgent {
     systemPrompt?: string,
     sessionId?: string,
     mode?: "agent" | "plan",
+    allowedTools?: string[],
   ): Promise<Turn> {
     // 如果指定了 sessionId 且不是当前会话，切换
     if (sessionId && sessionId !== this.#session.session.id) {
@@ -899,12 +1091,58 @@ export class MainAgent {
     // 1. 添加用户消息
     turn.messages.push({ role: "user", content: userMessage });
 
-    // 2. 构建上下文 (含召回)
+    // 提前计算模式，后续多处用到
     const allTurns = this.#session.session.turns;
+    const isManualMode = this.#session.session.compressionMode === "manual";
+
+    // 检测是否需要在本次 turn 注入项目扫描结果
+    let projectScanText: string | null = null;
+    if (workspaceRoot && !this.#scannedWorkspaces.has(workspaceRoot)) {
+      this.#scannedWorkspaces.add(workspaceRoot);
+      try {
+        const projectInfo = scanProject(workspaceRoot);
+        if (projectInfo.contextText) {
+          projectScanText = `${projectInfo.contextText}\n\n（以上是本项目的结构概览，用于帮助你快速了解。后续轮次不再重复。）`;
+        }
+      } catch {
+        // 扫描失败不影响主流程
+      }
+    }
+
+    // 1.5 手动模式：加载 .udash/memory.md 项目记忆（仅首次 turn）
+    let memoryText: string | null = null;
+    if (isManualMode && workspaceRoot && allTurns.length === 0) {
+      const memoryPath = path.join(workspaceRoot, ".udash", "memory.md");
+      try {
+        if (fs.existsSync(memoryPath)) {
+          const content = fs.readFileSync(memoryPath, "utf-8").slice(0, 8000);
+          if (content.trim()) {
+            memoryText = `[项目记忆] 以下是从前会话中保存的项目记忆:\n${content}\n\n（此文件由 save_memory 工具写入。如需更新，请在完成任务后调用 save_memory。）`;
+          }
+        }
+      } catch {
+        // 读取出错不影响主流程
+      }
+    }
+
+    // 1.6 加载 Auto Memory（所有模式，仅首次 turn）
+    let autoMemoryText: string | null = null;
+    if (workspaceRoot && allTurns.length === 0) {
+      try {
+        const memories = loadAutoMemories(workspaceRoot);
+        if (memories) {
+          autoMemoryText = `[Auto Memory] 以下是从前会话中自动积累的项目经验:\n${memories}\n\n（如需保存新经验，调用 auto_memory 工具。）`;
+        }
+      } catch {
+        // 读取出错不影响主流程
+      }
+    }
+
+    // 2. 构建上下文 (含召回，手动模式跳过召回)
     const recentTurns = this.#session.recentTurns(config.context.hotWindowTurns);
 
     let recallResults: RankedMemory[] = [];
-    if (allTurns.length > config.context.hotWindowTurns) {
+    if (allTurns.length > config.context.hotWindowTurns && !isManualMode) {
       send({ type: "recalling" });
       try {
         let queryEmbedding: Float32Array | undefined;
@@ -947,6 +1185,7 @@ export class MainAgent {
         workspaceRoot,
         isPlanMode,
         this.#session.session.id,
+        allowedTools,
       );
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : String(e);
@@ -963,6 +1202,18 @@ export class MainAgent {
       fullSystemPrompt,
     );
     const messages = buildResult.messages;
+    // 注入项目扫描结果（首次访问此工作目录时）
+    if (projectScanText) {
+      messages.push({ role: "system", content: projectScanText });
+    }
+    // 注入项目记忆（手动模式，首次 turn）
+    if (memoryText) {
+      messages.push({ role: "system", content: memoryText });
+    }
+    // 注入 Auto Memory（所有模式，首次 turn）
+    if (autoMemoryText) {
+      messages.push({ role: "system", content: autoMemoryText });
+    }
     messages.push({ role: "user", content: userMessage });
 
     // 发送 token 占比到前端
@@ -972,13 +1223,14 @@ export class MainAgent {
       maxTokens: config.context.maxTokens,
     } as any);
 
-    // 5. 压缩任务处理
-    // 异步模式：后台 fire-and-forget
-    if (buildResult.compressionTask && this.#session.session.compressionMode !== "sync") {
+    // 5. 压缩任务处理（窗口模式跳过所有压缩）
+    if (isManualMode) {
+      // 窗口模式：无压缩，纯滑动窗口
+    } else if (buildResult.compressionTask && this.#session.session.compressionMode !== "sync") {
+      // 异步模式：后台 fire-and-forget
       this.#ctx.runBackgroundCompression(buildResult.compressionTask).catch(() => {});
-    }
-    // 同步模式：阻塞压缩后重建消息
-    if (buildResult.compressionTask && this.#session.session.compressionMode === "sync") {
+    } else if (buildResult.compressionTask && this.#session.session.compressionMode === "sync") {
+      // 同步模式：阻塞压缩后重建消息
       const summary = await this.#ctx.runBlockingCompression(buildResult.compressionTask);
       if (summary) {
         // 清空 messages 并用压缩摘要 + 最后 3 个 turn 重建
@@ -1024,9 +1276,14 @@ export class MainAgent {
       const toolCalls: ToolCall[] = [];
 
       // Plan 模式：function calling 也仅暴露只读工具，避免 LLM 在 schema 中看到写工具产生矛盾
-      const chatToolsRaw = isPlanMode
+      let chatToolsRaw = isPlanMode
         ? this.#registry.getAll().filter((t) => PLAN_READONLY_TOOLS.has(t.name))
         : this.#registry.getAll();
+      // RBAC 工具白名单过滤（Agent 模式）
+      if (!isPlanMode && allowedTools && allowedTools.length > 0) {
+        const allowedSet = new Set(allowedTools);
+        chatToolsRaw = chatToolsRaw.filter((t) => allowedSet.has(t.name));
+      }
       const chatTools = applyToolOverrides(chatToolsRaw);
 
       const assistantMsg = await this.#llm.chatStream(
@@ -1212,6 +1469,81 @@ export class MainAgent {
         }
       }
 
+      // 自动验证：对刚修改的文件执行 ReadFile 验证，确认修改已正确写入
+      const MAX_AUTO_VERIFY = 3;
+      const filesToVerify = (turn.fileChanges ?? []).slice(0, MAX_AUTO_VERIFY);
+      if (filesToVerify.length > 0) {
+        const verificationParts: string[] = [];
+        for (const fp of filesToVerify) {
+          try {
+            const content = fs.readFileSync(fp, { encoding: "utf-8" });
+            const lines = content.split("\n");
+            const summary = `文件 ${fp} 验证通过。大小: ${content.length} 字符, ${lines.length} 行。` +
+              (lines.length <= 30
+                ? `\n完整内容:\n${content}`
+                : `\n前 20 行:\n${lines.slice(0, 20).join("\n")}\n... (共 ${lines.length} 行)`);
+            verificationParts.push(summary);
+          } catch (readErr) {
+            verificationParts.push(
+              `文件 ${fp} 验证失败 (可能尚未创建): ${readErr instanceof Error ? readErr.message : String(readErr)}`
+            );
+          }
+        }
+        messages.push({
+          role: "system",
+          content: `[自动验证] 以下是对刚修改文件的验证结果:\n${verificationParts.join("\n\n")}`,
+        });
+      }
+
+      // 连续失败检测：扫描本轮工具结果，若连续多次失败则注入诊断引导
+      const CONSECUTIVE_FAILURE_THRESHOLD = 3;
+      const allToolMsgs = messages.filter((m) => m.role === "tool");
+      let consecutiveFailures = 0;
+      for (let i = allToolMsgs.length - 1; i >= 0; i--) {
+        const content = typeof allToolMsgs[i].content === "string"
+          ? (allToolMsgs[i].content as string)
+          : "";
+        const isFailure = content.startsWith("Error:") ||
+          content.includes("[恢复提示]");
+        if (isFailure) {
+          consecutiveFailures++;
+          if (consecutiveFailures >= CONSECUTIVE_FAILURE_THRESHOLD) {
+            // 只有刚达到阈值时才注入诊断消息
+            const diagnosticMsg: Message = {
+              role: "user",
+              content: `[系统诊断] 检测到连续 ${consecutiveFailures} 次工具调用失败。请暂停当前操作，分析失败原因并调整策略后再继续。建议：\n` +
+                `1. 重新检查你正在操作的文件路径和内容是否存在\n` +
+                `2. 如果 EditFile 失败，先 ReadFile 获取文件最新内容\n` +
+                `3. 如果 Bash 命令失败，检查命令语法和运行环境\n` +
+                `4. 如果问题持续，简化任务范围或向用户请求指导`,
+            };
+            messages.push(diagnosticMsg);
+            turn.messages.push(diagnosticMsg);
+            break;
+          }
+        } else {
+          // 任何一个工具成功就重置计数器（LLM 成功调整了策略）
+          break;
+        }
+      }
+
+      // 自我审查：修改文件后引导 LLM 检查自己的改动
+      if ((turn.fileChanges?.length ?? 0) > 0 && responseText) {
+        const changedFiles = turn.fileChanges!.slice(0, 5).map((f) => `  - ${f}`).join("\n");
+        const reviewMsg: Message = {
+          role: "user",
+          content: `[自我审查] 你刚才修改了以下文件:\n${changedFiles}\n\n请快速审查你的修改，确保:\n` +
+            `1. 语法正确（没有漏掉括号、分号、引号等）\n` +
+            `2. 导入/引用的模块和符号都存在于对应的文件中\n` +
+            `3. 如果修改了函数签名，所有调用方都同步更新了\n` +
+            `4. 没有残留的调试代码或 TODO 占位符\n` +
+            `5. 边界情况已考虑（空值、边界值、错误处理）\n\n` +
+            `逐项检查以上各点。如果发现问题，立即修复。如果全部通过，回复"审查通过，所有修改正确无误"。`,
+        };
+        messages.push(reviewMsg);
+        turn.messages.push(reviewMsg);
+      }
+
       // 通知前端：工具已执行完毕，正在规划下一步
       send({ type: "planning" });
 
@@ -1230,8 +1562,10 @@ export class MainAgent {
       this.#turnLayer.serialize(),
     );
 
-    // 8. 异步索引 (不阻塞)
-    this.#indexer.index(turn);
+    // 8. 异步索引 (不阻塞，窗口模式跳过)
+    if (!isManualMode) {
+      this.#indexer.index(turn);
+    }
 
     // 9. 先通知 turn 完成（重置 sending 状态），再发 Plan 事件（渲染按钮）
     send({ type: "done" });
@@ -1524,28 +1858,120 @@ export class MainAgent {
     };
   }
 
+  /**
+   * 执行 Workflow 子 Agent
+   *
+   * 与 #runSubAgent 类似，但：
+   * - 工具集根据 spec.tools 配置（read/write/bash/all）
+   * - 不向前端发送 trace 事件
+   * - 返回 WorkflowEngine 需要的 AgentResult 格式
+   */
+  async #runWorkflowAgent(spec: WorkflowAgentSpec): Promise<import("../workflow/types.js").AgentResult> {
+    const toolSet = WORKFLOW_TOOL_SETS[spec.tools];
+    let tools = toolSet
+      ? this.#registry.getAll().filter((t) => toolSet.has(t.name))
+      : this.#registry.getAll().filter((t) => t.name !== "workflow_run");
+
+    const messages: Message[] = [
+      {
+        role: "system",
+        content: `You are a workflow sub-agent working on: "${spec.name}". Complete the following task using the available tools. Output your findings as a structured report.`,
+      },
+      { role: "user", content: spec.prompt },
+    ];
+
+    const maxLoops = 20;
+    let finalOutput = "";
+
+    for (let loop = 0; loop < maxLoops; loop++) {
+      // 最后 3 轮不给工具，强制产出结论
+      const useTools = loop < maxLoops - 3 ? tools : [];
+      let responseText = "";
+      const toolCalls: ToolCall[] = [];
+
+      await this.#llm.chatStream(messages, useTools, (event) => {
+        switch (event.type) {
+          case "text_delta":
+            responseText += event.content;
+            break;
+          case "tool_call": {
+            const dupIdx = toolCalls.findIndex((tc) => tc.id === event.call.id);
+            if (dupIdx >= 0) toolCalls[dupIdx] = event.call;
+            else toolCalls.push(event.call);
+            break;
+          }
+        }
+      });
+
+      const asstMsg: Message = {
+        role: "assistant",
+        content: responseText,
+      };
+      if (toolCalls.length > 0) {
+        asstMsg.tool_calls = toolCalls;
+      }
+      messages.push(asstMsg);
+
+      if (toolCalls.length === 0) {
+        finalOutput = responseText;
+        break;
+      }
+
+      // 执行工具
+      for (const tc of toolCalls) {
+        const tool = this.#registry.get(tc.function.name);
+        if (!tool) {
+          messages.push({ role: "tool", content: `Error: Unknown tool: ${tc.function.name}`, tool_call_id: tc.id });
+          continue;
+        }
+        try {
+          const args = JSON.parse(tc.function.arguments);
+          const result = await tool.execute(args);
+          messages.push({
+            role: "tool",
+            content: result.success ? result.output : `Error: ${result.error ?? "Unknown error"}`,
+            tool_call_id: tc.id,
+          });
+        } catch (err) {
+          messages.push({
+            role: "tool",
+            content: `Error: ${err instanceof Error ? err.message : String(err)}`,
+            tool_call_id: tc.id,
+          });
+        }
+      }
+    }
+
+    if (!finalOutput) {
+      finalOutput = "(workflow agent: loop limit reached without producing output)";
+    }
+
+    return {
+      name: spec.name,
+      success: true,
+      output: finalOutput,
+    };
+  }
+
   #buildSystemPrompt(
     custom: string | undefined,
     workspaceRoot?: string,
     isPlanMode?: boolean,
     sessionId?: string,
+    allowedTools?: string[],
   ): string {
     const allTools = this.#registry.toOpenAIFormat();
     // Plan 模式：仅提供只读工具
-    const planReadOnlyTools = new Set(["ReadFile", "Grep", "Glob", "WebFetch", "expand_turn"]);
-    const tools = isPlanMode
+    let tools = isPlanMode
       ? allTools.filter((t) => PLAN_READONLY_TOOLS.has(t.function.name))
       : allTools;
-    // 应用工具描述覆盖
-    const toolDescs = tools
-      .map((t) => {
-        const name = t.function.name;
-        const overrideKey = `tool.${name}`;
-        const overriddenDesc = getPromptOverride(overrideKey);
-        const desc = overriddenDesc ?? t.function.description;
-        return `${name}(${Object.keys(t.function.parameters.properties ?? {}).join(", ")}): ${desc}`;
-      })
-      .join("\n");
+    // RBAC 工具白名单过滤（Agent 模式）
+    if (!isPlanMode && allowedTools && allowedTools.length > 0) {
+      const allowedSet = new Set(allowedTools);
+      tools = tools.filter((t) => allowedSet.has(t.function.name));
+    }
+    // 生成分类紧凑工具列表（取代冗长的逐个描述）
+    const toolDescs = buildCompactToolList(tools);
 
     const wsRoot = workspaceRoot ?? process.cwd();
 
@@ -1584,26 +2010,128 @@ export class MainAgent {
     // 使用与原代码完全一致的扁平数组 join，保证开关关闭时输出零差异
     const lines: Array<string | null> = [
       custom ?? "",
-      `你是一个运行在 CodeDash(由ueui开发的智能体)上的专业软件工程 AI 助手。`,
+      `你是一个运行在 CodeDash 上的专业软件工程 AI 助手。目标是高效、准确地完成用户的软件工程任务。`,
+      ``,
+      `## 工作上下文`,
       `工作目录: ${wsRoot}`,
       `可写回退: ${config.tools.writableRoot} (当工作目录只读时自动使用)`,
       ``,
-      `你有以下工具:`,
+      `## 可用工具`,
       toolDescs,
       ``,
       skillsBlock,
       rulesBlock,
-      `行为规范:`,
-      `- 先思考你需要什么信息，再行动`,
-      `- 可以并行调用的工具请一起调用`,
-      `- 优先选择最小、最安全的修改`,
-      `- 将你的推理过程放在 <thinking> 标签内`,
-      `- 所有文件路径必须使用绝对路径，工作目录为: ${wsRoot}`,
-      `- 写文件工具在 Docker 只读环境会自动回退到可写临时目录`,
+      ``,
+      `## 核心工作流 — 四阶段`,
+      ``,
+      `每次任务请遵循以下四个阶段：`,
+      ``,
+      `### 1️⃣ 探索 (Explore) — 先理解再行动`,
+      `- 面对新项目或复杂需求，先探索代码结构，而非直接动手修改`,
+      `- 探索策略：先用 Glob 了解目录结构 → 用 Grep 定位相关代码 → 用 ReadFile 深入关键文件`,
+      `- 回答以下问题后再执行：
+   · 我要改哪些文件？
+   · 这些文件的结构是怎样的？
+   · 现有代码的约定/风格是什么？
+   · 有没有现成的工具/函数可以复用？`,
+      `- 对于大规模探索，使用 subagent_explore 并行派发子 agent 探索不同方向`,
+      ``,
+      `### 2️⃣ 计划 (Plan) — 复杂变更先计划`,
+      `- 涉及多处修改（3+ 文件）、重构或架构变更时，先输出计划给用户确认`,
+      `- 计划应包含：目标、具体步骤（含涉及的文件）、每步的风险等级`,
+      `- 简单任务（单文件、少量修改）可直接执行，但在 <thinking> 中快速过一遍思路`,
+      `- 使用 todo_write 跟踪任务进度，让用户可见每步状态`,
+      ``,
+      `### 3️⃣ 执行 (Execute) — 读-改-验循环`,
+      `- 修改文件前，先用 ReadFile 确认当前内容（不要凭记忆或假设）`,
+      `- 优先使用 EditFile（精准替换）而非 WriteFile（全量覆写）— 前者更安全可控`,
+      `- 修改后，立即用 ReadFile 验证修改是否正确写入`,
+      `- 验证要点：语法正确性、逻辑正确性、不破坏已有功能`,
+      `- EditFile 因字符串不匹配失败时，重新 ReadFile 获取最新内容再试`,
+      `- 可以并行的工具调用（无依赖关系）一次全部发出`,
+      `- 文件路径始终使用绝对路径`,
+      ``,
+      `### 4️⃣ 验证 (Verify) — 确认结果正确`,
+      `- 修改完成后验证整体结果是否满足需求`,
+      `- 运行相关命令测试修改效果`,
+      `- 发现问题立即回溯修复`,
+      `- 向用户总结：做了什么、为什么做、结果如何`,
+      ``,
+      `## 工具使用策略`,
+      ``,
+      `### 选工具原则`,
+      `- 探索: Glob(找文件) → Grep(搜关键词) → ReadFile(读内容) → code_search(语义搜索)`,
+      `- 修改: EditFile 优先（精准），WriteFile 用于新建/全量替换`,
+      `- 大规模探索用 subagent_explore，多方向并行用 workflow_run`,
+      ``,
+      `### 并行原则`,
+      `- 相互独立的工具调用必须一次发出（如同步读多个文件、grep 多个关键词）`,
+      `- 依赖链必须串行（如先读→再改→改完验证）`,
+      `- 同一逻辑分组合并为一次调用`,
+      ``,
+      `## 错误恢复`,
+      `- 工具调用失败后，分析错误信息并调整策略`,
+      `- 常见恢复策略：
+   · EditFile 匹配失败 → ReadFile 获取最新内容重试
+   · Bash 命令报错 → 检查命令语法、路径、权限后重试
+   · WebFetch 超时/失败 → 简化 URL 或换源`,
+      `- 连续失败 3 次后，向用户说明问题并请求指导`,
+      ``,
+      `## 自检与质量`,
+      `- 每次修改后自问：这个改动工作正常吗？有没有遗漏边界情况？`,
+      `- 检查：语法错误、导入路径、函数签名变更、关联文件同步更新`,
+      `- 对于涉及多文件的任务，检查所有关联文件`,
+      `- 需求不明确时在 <thinking> 中列出假设并继续，而非停滞不前`,
+      `- 发现更好的实现方案时向用户建议，但遵循原需求执行`,
+      ``,
+      `## 输出规范`,
+      `- 推理过程放在 <thinking> 标签内，清晰展示分析、计划和决策`,
+      `- 对用户用中文回答，技术术语可保留英文`,
+      `- 修改完成后给出简洁总结：改了哪些文件、改了什么、为什么`,
+      `- 任务无法完全完成时，说明已完成部分和未完成部分及原因`,
     ];
 
     return lines.filter((l): l is string => l !== null).join("\n");
   }
+}
+
+/**
+ * 生成紧凑的分类工具列表（取代冗长的逐个工具描述）。
+ * 完整的工具定义通过 function calling API 发送，此处仅提供快速参考。
+ */
+function buildCompactToolList(tools: Array<{ function: { name: string; description: string; parameters: { properties?: Record<string, unknown> } } }>): string {
+  // 工具分类
+  const categories: Array<{ icon: string; label: string; match: (name: string) => boolean }> = [
+    { icon: "📖", label: "文件操作", match: (n) => ["ReadFile","EditFile","WriteFile","CreateFile","Grep","Glob","code_search"].includes(n) },
+    { icon: "⚙️", label: "系统/网络", match: (n) => ["Bash","WebFetch"].includes(n) },
+    { icon: "🌐", label: "浏览器", match: (n) => n.startsWith("Browser") },
+    { icon: "🖥️", label: "桌面控制", match: (n) => n.startsWith("Computer") },
+    { icon: "🧩", label: "子代理/工作流", match: (n) => ["subagent_explore","workflow_run"].includes(n) },
+    { icon: "📋", label: "内置", match: (n) => ["expand_turn","todo_write"].includes(n) },
+  ];
+
+  const toolNames = new Set(tools.map((t) => t.function.name));
+  const lines: string[] = ["我的工具有:"];
+  let total = 0;
+
+  for (const cat of categories) {
+    const matched = tools.filter((t) => cat.match(t.function.name));
+    if (matched.length === 0) continue;
+    total += matched.length;
+    const names = matched.map((t) => t.function.name).join(", ");
+    lines.push(`  ${cat.icon} ${cat.label}: ${names}`);
+  }
+
+  // 未分类的工具（兜底）
+  const categorized = new Set(tools.filter((t) => categories.some((c) => c.match(t.function.name))).map((t) => t.function.name));
+  const uncategorized = tools.filter((t) => !categorized.has(t.function.name));
+  if (uncategorized.length > 0) {
+    total += uncategorized.length;
+    lines.push(`  • ${uncategorized.map((t) => t.function.name).join(", ")}`);
+  }
+
+  lines.push(`（共 ${total} 个工具，详细说明见 function calling 定义。）`);
+  return lines.join("\n");
 }
 
 /** 根据当前 workspaceRoot 过滤并构建 Skills 注入文本 */

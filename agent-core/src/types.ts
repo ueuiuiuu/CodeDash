@@ -161,8 +161,8 @@ export type Session = {
   title?: string;
   createdAt: number;
   updatedAt: number;
-  /** 压缩模式: async=分层+后台摘要+四级级联, sync=全Hot+90%阻塞压缩 */
-  compressionMode?: "async" | "sync";
+  /** 压缩模式: async=分层+后台摘要+四级级联, sync=全Hot+90%阻塞压缩, manual=手动(滑动窗口+save_memory+项目记忆) */
+  compressionMode?: "async" | "sync" | "manual";
 };
 
 // --- 流事件 ---

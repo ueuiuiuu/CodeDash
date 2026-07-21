@@ -49,7 +49,7 @@ export default function SessionPanel({
 }: Props) {
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [compressionMode, setCompressionMode] = useState<"async" | "sync">("async");
+  const [compressionMode, setCompressionMode] = useState<"async" | "sync" | "manual">("async");
 
   // 行内编辑
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -240,7 +240,7 @@ export default function SessionPanel({
         <div style={{ marginBottom: 12, display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
           <select
             value={compressionMode}
-            onChange={(e) => setCompressionMode(e.target.value as "async" | "sync")}
+            onChange={(e) => setCompressionMode(e.target.value as "async" | "sync" | "manual")}
             style={{
               background: "var(--accent)",
               color: "#fff",
@@ -253,6 +253,7 @@ export default function SessionPanel({
           >
             <option value="async">异步模式 (Hot/Warm/Cold 分层 + 后台摘要)</option>
             <option value="sync">同步模式 (全 Hot · 90% 阻塞压缩)</option>
+            <option value="manual">手动模式 (滑动窗口 · 手动 compact · 项目记忆)</option>
           </select>
           <button
             className="settings-save"
@@ -395,7 +396,7 @@ export default function SessionPanel({
                               fontWeight: 500,
                             }}
                           >
-                            {s.compressionMode === "sync" ? "同步" : "异步"}
+                            {s.compressionMode === "sync" ? "同步" : s.compressionMode === "manual" ? "手动" : "异步"}
                           </span>
                         )}
                       </div>

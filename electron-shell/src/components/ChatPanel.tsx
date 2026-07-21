@@ -26,6 +26,7 @@ import ExploreCard from "./ExploreCard";
 import PreviewPanel from "./PreviewPanel";
 import { editorStore } from "../store/editor";
 import { notifyTaskComplete } from "../utils/notifications";
+import { rbacStore } from "../store/rbac";
 
 // ---- 聊天消息类型 ----
 
@@ -323,6 +324,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   // 流输出节流 ref，降低 chain 执行时的消息渲染频率
   const _streamThrottleRef = useRef(0);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  // RBAC 角色选择
+  const [selectedRoleId, setSelectedRoleId] = useState(() => rbacStore.getDefaultRoleId());
+  const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  // 监听 rbacStore 变化（当其他设置面板改了默认角色时同步更新）
+  useEffect(() => {
+    return rbacStore.subscribe((s) => {
+      // 仅当默认角色变更且未被用户手动更改时同步
+      if (s.defaultRoleId !== selectedRoleId) {
+        setSelectedRoleId(s.defaultRoleId);
+      }
+    });
+  }, [selectedRoleId]);
+  const currentRoleRef = useRef(selectedRoleId);
+  currentRoleRef.current = selectedRoleId;
   const [fileChanges, setFileChanges] = useState<FileChangeItem[]>([]);
   const [todos, setTodos] = useState<TodoItem[]>([]);
   const [expandedUserMsgs, setExpandedUserMsgs] = useState<Set<number>>(new Set());
@@ -1293,6 +1308,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         }),
         currentSessionId,
         agentMode,
+        agentMode === "agent"
+          ? rbacStore.getRole(currentRoleRef.current)?.toolNames
+          : undefined,
       );
 
       // 首次提问后直接用提问内容作为会话标题（截断）
@@ -2277,6 +2295,39 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
               </div>
             )}
           </div>
+
+          {/* RBAC 角色选择 — Agent 模式 */}
+          {agentMode === "agent" && (
+            <div className="role-select">
+              <button
+                className="role-select-toggle"
+                onClick={() => setRoleMenuOpen(!roleMenuOpen)}
+              >
+                <span>{rbacStore.getRole(selectedRoleId)?.name ?? "standard"}</span>
+                <span className="mode-select-arrow">{roleMenuOpen ? "▼" : "▲"}</span>
+              </button>
+              {roleMenuOpen && (
+                <div className="role-select-menu">
+                  {rbacStore.getRoles().map((role) => (
+                    <button
+                      key={role.id}
+                      className={`role-select-item ${role.id === selectedRoleId ? "active" : ""}`}
+                      onClick={() => {
+                        setSelectedRoleId(role.id);
+                        setRoleMenuOpen(false);
+                      }}
+                    >
+                      <span>{role.name}</span>
+                      <span className="role-select-count">{role.toolNames.length}t</span>
+                    </button>
+                  ))}
+                  <div className="role-select-footer">
+                    <span className="role-select-hint">Settings → RBAC 管理</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Model 选择下拉框 — 始终显示 */}
           <div className="model-dropdown" ref={modelDropdownRef}>
