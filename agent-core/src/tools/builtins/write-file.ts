@@ -39,7 +39,11 @@ async function tryWriteFile(
 export const writeFileTool: ToolDef = {
   name: "WriteFile",
   description:
-    "Write content to a file. Creates parent directories if needed. Overwrites existing files. Use absolute paths.",
+    "Write content to a file. Creates parent directories if needed. Overwrites existing files. Use absolute paths.\n" +
+    "WHEN TO USE: Creating new files. Replacing entire file contents. " +
+    "Writing generated or scaffolded output.\n" +
+    "WHEN NOT TO USE: For small changes to existing files, prefer EditFile — " +
+    "it's more precise (only replaces what you specify) and less error-prone.",
   parameters: {
     type: "object",
     properties: {

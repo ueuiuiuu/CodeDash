@@ -33,8 +33,8 @@ export type AutomationTask = {
   sessionId?: string;
   /** 新建会话的标题（为空则使用任务名） */
   sessionTitle?: string;
-  /** 压缩模式: "async"=异步(默认) "sync"=同步 */
-  compressionMode?: "async" | "sync";
+  /** 压缩模式: "async"=异步(默认) "sync"=同步 "manual"=手动(滑动窗口+compact+项目记忆) */
+  compressionMode?: "async" | "sync" | "manual";
 };
 
 /** 调度器全局配置 */

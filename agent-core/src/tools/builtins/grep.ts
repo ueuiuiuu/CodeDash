@@ -16,8 +16,14 @@ type Args = {
 export const grepTool: ToolDef = {
   name: "Grep",
   description:
-    "Search for patterns in the codebase. Uses ripgrep if available, falls back to Node.js search. " +
-    "Supports full regex syntax. Set multiline to true for cross-line patterns.",
+    "Search for patterns in the codebase using regular expressions. " +
+    "This is your PRIMARY tool for finding relevant code before making changes.\n" +
+    "FEATURES: Full regex syntax. multiline=true for cross-line patterns. " +
+    "-A/-B/-C for context lines. path to restrict search. include to filter by file extension.\n" +
+    "STRATEGY: Start BROAD (no path) then narrow down. " +
+    "For function definitions: search 'function foo' or 'def foo'. " +
+    "If too many results: add context or restrict by extension. " +
+    "Uses ripgrep when available, falls back to Node.js search.",
   parameters: {
     type: "object",
     properties: {

@@ -15,8 +15,12 @@ type Args = {
 export const readFileTool: ToolDef = {
   name: "ReadFile",
   description:
-    "Read a file from the local filesystem. " +
-    "Optionally specify offset (1-indexed line number) and limit (line count) to read a range.",
+    "Read a file from the local filesystem. This is your PRIMARY tool for understanding code. " +
+    "ALWAYS read a file before editing it — never rely on memory or assumptions.\n" +
+    "USAGE: Full file: omit offset/limit. Range: use offset (1-indexed line) and limit (line count).\n" +
+    "STRATEGY: Read before every edit. Read after every write/edit to verify correctness. " +
+    "If EditFile fails with 'string not found', re-read the file to get fresh content, then retry. " +
+    "For large files, read only the relevant section using offset/limit.",
   parameters: {
     type: "object",
     properties: {

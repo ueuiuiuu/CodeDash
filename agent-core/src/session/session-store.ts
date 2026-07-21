@@ -20,7 +20,7 @@ export class SessionStore {
   }
 
   /** 创建新会话 */
-  create(workspaceRoot?: string, compressionMode?: "async" | "sync"): Session {
+  create(workspaceRoot?: string, compressionMode?: "async" | "sync" | "manual"): Session {
     const session: Session = {
       id: randomUUID(),
       state: "idle",

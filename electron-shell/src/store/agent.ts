@@ -688,7 +688,7 @@ export const agent = {
 
   async createSession(
     workspaceRoot?: string,
-    compressionMode?: "async" | "sync",
+    compressionMode?: "async" | "sync" | "manual",
   ): Promise<{
     sessionId: string;
     state: string;

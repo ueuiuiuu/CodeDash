@@ -136,10 +136,15 @@ export const editFileTool: ToolDef = {
   name: "EditFile",
   description:
     "Make targeted edits to a file by replacing an exact string match. " +
-    "Automatically adapts CRLF/LF line endings — you don't need to worry about Windows vs Unix line endings. " +
-    "Set replace_all to true to replace all occurrences. " +
-    "Set append_line: true to append new_string as a new line at file end (old_string ignored). " +
-    "Set line_number (1-indexed) to replace a specific line with new_string (old_string optional for cross-check).",
+    "This is your PREFERRED tool for modifying existing files — more precise and safer than WriteFile.\n" +
+    "FEATURES: Auto-adapts CRLF/LF line endings. " +
+    "replace_all=true replaces ALL old_string occurrences. " +
+    "append_line=true appends new_string as new line at end. " +
+    "line_number (1-indexed) replaces a specific line.\n" +
+    "STRATEGY: ReadFile first to get EXACT content for old_string. " +
+    "Include surrounding context in old_string for unique matching. " +
+    "ReadFile after edit to verify correctness. " +
+    "If match fails: re-read file (content may have changed) and retry.",
   parameters: {
     type: "object",
     properties: {

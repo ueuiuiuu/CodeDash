@@ -124,7 +124,7 @@ server.on("config/get", async () => config);
 
 // session/create — 创建新会话
 server.on("session/create", async (params) => {
-  const p = params as { workspaceRoot?: string; compressionMode?: "async" | "sync" } | null;
+  const p = params as { workspaceRoot?: string; compressionMode?: "async" | "sync" | "manual" } | null;
   const session = agent.createNewSession(p?.workspaceRoot, p?.compressionMode);
   return {
     sessionId: session.id,
@@ -776,7 +776,7 @@ server.on("automation/save", async (params) => {
       sessionMode?: "new" | "bind";
       sessionId?: string;
       sessionTitle?: string;
-      compressionMode?: "async" | "sync";
+      compressionMode?: "async" | "sync" | "manual";
     };
   } | null;
   if (!p?.projectPath || !p?.task) return { error: "projectPath and task required" };

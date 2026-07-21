@@ -15,7 +15,11 @@ export const globTool: ToolDef = {
   name: "Glob",
   description:
     "Find files matching a glob pattern. " +
-    "Patterns not starting with '**/' are automatically prepended with '**/' for recursive searching.",
+    "Use this to explore project structure, locate files by type, or verify existence before reading.\n" +
+    "USAGE: '*.ts' or '**/*.ts' (all TypeScript), '**/*.test.ts' (tests), 'src/**/*.css' (by dir).\n" +
+    "STRATEGY: Use Glob FIRST when entering a new project to understand layout. " +
+    "Combine with Grep: Glob finds files by name, Grep searches inside them. " +
+    "Patterns are auto-recursive (no need for '**/' prefix in most cases).",
   parameters: {
     type: "object",
     properties: {

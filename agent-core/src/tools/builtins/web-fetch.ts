@@ -14,9 +14,12 @@ type Args = {
 export const webFetchTool: ToolDef = {
   name: "WebFetch",
   description:
-    "Fetch content from a URL and return it as plain text. " +
-    "Useful for reading documentation, API references, or any web page. " +
-    "Returns at most 100KB of text. Use with specific URLs for best results.",
+    "Fetch content from a URL and return it as plain text (max ~100KB). " +
+    "Use this for: reading documentation (MDN, API guides), " +
+    "checking package registry info (npm, PyPI), fetching raw files from GitHub/CDN.\n" +
+    "STRATEGY: Use SPECIFIC URLs — prefer raw content over rendered pages. " +
+    "If URL fails: try removing query params, or using a simpler URL. " +
+    "Prefer structured sources (JSON, YAML, markdown) over HTML pages.",
   parameters: {
     type: "object",
     properties: {
