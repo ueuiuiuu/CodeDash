@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Fragment } from "react";
+﻿import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Fragment } from "react";
 import { flushSync } from "react-dom";
 import {
   agent,
@@ -19,8 +19,7 @@ import {
 import MarkdownView from "./MarkdownView";
 import FileChangeBar, { type FileChangeItem } from "./FileChangeBar";
 import { hasPlanStructure } from "./PlanMessageCard";
-import ChatOverviewBar, { ChatOverviewPreview } from "./ChatOverviewBar";
-import PlanTodos from "./PlanTodos";
+import ChatOverviewBar from "./ChatOverviewBar";
 import ChainPanel from "./ChainPanel";
 import ExploreCard from "./ExploreCard";
 import PreviewPanel from "./PreviewPanel";
@@ -392,32 +391,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const chatMessagesRef = useRef<HTMLDivElement>(null);
   const [currentOverviewIdx, setCurrentOverviewIdx] = useState<number | null>(null);
   /** 鼠标在 bar 或预览面板上都算 hover，避免闪烁 */
-  const overviewHoverCountRef = useRef(0);
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewMounted, setPreviewMounted] = useState(false);
-  // 预览面板展开/收起动画延时，保持 mounted 以播放退场动画
-  useEffect(() => {
-    if (previewOpen) {
-      setPreviewMounted(true);
-    } else {
-      const t = setTimeout(() => setPreviewMounted(false), 200);
-      return () => clearTimeout(t);
-    }
-  }, [previewOpen]);
   /** 预存的每个概览项在 .chat-messages 中的 scrollTop 值 */
   const overviewScrollTops = useRef<number[]>([]);
 
-  const handleOverviewHoverIn = useCallback(() => {
-    overviewHoverCountRef.current++;
-    setPreviewOpen(true);
-  }, []);
-  const handleOverviewHoverOut = useCallback(() => {
-    overviewHoverCountRef.current--;
-    if (overviewHoverCountRef.current <= 0) {
-      overviewHoverCountRef.current = 0;
-      setPreviewOpen(false);
-    }
-  }, []);
   /** 用户手动跳转后禁用自动滚底，直到滚回底部或发新消息才恢复 */
   const autoScrollPausedRef = useRef(false);
   /** 手动跳转后短时间内不触发"滚回底部"检测，防止 smooth 动画第一帧误判 */
@@ -593,10 +569,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     // 重置概览相关状态，避免旧会话的滚动状态污染新会话
     autoScrollPausedRef.current = false;
     overviewScrollTops.current = [];
-    overviewHoverCountRef.current = 0;
     setCurrentOverviewIdx(null);
-    setPreviewOpen(false);
-    setPreviewMounted(false);
 
     // 恢复该会话的未发送草稿
     if (currentSessionId) {
@@ -2183,22 +2156,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         items={overviewItems}
         currentIdx={currentOverviewIdx}
         onJumpTo={handleJumpToOverview}
-        onHoverIn={handleOverviewHoverIn}
-        onHoverOut={handleOverviewHoverOut}
       />
-      </div>
 
-      {/* 预览面板：在 wrapper 外部渲染以免 overflow:hidden 裁剪，CSS transition 控制滑入/滑出 */}
-      {previewMounted && overviewItems.length > 0 && (
-        <div className={`chat-overview-bar__preview-wrapper${previewOpen ? " chat-overview-bar__preview-wrapper--open" : ""}`}
-             onMouseEnter={handleOverviewHoverIn} onMouseLeave={handleOverviewHoverOut}>
-          <ChatOverviewPreview
-            items={overviewItems}
-            currentIdx={currentOverviewIdx}
-            onJumpTo={handleJumpToOverview}
-          />
-        </div>
-      )}
+      </div>
 
       {/* 排队消息提示 */}
       {queuedItems.length > 0 && (
@@ -2207,7 +2167,6 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
             <div key={item.id} className="queue-item">
               <span className="queue-label">排队中...</span>
               <span className="queue-text" title={item.message}>
-                {item.message.length > 40 ? item.message.slice(0, 40) + "..." : item.message}
               </span>
               <button
                 className="queue-cancel"

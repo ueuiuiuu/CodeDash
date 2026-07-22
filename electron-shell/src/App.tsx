@@ -686,14 +686,6 @@ export default function App() {
                 rootPath={workspaceRoot}
                 onClose={() => setGitPanelOpen(false)}
               />
-            ) : sessionPanelOpen ? (
-              <SessionPanel
-                onClose={() => setSessionPanelOpen(false)}
-                currentSessionId={currentSessionId}
-                onSelectSession={setCurrentSessionId}
-                workspaceRoot={workspaceRoot}
-                isActive={isActive}
-              />
             ) : settingsOpen ? (
               <SettingsPanel onClose={() => setSettingsOpen(false)} projectType={projectType} />
             ) : recentProjectsOpen ? (
@@ -744,6 +736,41 @@ export default function App() {
         </PanelGroup>
       </div>
     </div>
+    {sessionPanelOpen && (<>
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 999,
+          background: "rgba(0,0,0,0.3)",
+        }}
+        onClick={() => setSessionPanelOpen(false)}
+      />
+      <div
+        style={{
+          position: "fixed",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          width: 320,
+          zIndex: 1000,
+          background: "var(--bg)",
+          borderLeft: "1px solid var(--border)",
+          boxShadow: "-4px 0 12px rgba(0,0,0,0.2)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        <SessionPanel
+          onClose={() => setSessionPanelOpen(false)}
+          currentSessionId={currentSessionId}
+          onSelectSession={setCurrentSessionId}
+          workspaceRoot={workspaceRoot}
+          isActive={isActive}
+        />
+      </div>
+    </>)}
     <NotificationToast />
     <BrowserOverlay />
     </ErrorBoundary>

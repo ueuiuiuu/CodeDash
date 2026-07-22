@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>CodeDash 图标预览</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+  .container { max-width: 1100px; margin: 0 auto; padding: 48px 24px; }
+  h1 { font-size: 32px; text-align: center; margin-bottom: 4px; font-weight: 700; color: #0f172a; }
+  .subtitle { text-align: center; color: #64748b; margin-bottom: 48px; font-size: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; }
+  .card { border-radius: 20px; padding: 36px 28px 28px; text-align: center; }
+  .cw { background: white; box-shadow: 0 4px 24px rgba(0,0,0,0.06); }
+  .cb { background: #0C0C0C; box-shadow: 0 4px 24px rgba(0,0,0,0.15); }
+  .card svg { width: 200px; height: 200px; }
+  .card h2 { font-size: 20px; margin: 20px 0 8px; }
+  .cw h2 { color: #0f172a; }
+  .cb h2 { color: white; }
+  .card .desc { font-size: 14px; line-height: 1.6; }
+  .cw .desc { color: #64748b; }
+  .cb .desc { color: #94a3b8; }
+  .tag { display: inline-block; padding: 3px 14px; border-radius: 20px; font-size: 12px; font-weight: 600; margin-top: 14px; }
+  .tag-orange { background: #F97316; color: white; }
+  .tag-gray { background: #e2e8f0; color: #475569; }
+  .footer { text-align: center; margin-top: 48px; color: #94a3b8; font-size: 13px; }
+  .footer code { background: #e2e8f0; padding: 2px 8px; border-radius: 4px; }
+  @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>⚡ CodeDash 图标设计</h1>
+  <p class="subtitle">Code（代码）+ Dash（冲刺），暗/白底 + 橙色点缀👇</p>
+  <div class="grid">
+    <div class="card cb">
+      <svg viewBox="0 0 512 512">
+        <rect x="0" y="0" width="512" height="512" rx="96" fill="#0C0C0C"/>
+        <path d="M140 180 L80 256 L140 332" fill="none" stroke="white" stroke-width="44" stroke-linecap="round"/>
+        <path d="M372 180 L432 256 L372 332" fill="none" stroke="white" stroke-width="44" stroke-linecap="round"/>
+        <line x1="200" y1="256" x2="312" y2="256" stroke="white" stroke-width="32" stroke-linecap="round"/>
+        <polygon points="312,220 380,256 312,292" fill="white"/>
+      </svg>
+      <h2>V1 · &lt;/&gt; + ▶ 冲刺箭头</h2>
+      <p class="desc">代码尖括号 + 向右箭头<br/>"写代码，向前冲刺"</p>
+      <div class="tag tag-orange">⭐ 推荐</div>
+    </div>
+    <div class="card cw">
+      <svg viewBox="0 0 512 512">
+        <rect x="0" y="0" width="512" height="512" rx="96" fill="white"/>
+        <path d="M200 130 H340" fill="none" stroke="#1E1B4B" stroke-width="40" stroke-linecap="round"/>
+        <path d="M140 200 C140 130 200 130 200 130" fill="none" stroke="#1E1B4B" stroke-width="40" stroke-linecap="round"/>
+        <path d="M140 200 V312 C140 382 200 382 200 382" fill="none" stroke="#1E1B4B" stroke-width="40" stroke-linecap="round"/>
+        <path d="M200 382 H340" fill="none" stroke="#1E1B4B" stroke-width="40" stroke-linecap="round"/>
+        <path d="M360 160l-50 90h70l-40 100" fill="none" stroke="#F97316" stroke-width="20" stroke-linecap="round"/>
+      </svg>
+      <h2>V2 · C 代码块 + 闪电</h2>
+      <p class="desc">字母 C 像代码编辑框<br/>右侧闪电 = Dash 冲刺</p>
+      <div class="tag tag-gray">亮色 · 干净</div>
+    </div>
+    <div class="card cb">
+      <svg viewBox="0 0 512 512">
+        <rect x="0" y="0" width="512" height="512" rx="96" fill="#0C0C0C"/>
+        <path d="M130 160 A 100 100 0 0 1 240 160" fill="none" stroke="white" stroke-width="48" stroke-linecap="round"/>
+        <path d="M130 160 V352 A 100 100 0 0 0 240 352" fill="none" stroke="white" stroke-width="48" stroke-linecap="round"/>
+        <line x1="270" y1="120" x2="270" y2="392" stroke="white" stroke-width="48" stroke-linecap="round"/>
+        <path d="M270 140 A 80 80 0 0 1 370 196 V316 A 80 80 0 0 1 270 372" fill="none" stroke="white" stroke-width="48" stroke-linecap="round"/>
+        <path d="M390 130l-35 70h45l-25 60" fill="none" stroke="#F97316" stroke-width="16" stroke-linecap="round"/>
+      </svg>
+      <h2>V3 · CD 字母组合</h2>
+      <p class="desc">CodeDash 首字母 C + D<br/>右上角小闪电 = 快速</p>
+      <div class="tag tag-orange">品牌辨识</div>
+    </div>
+  </div>
+  <p class="footer">SVG: <code>public/icon-v1.svg</code> ~ v3</p>
+</div>
+</body>
+</html>

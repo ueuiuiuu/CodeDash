@@ -1,4 +1,4 @@
-* {
+﻿* {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
@@ -1144,140 +1144,145 @@ html, body, #root {
   min-height: 0;
 }
 
-.chat-overview-bar {
-  display: flex;
-  position: relative;
-  width: 16px;
-  flex-shrink: 0;
-  cursor: pointer;
-  z-index: 10;
-  min-height: 0;
-}
+/* ---- 对话结构概览条（DeepSeek 风格） ---- */
+/* 固定高度的「-」标记条，鼠标悬停时左侧展开预览面板 */
 
-.chat-overview-bar__track {
+.chat-overview-bar {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  margin: auto 0;
+  z-index: 20;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 8px 3px;
-  width: 16px;
-  flex-shrink: 0;
   align-items: center;
-  background: transparent;
-  border-left: 1px solid var(--border);
+  width: 28px;
+  padding: 6px 0;
+  height: fit-content;
+  max-height: 240px;
+  cursor: pointer;
+}
+
+/* 标记容器 — 可滚动 */
+.chat-overview-bar__marks {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  max-height: 228px;
   overflow-y: auto;
+  scrollbar-width: none;
 }
 
-.chat-overview-bar__track::-webkit-scrollbar {
-  width: 0;
-}
-
-/* 单个标记点 */
-.chat-overview-bar__dot {
-  width: 6px;
-  height: 6px;
+/* 单个「-」标记 */
+.chat-overview-bar__mark {
   flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--fg-dim);
-  opacity: 0.4;
-  transition: opacity 0.15s ease, background 0.15s ease, transform 0.15s ease;
-}
-
-.chat-overview-bar__dot--active {
-  opacity: 1;
-  background: var(--accent);
-  transform: scale(1.5);
-}
-
-.chat-overview-bar__dot:hover {
-  opacity: 0.8;
-}
-
-/* 预览面板 wrapper — 渲染在 wrapper 外部，CSS transition 控制滑入/滑出 */
-.chat-overview-bar__preview-wrapper {
-  position: absolute;
-  right: 16px;
-  top: 28px;
-  bottom: 0;
-  z-index: 20;
-  width: 220px;
-  pointer-events: none;
-}
-
-.chat-overview-bar__preview-wrapper--open {
-  pointer-events: auto;
-}
-
-/* 预览面板本体 */
-.chat-overview-bar__preview {
-  height: 100%;
-  overflow-y: auto;
-  background: var(--bg-light);
-  border-left: 1px solid var(--border);
-  box-shadow: -4px 0 12px rgba(0,0,0,0.15);
-  padding: 4px 0;
-  transform: translateX(100%);
-  opacity: 0;
-  transition: transform 0.2s ease-out, opacity 0.2s ease-out;
-}
-
-.chat-overview-bar__preview-wrapper--open .chat-overview-bar__preview {
-  transform: translateX(0);
-  opacity: 1;
-}
-
-.chat-overview-bar__preview::-webkit-scrollbar {
-  width: 4px;
-}
-
-.chat-overview-bar__preview::-webkit-scrollbar-thumb {
-  background: var(--border);
-  border-radius: 2px;
-}
-
-/* 预览条目 */
-.chat-overview-bar__preview-item {
+  width: 24px;
+  height: 22px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 6px 10px;
-  cursor: pointer;
-  transition: background 0.1s ease;
-  border-left: 3px solid transparent;
-}
-
-.chat-overview-bar__preview-item:hover,
-.chat-overview-bar__preview-item--focused {
-  background: var(--bg-hover);
-}
-
-.chat-overview-bar__preview-item--active {
-  border-left-color: var(--accent);
-  background: var(--bg-lighter);
-}
-
-.chat-overview-bar__preview-text {
-  flex: 1;
-  font-size: 11px;
-  color: var(--fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  line-height: 1.3;
-}
-
-.chat-overview-bar__preview-num {
-  flex-shrink: 0;
-  font-size: 9px;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 700;
   color: var(--fg-dim);
+  opacity: 0.25;
+  transition: opacity 0.15s, color 0.15s;
+  user-select: none;
+  line-height: 1;
+  border-radius: 3px;
+}
+
+.chat-overview-bar__mark:hover {
   opacity: 0.6;
 }
 
-.chat-overview-bar__preview-item--active .chat-overview-bar__preview-num {
+.chat-overview-bar__mark--active {
   opacity: 1;
   color: var(--accent);
 }
 
+.chat-overview-bar__labels {
+    position: absolute;
+    right: 100%;
+    top: 6px;
+    z-index: 30;
+    width: 260px;
+    height: 228px;
+    overflow: hidden;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.18s ease;
+  }
+
+.chat-overview-bar__labels--visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* 每个文字标签 — 从每个「-」的位置弹出 */
+.chat-overview-bar__label {
+    position: absolute;
+    right: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    white-space: nowrap;
+    background: var(--bg-light);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0 8px;
+    box-shadow: -2px 0 8px rgba(0,0,0,0.08);
+    cursor: pointer;
+    transition: background 0.1s;
+  }
+
+.chat-overview-bar__label:hover {
+    background: var(--bg-hover);
+  }
+
+.chat-overview-bar__label-dash {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--accent);
+    opacity: 0.4;
+    line-height: 1;
+  }
+
+.chat-overview-bar__label-text {
+    font-size: 11px;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 180px;
+  }
+
+.chat-overview-bar__label-idx {
+    font-size: 9px;
+    color: var(--fg-dim);
+    opacity: 0.4;
+  }
+
+.chat-overview-bar__label--active {
+    background: rgba(var(--accent-rgb, 99, 102, 241), 0.08);
+    border-color: var(--accent);
+  }
+
+.chat-overview-bar__label--active .chat-overview-bar__label-dash {
+    opacity: 1;
+  }
+
+.chat-overview-bar__label--active .chat-overview-bar__label-text {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+.chat-overview-bar__label--active .chat-overview-bar__label-idx {
+    opacity: 1;
+    color: var(--accent);
+  }
+  
 /* ---- Sticky 用户提问 ---- */
 
 .sticky-section {

@@ -5,6 +5,7 @@ import CleanRightPanel from "./CleanRightPanel";
 import ChatPanel from "./ChatPanel";
 import SettingsPanel from "./SettingsPanel";
 import AutoPanel from "./AutoPanel";
+import SessionPanel from "./SessionPanel";
 import { ErrorBoundary } from "./ErrorBoundary";
 import type { ToolDiff } from "../store/agent";
 
@@ -73,6 +74,7 @@ export default function CleanLayout(props: Props) {
     codeIndexStatus,
     windowMaximized,
     isActive,
+    sessionPanelOpen,
     fileMenuOpen,
     centerView,
     rightOpen,
@@ -326,6 +328,41 @@ export default function CleanLayout(props: Props) {
           </PanelGroup>
         </div>
       </div>
+    {sessionPanelOpen && (<>
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 999,
+          background: "rgba(0,0,0,0.3)",
+        }}
+        onClick={onToggleSessions}
+      />
+      <div
+        style={{
+          position: "fixed",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          width: 320,
+          zIndex: 1000,
+          background: "var(--bg)",
+          borderLeft: "1px solid var(--border)",
+          boxShadow: "-4px 0 12px rgba(0,0,0,0.2)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        <SessionPanel
+          onClose={onToggleSessions}
+          currentSessionId={currentSessionId}
+          onSelectSession={onSelectSession}
+          workspaceRoot={workspaceRoot}
+          isActive={isActive}
+        />
+      </div>
+    </>)}
     </ErrorBoundary>
   );
 }
