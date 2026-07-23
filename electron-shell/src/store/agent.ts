@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Agent IPC 通信层
  *
  * 封装 window.udash API，提供类型安全的 agent-core 调用。
@@ -368,7 +368,7 @@ async function _chatInternal(
           (b) => b.type === "tool" && b.call.id === event.callId,
         ) as { type: "tool"; call: ToolCallState } | undefined;
         if (progBlock) {
-          progBlock.call.preview = event.preview;
+          progBlock.call.preview = (event as any).preview;
         }
         break;
       }

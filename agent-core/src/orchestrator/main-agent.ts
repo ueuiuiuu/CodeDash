@@ -1495,55 +1495,6 @@ export class MainAgent {
         });
       }
 
-      // 连续失败检测：扫描本轮工具结果，若连续多次失败则注入诊断引导
-      const CONSECUTIVE_FAILURE_THRESHOLD = 3;
-      const allToolMsgs = messages.filter((m) => m.role === "tool");
-      let consecutiveFailures = 0;
-      for (let i = allToolMsgs.length - 1; i >= 0; i--) {
-        const content = typeof allToolMsgs[i].content === "string"
-          ? (allToolMsgs[i].content as string)
-          : "";
-        const isFailure = content.startsWith("Error:") ||
-          content.includes("[恢复提示]");
-        if (isFailure) {
-          consecutiveFailures++;
-          if (consecutiveFailures >= CONSECUTIVE_FAILURE_THRESHOLD) {
-            // 只有刚达到阈值时才注入诊断消息
-            const diagnosticMsg: Message = {
-              role: "user",
-              content: `[系统诊断] 检测到连续 ${consecutiveFailures} 次工具调用失败。请暂停当前操作，分析失败原因并调整策略后再继续。建议：\n` +
-                `1. 重新检查你正在操作的文件路径和内容是否存在\n` +
-                `2. 如果 EditFile 失败，先 ReadFile 获取文件最新内容\n` +
-                `3. 如果 Bash 命令失败，检查命令语法和运行环境\n` +
-                `4. 如果问题持续，简化任务范围或向用户请求指导`,
-            };
-            messages.push(diagnosticMsg);
-            turn.messages.push(diagnosticMsg);
-            break;
-          }
-        } else {
-          // 任何一个工具成功就重置计数器（LLM 成功调整了策略）
-          break;
-        }
-      }
-
-      // 自我审查：修改文件后引导 LLM 检查自己的改动
-      if ((turn.fileChanges?.length ?? 0) > 0 && responseText) {
-        const changedFiles = turn.fileChanges!.slice(0, 5).map((f) => `  - ${f}`).join("\n");
-        const reviewMsg: Message = {
-          role: "user",
-          content: `[自我审查] 你刚才修改了以下文件:\n${changedFiles}\n\n请快速审查你的修改，确保:\n` +
-            `1. 语法正确（没有漏掉括号、分号、引号等）\n` +
-            `2. 导入/引用的模块和符号都存在于对应的文件中\n` +
-            `3. 如果修改了函数签名，所有调用方都同步更新了\n` +
-            `4. 没有残留的调试代码或 TODO 占位符\n` +
-            `5. 边界情况已考虑（空值、边界值、错误处理）\n\n` +
-            `逐项检查以上各点。如果发现问题，立即修复。如果全部通过，回复"审查通过，所有修改正确无误"。`,
-        };
-        messages.push(reviewMsg);
-        turn.messages.push(reviewMsg);
-      }
-
       // 通知前端：工具已执行完毕，正在规划下一步
       send({ type: "planning" });
 
@@ -2102,7 +2053,7 @@ export class MainAgent {
 function buildCompactToolList(tools: Array<{ function: { name: string; description: string; parameters: { properties?: Record<string, unknown> } } }>): string {
   // 工具分类
   const categories: Array<{ icon: string; label: string; match: (name: string) => boolean }> = [
-    { icon: "📖", label: "文件操作", match: (n) => ["ReadFile","EditFile","WriteFile","CreateFile","Grep","Glob","code_search"].includes(n) },
+    { icon: "📖", label: "文件操作", match: (n) => ["ReadFile","EditFile","EditLine","WriteFile","CreateFile","Grep","Glob","code_search"].includes(n) },
     { icon: "⚙️", label: "系统/网络", match: (n) => ["Bash","WebFetch"].includes(n) },
     { icon: "🌐", label: "浏览器", match: (n) => n.startsWith("Browser") },
     { icon: "🖥️", label: "桌面控制", match: (n) => n.startsWith("Computer") },

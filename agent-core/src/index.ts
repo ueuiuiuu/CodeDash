@@ -13,6 +13,7 @@ import { initHostBridge } from "./ipc/host-bridge.js";
 import { MainAgent, type StreamSender } from "./orchestrator/main-agent.js";
 import { readFileTool } from "./tools/builtins/read-file.js";
 import { editFileTool } from "./tools/builtins/edit-file.js";
+import { editLineTool } from "./tools/builtins/edit-line.js";
 import { grepTool } from "./tools/builtins/grep.js";
 import { globTool } from "./tools/builtins/glob.js";
 import { createFileTool } from "./tools/builtins/write-file.js";
@@ -71,6 +72,7 @@ const agent = new MainAgent();
 agent.registerTools([
   readFileTool,
   editFileTool,
+  editLineTool,
   grepTool,
   globTool,
   createFileTool,

@@ -121,7 +121,8 @@ function hasResult(call: ToolCallState): boolean {
 }
 
 export default function ToolCallGroup({ blocks, onOpenDiff }: Props) {
-  const [groupOpen, setGroupOpen] = useState(false);
+  const defaultExpanded = localStorage.getItem("udash_tool_output_expanded") !== "0";
+  const [groupOpen, setGroupOpen] = useState(defaultExpanded);
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
 
   const tools = blocks.filter((b): b is { type: "tool"; call: ToolCallState } => b.type === "tool");

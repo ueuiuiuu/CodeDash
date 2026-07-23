@@ -2,6 +2,7 @@
  * EditFile — 精确字符串替换编辑
  *
  * 自动适配 CRLF/LF 行尾符差异，并在匹配失败时给出详细错误信息。
+ * 注意：行级操作（按行号/追加）请使用 EditLine 工具。
  */
 
 import type { ToolDef, ToolResult, ToolDiff } from "../../types.js";
@@ -10,13 +11,11 @@ import { hostRequest } from "../../ipc/host-bridge.js";
 
 type Args = {
   file_path: string;
-  old_string?: string;
+  /** 要替换的精确文本。必须与文件中内容完全匹配（含空格和缩进）。配合 ReadFile 获取准确内容。 */
+  old_string: string;
   new_string: string;
+  /** 替换所有匹配项（默认只替换第一个） */
   replace_all?: boolean;
-  /** 尾行追加模式：在文件末尾追加 new_string 作为新行（忽略 old_string） */
-  append_line?: boolean;
-  /** 按行号替换：替换第 line_number 行（1-indexed），old_string 可选用于交叉校验 */
-  line_number?: number;
 };
 
 // ---- 行尾符检测与适配 ----
@@ -81,7 +80,7 @@ function tryMatch(
   return null;
 }
 
-// ---- 写入回退 ----
+// ---- 写入回退 + 验证 ----
 
 async function writeWithFallback(
   targetPath: string,
@@ -101,6 +100,28 @@ async function writeWithFallback(
     throw new Error(`Write failed on both paths. Original: ${targetPath} (${result.error}). Fallback: ${fallbackPath} (${fbResult.error})`);
   }
   throw new Error(result.error);
+}
+
+/** 写入后验证：确认文件内容与预期一致，不一致自动重试一次 */
+async function verifyWrite(
+  expectedContent: string,
+  targetPath: string,
+  writtenPath: string,
+  retries: number = 1,
+): Promise<void> {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt > 0) {
+      // 重试写入
+      await hostRequest("file/write", { path: targetPath, content: expectedContent });
+    }
+    const verify = (await hostRequest("file/read", { path: writtenPath })) as any;
+    if (verify.content === expectedContent) return;
+    if (attempt < retries) continue;
+    throw new Error(
+      `Write verification failed after ${retries + 1} attempt(s): expected ${expectedContent.length} bytes, got ${(verify.content ?? "").length} bytes. ` +
+      `File may have been modified externally or write was silently dropped.`,
+    );
+  }
 }
 
 // ---- Diff 构建 ----
@@ -135,31 +156,30 @@ function buildDiff(
 export const editFileTool: ToolDef = {
   name: "EditFile",
   description:
-    "Make targeted edits to a file by replacing an exact string match. " +
-    "This is your PREFERRED tool for modifying existing files — more precise and safer than WriteFile.\n" +
-    "FEATURES: Auto-adapts CRLF/LF line endings. " +
-    "replace_all=true replaces ALL old_string occurrences. " +
-    "append_line=true appends new_string as new line at end. " +
-    "line_number (1-indexed) replaces a specific line.\n" +
-    "STRATEGY: ReadFile first to get EXACT content for old_string. " +
-    "Include surrounding context in old_string for unique matching. " +
-    "ReadFile after edit to verify correctness. " +
-    "If match fails: re-read file (content may have changed) and retry.",
+    "Replace exact text in a file. Uses precise string matching — the old_string must match the file content exactly. " +
+    "This is your PREFERRED tool for modifying existing files.\n" +
+    "HOW TO USE:\n" +
+    "1. ReadFile first to get the EXACT current content\n" +
+    "2. Copy the exact text you want to replace into old_string\n" +
+    "3. Set new_string to the replacement text\n" +
+    "4. Use replace_all=true to replace ALL occurrences\n" +
+    "5. ReadFile again to verify\n\n" +
+    "TIP: Include 2-3 lines of surrounding context in old_string for more reliable matching. " +
+    "If replacement fails, re-read the file and retry.\n\n" +
+    "For line-number-based edits, use EditLine instead.",
   parameters: {
     type: "object",
     properties: {
       file_path: { type: "string", description: "Absolute path to the file" },
-      old_string: { type: "string", description: "Exact text to replace (optional when append_line or line_number used alone)" },
-      new_string: { type: "string", description: "Replacement text, or line content for append_line / line_number" },
-      replace_all: { type: "boolean", description: "Replace all occurrences (default: false)" },
-      append_line: { type: "boolean", description: "Append new_string as a new line at end of file (ignores old_string)" },
-      line_number: { type: "number", description: "1-indexed line number to replace with new_string (old_string optional for cross-check)" },
+      old_string: { type: "string", description: "Exact text to find and replace. Copy from ReadFile output. Include surrounding lines for unique matches." },
+      new_string: { type: "string", description: "Replacement text" },
+      replace_all: { type: "boolean", description: "Replace ALL occurrences (default: false — only replaces first match)" },
     },
-    required: ["file_path", "new_string"],
+    required: ["file_path", "old_string", "new_string"],
   },
   requiresApproval: true,
   execute: async (args, options) => {
-    const { file_path, old_string, new_string, replace_all, append_line, line_number } = args as Args;
+    const { file_path, old_string, new_string, replace_all } = args as Args;
     const resolvedPath = resolvePath(file_path);
 
     // 辅助：写入后发送预览
@@ -173,69 +193,6 @@ export const editFileTool: ToolDef = {
     const readResult = await hostRequest("file/read", { path: resolvedPath }) as any;
     const content: string = readResult.content;
     const fileLe = detectLineEnding(content);
-
-    // ---- append_line 模式：在文件末尾追加新行 ----
-    if (append_line) {
-      const normalizedNew = normalizeTo(new_string, fileLe);
-      const appended = content.endsWith("\n")
-        ? content + normalizedNew + fileLe
-        : content + fileLe + normalizedNew;
-      // 去掉末尾多余空行：确保文件以单换行结尾
-      const trimmed = appended.replace(/\n+$/, "\n");
-      const { writtenPath } = await writeWithFallback(resolvedPath, trimmed);
-      preview(resolvedPath);
-      const isFallback = writtenPath !== resolvedPath;
-      return {
-        success: true,
-        output: isFallback
-          ? `1 line appended to ${writtenPath} (fallback)`
-          : "1 line appended",
-      };
-    }
-
-    // ---- line_number 模式：替换指定行 ----
-    if (line_number != null && line_number > 0) {
-      const lines = content.split("\n");
-      const idx = line_number - 1;
-      if (idx >= lines.length) {
-        return {
-          success: false,
-          output: "",
-          error: `Line ${line_number} exceeds file length (${lines.length} lines)`,
-        };
-      }
-      const targetLine = lines[idx];
-
-      if (old_string) {
-        // 交叉校验：old_string 必须在目标行中出现
-        const normalizedOld = normalizeTo(old_string, fileLe);
-        const normalizedTarget = normalizeTo(targetLine, fileLe);
-        if (!normalizedTarget.includes(normalizedOld)) {
-          return oldStringNotFound(resolvedPath, old_string, content, fileLe);
-        }
-        lines[idx] = normalizedTarget.replace(normalizedOld, normalizeTo(new_string, fileLe));
-      } else {
-        lines[idx] = normalizeTo(new_string, fileLe);
-      }
-
-      const replaced = lines.join("\n");
-      const diff = buildDiff(content, targetLine, lines[idx], content.indexOf(targetLine), resolvedPath);
-      const { writtenPath } = await writeWithFallback(resolvedPath, replaced);
-      preview(resolvedPath);
-      const isFallback = writtenPath !== resolvedPath;
-      return {
-        success: true,
-        output: isFallback
-          ? `Line ${line_number} replaced in ${writtenPath} (fallback)`
-          : `Line ${line_number} replaced`,
-        diff,
-      };
-    }
-
-    // 传统模式：old_string 必须提供
-    if (!old_string) {
-      return { success: false, output: "", error: "old_string is required when neither append_line nor line_number is set" };
-    }
 
     if (replace_all) {
       const match = tryMatch(content, old_string);
@@ -253,8 +210,10 @@ export const editFileTool: ToolDef = {
       }
 
       const diff = buildDiff(content, matchedOld, normalizeTo(new_string, match.matchedLe), match.index, resolvedPath);
-      const replaced = content.split(matchedOld).join(normalizeTo(new_string, match.matchedLe));
+      const nNew = normalizeTo(new_string, match.matchedLe);
+      const replaced = content.split(matchedOld).join(nNew);
       const { writtenPath } = await writeWithFallback(resolvedPath, replaced);
+      await verifyWrite(replaced, resolvedPath, writtenPath, 1);
       preview(resolvedPath);
       const count = content.split(matchedOld).length - 1;
       const isFallback = writtenPath !== resolvedPath;
@@ -288,26 +247,10 @@ export const editFileTool: ToolDef = {
     const diff = buildDiff(content, matchedOld, matchedNew, match.index, resolvedPath);
     const replaced = content.slice(0, match.index) + matchedNew + content.slice(match.index + matchedOld.length);
 
-    // 写回后验证
+    // 写回 + 验证 + 自动重试
     const { writtenPath } = await writeWithFallback(resolvedPath, replaced);
+    await verifyWrite(replaced, resolvedPath, writtenPath, 1);
     preview(resolvedPath);
-
-    // 验证写入正确
-    try {
-      const verify = (await hostRequest("file/read", { path: writtenPath })) as any;
-      if (verify.content) {
-        const expected = replaced;
-        if (verify.content !== expected) {
-          return {
-            success: false,
-            output: "",
-            error: `Write verification failed: file content differs from expected. Expected ${expected.length} bytes, got ${verify.content.length} bytes. diff may still have been applied incorrectly.`,
-          };
-        }
-      }
-    } catch {
-      // 读取失败不影响主流程
-    }
 
     const isFallback = writtenPath !== resolvedPath;
     const msg = isFallback

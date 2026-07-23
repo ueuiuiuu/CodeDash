@@ -75,6 +75,8 @@ type SavedConfig = {
   soundType: SoundType;
   /** @deprecated 旧键名，兼容用 */
   notificationPopupEnabled?: boolean;
+  /** 工具调用输出默认展开 */
+  toolOutputExpanded: boolean;
 };
 
 const STORAGE_KEY = "udash_settings";
@@ -120,6 +122,7 @@ function getDefaultSettings(): SavedConfig {
     toastEnabled: true,
     systemNotificationEnabled: true,
     soundType: "ding" as SoundType,
+    toolOutputExpanded: true,
   };
 }
 
@@ -307,6 +310,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
   const [toastEnabled, setToastEnabled] = useState(true);
   const [systemNotificationEnabled, setSystemNotificationEnabled] = useState(true);
   const [soundType, setSoundType] = useState<SoundType>("ding");
+  const [toolOutputExpanded, setToolOutputExpanded] = useState(true);
 
   // Vosk 语音识别
   const [voskModelPath, setVoskModelPath] = useState("");
@@ -389,6 +393,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       setToastEnabled(saved.toastEnabled ?? saved.notificationPopupEnabled ?? true);
       setSystemNotificationEnabled(saved.systemNotificationEnabled ?? true);
       setSoundType(saved.soundType ?? "ding");
+      setToolOutputExpanded(saved.toolOutputExpanded !== false);
       setPromptOverrides(loadPromptOverrides());
 
       // 非 Info 项目：把 localStorage 的 theme/minimap 同步到 DOM
@@ -670,6 +675,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       toastEnabled,
       systemNotificationEnabled,
       soundType,
+      toolOutputExpanded,
     };
 
     // 推送到 agent-core
@@ -1168,6 +1174,18 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                 }}
               />
               <span>滚动条旁显示代码小地图（Minimap）</span>
+            </label>
+            <label className="inline-check" style={{display:"flex",alignItems:"center",gap:8,cursor:"pointer", marginTop: 8}}>
+              <input
+                type="checkbox"
+                checked={toolOutputExpanded}
+                onChange={(e) => {
+                  setToolOutputExpanded(e.target.checked);
+                  localStorage.setItem("udash_tool_output_expanded", e.target.checked ? "1" : "0");
+                  window.dispatchEvent(new CustomEvent("udash-setting-change"));
+                }}
+              />
+              <span>工具调用结果默认展开</span>
             </label>
           </div>
         );

@@ -23,6 +23,7 @@ import ChatOverviewBar from "./ChatOverviewBar";
 import ChainPanel from "./ChainPanel";
 import ExploreCard from "./ExploreCard";
 import PreviewPanel from "./PreviewPanel";
+import PlanTodos from "./PlanTodos";
 import { editorStore } from "../store/editor";
 import { notifyTaskComplete } from "../utils/notifications";
 import { rbacStore } from "../store/rbac";
@@ -139,9 +140,11 @@ function DiffView({ diff }: { diff: ToolDiff }) {
 
 // ---- 子组件：工具行（结果内联展示） ----
 // pending/running: 仅显示状态行
-// completed/error: 结果直接内联展示（默认展开，可点击收起）
+// completed/error: 结果直接内联展示（可通过 Settings 控制默认展开/收起）
 function ToolCallLine({ tc }: { tc: ToolCallState }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => {
+    return localStorage.getItem("udash_tool_output_expanded") === "0";
+  });
   const done = tc.status === "completed" || tc.status === "error";
 
   const icon =
@@ -452,8 +455,8 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         planMsgIndexRef.current = msgs.length - 2;
         todoAnchorIdx.current = msgs.length - 2;
         setPlanData({ title: event.plan.title, status: event.plan.status });
-        // 从 Plan 步骤自动初始化 todos
         const steps = event.plan.steps;
+        // 从 Plan 步骤自动初始化 todos
         if (steps && steps.length > 0) {
           setTodos(steps.map((s: any, i: number) => ({
             id: `step-${i + 1}`,
@@ -469,8 +472,6 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       if (agentModeRef.current !== "plan" && agentModeRef.current !== "chain" && !executingPlanRef.current) return;
       if (event.plan) {
         setPlanData({ title: event.plan.title, status: event.plan.status });
-        // 同步更新 todos（当 plan.md 被 EditFile 更新时触发）
-        // 注意：仅当 todo 尚未有更细粒度的状态时才覆盖
         const steps = event.plan.steps;
         if (steps && steps.length > 0) {
           setTodos((prevTodos) => {
@@ -1772,9 +1773,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
             onRefreshTreeRef.current?.();
             // 从后端刷新 plan 状态（防止 plan_step_update 未送达时 planData 一直 stuck 在 executing）
             if (currentSessionId) {
-              agent.planStatus(currentSessionId).then((res) => {
+              agent.planStatus(currentSessionId).then((res: any) => {
                 if (res?.plan && res.exists) {
-                  setPlanData({ title: res.plan.title, status: res.plan.status });
+                setPlanData({ title: res.plan.title, status: res.plan.status });
                 } else {
                   // 计划文件不再存在，清除 plan 状态
                   setPlanData(null);
@@ -1885,10 +1886,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       </div>
 
       {activeTab === "preview" ? (
-        <PreviewPanel />
-      ) : (
-      <>
-
+      <PreviewPanel />
+    ) : (
+    <>
       <div className="chat-messages-wrapper">
       <div className={`chat-messages${pageTransitioning ? ' page-transitioning' : ''}`} ref={chatMessagesRef}>
         {(() => {
@@ -1988,31 +1988,34 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                         </div>
                       </div>
                       {planData && item.userIdx === planMsgIndexRef.current && (
-                        <div className="plan-bar">
+                        <div className="plan-bar plan-bar--minimal">
                           <div className="plan-bar-left" onClick={handleOpenPlanFile} title="点击在编辑器中打开计划文件">
-                            <span className="plan-bar-title">📋 {planData.title}</span>
                             <span className={`plan-bar-dot ${planData.status}`} />
+                            <span className="plan-bar-title">📋 {planData.title}</span>
+                            <span className={`plan-bar-status ${planData.status}`}>
+                              {planData.status === "draft" && "Draft"}
+                              {planData.status === "executing" && "Executing..."}
+                              {planData.status === "completed" && "✓ Done"}
+                              {planData.status === "failed" && "✗ Failed"}
+                            </span>
                           </div>
-                          <div className="plan-bar-right">
-                            {planData.status === "draft" && (
+                          {planData.status === "draft" && !executingPlan && (
+                            <div className="plan-bar-right">
                               <button
                                 className="plan-execute-btn"
-                                onClick={(e) => { e.stopPropagation(); handleExecutePlan(); }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleExecutePlan();
+                                }}
                                 disabled={executingPlan}
                               >
-                                {executingPlan ? "执行中..." : "▶ 执行计划"}
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" style={{marginRight: 4, verticalAlign: 'middle'}}>
+                                  <polygon points="5,3 19,12 5,21" />
+                                </svg>
+                                Start
                               </button>
-                            )}
-                            {planData.status === "completed" && (
-                              <span className="plan-done-label">已经执行</span>
-                            )}
-                            {planData.status === "failed" && (
-                              <span className="plan-done-label failed">执行失败</span>
-                            )}
-                            {planData.status === "executing" && (
-                              <span className="plan-done-label executing">执行中...</span>
-                            )}
-                          </div>
+                            </div>
+                          )}
                         </div>
                       )}
                       {item.userIdx === todoAnchorIdx.current && todos.length > 0 && (
@@ -2122,10 +2125,10 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                               Fork
                             </button>
                             <button
-                              onClick={() => {
+                                onClick={() => {
                                 setCopyMenuAsstIdx(null);
-                                const userText = messages[item.userIdx]?.blocks[0]?.type === "text"
-                                  ? messages[item.userIdx].blocks[0].content : "";
+                                const firstBlock = messages[item.userIdx]?.blocks[0];
+                                const userText = firstBlock?.type === "text" ? firstBlock.content : "";
                                 if (userText) {
                                   setInput("");
                                   // 在下一帧发送，确保 state 已更新
@@ -2240,17 +2243,36 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       <div className="chat-input-footer">
         <div className="mode-select" ref={bottomModeRef}>
             <button
-              className="mode-select-toggle"
+              className={`mode-select-toggle mode-${agentMode}`}
               onClick={() => setModeMenuOpen(!modeMenuOpen)}
             >
-              <span>{agentMode === "agent" ? "Agent" : agentMode === "plan" ? "Plan" : "Chain"}</span>
-              <span className="mode-select-arrow">{modeMenuOpen ? "▼" : "▲"}</span>
+              <span className="mode-select-icon">{agentMode === "agent" ? "⚡" : agentMode === "plan" ? "🧠" : "🔗"}</span>
+              <span className="mode-select-label">{agentMode === "agent" ? "Agent" : agentMode === "plan" ? "Plan" : "Chain"}</span>
+              <span className={`mode-select-arrow ${modeMenuOpen ? "open" : ""}`}>▼</span>
             </button>
             {modeMenuOpen && (
               <div className="mode-select-menu">
-                <button className={`mode-select-item ${agentMode === "agent" ? "active" : ""}`} onClick={() => handleModeChange("agent")}>Agent</button>
-                <button className={`mode-select-item ${agentMode === "plan" ? "active" : ""}`} onClick={() => handleModeChange("plan")}>Plan</button>
-                <button className={`mode-select-item ${agentMode === "chain" ? "active" : ""}`} onClick={() => handleModeChange("chain")}>Chain</button>
+                <button className={`mode-select-item mode-item-agent ${agentMode === "agent" ? "active" : ""}`} onClick={() => handleModeChange("agent")}>
+                  <span className="mode-select-item-icon">⚡</span>
+                  <span className="mode-select-item-content">
+                    <span className="mode-select-item-label">Agent</span>
+                    <span className="mode-select-item-desc">Execute with full access</span>
+                  </span>
+                </button>
+                <button className={`mode-select-item mode-item-plan ${agentMode === "plan" ? "active" : ""}`} onClick={() => handleModeChange("plan")}>
+                  <span className="mode-select-item-icon">🧠</span>
+                  <span className="mode-select-item-content">
+                    <span className="mode-select-item-label">Plan</span>
+                    <span className="mode-select-item-desc">Read-only planning</span>
+                  </span>
+                </button>
+                <button className={`mode-select-item mode-item-chain ${agentMode === "chain" ? "active" : ""}`} onClick={() => handleModeChange("chain")}>
+                  <span className="mode-select-item-icon">🔗</span>
+                  <span className="mode-select-item-content">
+                    <span className="mode-select-item-label">Chain</span>
+                    <span className="mode-select-item-desc">Sequential tasks</span>
+                  </span>
+                </button>
               </div>
             )}
           </div>

@@ -31,6 +31,14 @@ export class SessionManager {
   transition(to: SessionState): void {
     const allowed = TRANSITIONS[this.#session.state];
     if (!allowed.includes(to)) {
+      // 安全兜底：如果状态已 done 但试图执行工具，自动回退到 thinking
+      // 这通常发生在异步时序边缘情况（如自动化任务回调与用户输入竞争）
+      if (this.#session.state === "done" && to === "executing_tools") {
+        this.#session.state = "thinking";
+        this.#session.updatedAt = Date.now();
+        this.#onChange?.();
+        return;
+      }
       throw new Error(
         `Invalid state transition: ${this.#session.state} → ${to}. Allowed: [${allowed.join(", ")}]`,
       );

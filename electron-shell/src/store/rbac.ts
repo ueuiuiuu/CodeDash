@@ -27,7 +27,7 @@ export interface RBACState {
 
 /** 所有已注册工具名称的分类枚举 */
 export const ALL_TOOL_NAMES = {
-  file: ["ReadFile", "EditFile", "WriteFile", "CreateFile", "Grep", "Glob"] as const,
+  file: ["ReadFile", "EditFile", "EditLine", "WriteFile", "CreateFile", "Grep", "Glob"] as const,
   system: ["Bash", "WebFetch"] as const,
   browser: [
     "BrowserNavigate", "BrowserSnapshot", "BrowserClick", "BrowserType",
