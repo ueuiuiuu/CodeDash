@@ -202,9 +202,17 @@ export default function CleanLeftPanel({
     setMenuId(null);
     try {
       await agent.deleteSession(sessionId);
-      if (sessionId === currentSessionId && sessions.length > 1) {
-        const remaining = sessions.filter((s) => s.id !== sessionId);
-        onSelectSession(remaining[0].id);
+      const remaining = sessions.filter((s) => s.id !== sessionId);
+      if (sessionId === currentSessionId) {
+        if (remaining.length > 0) {
+          // 前端切换 + 后端同步切换
+          onSelectSession(remaining[0].id);
+          agent.switchSession(remaining[0].id).catch(() => {});
+        } else {
+          // 所有会话都删完了，自动创建新会话
+          await handleCreateSession();
+          return;
+        }
       }
       await loadSessions();
     } catch (e) {

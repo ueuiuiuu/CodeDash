@@ -135,9 +135,16 @@ export default function SessionPanel({
     if (!window.confirm("删除后不可恢复，是否确认删除？")) return;
     try {
       await agent.deleteSession(sessionId);
-      if (sessionId === currentSessionId && sessions.length > 1) {
+      if (sessionId === currentSessionId) {
         const remaining = sessions.filter((s) => s.id !== sessionId);
-        onSelectSession(remaining[0].id);
+        if (remaining.length > 0) {
+          onSelectSession(remaining[0].id);
+          agent.switchSession(remaining[0].id).catch(() => {});
+        } else {
+          // 全部删完，前端创建新会话
+          const result = await agent.createSession(workspaceRoot, compressionMode);
+          if (result.sessionId) onSelectSession(result.sessionId);
+        }
       }
       await load();
     } catch (e) {
