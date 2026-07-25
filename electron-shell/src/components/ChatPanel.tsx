@@ -306,6 +306,12 @@ function ApprovalCard({
 export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow }: Props) {
   const t = useT();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // per-session 消息缓存：切换 session 时保留运行中 session 的 UI 状态
+  const sessionMessagesCache = useRef<Map<string, { messages: ChatMessage[]; stream: StreamState | null; sending: boolean }>>(new Map());
+  const streamRef = useRef<StreamState | null>(null);
+  const sendingRef = useRef(false);
+  // 追踪上一次的 sessionId，用于切换时保存旧 session 的消息
+  const prevSessionIdRef = useRef<string | undefined>(currentSessionId);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [isActive, setIsActive] = useState(false);
@@ -313,6 +319,12 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const currentSessionActive = useMemo(() => {
     return currentSessionId ? agent.isSessionActiveSync(currentSessionId) : false;
   }, [currentSessionId, isActive]);
+
+  // 追踪当前显示的 sessionId，用于流回调中过滤非当前 session 的事件
+  const displayedSessionIdRef = useRef(currentSessionId);
+  useEffect(() => {
+    displayedSessionIdRef.current = currentSessionId;
+  }, [currentSessionId]);
 
   // —— 语音录制（流式） ——
   const [voiceRecording, setVoiceRecording] = useState(false);
@@ -488,6 +500,8 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const messagesRef = useRef(messages);
   const agentModeRef = useRef(agentMode);
   useEffect(() => { messagesRef.current = messages; });
+  useEffect(() => { streamRef.current = currentStream; });
+  useEffect(() => { sendingRef.current = sending; });
   useEffect(() => { agentModeRef.current = agentMode; }, [agentMode]);
   useEffect(() => {
     onRefreshTreeRef.current = onRefreshTree;
@@ -628,9 +642,34 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   }, []);
 
  useEffect(() => {
-   setMessages([]);
-   setCurrentStream(null);
-   setSending(false);
+   // 切换前：保存当前 session 的消息到内存缓存
+   const prevId = prevSessionIdRef.current;
+   if (prevId && messagesRef.current.length > 0) {
+     sessionMessagesCache.current.set(prevId, {
+       messages: messagesRef.current,
+       stream: streamRef.current,
+       sending: sendingRef.current,
+     });
+   }
+   prevSessionIdRef.current = currentSessionId;
+
+   // 检查新 session 是否有缓存消息（说明该 session 正在运行中）
+   const cached = currentSessionId ? sessionMessagesCache.current.get(currentSessionId) : undefined;
+   if (cached && cached.messages.length > 0) {
+     // 从缓存恢复，不从磁盘加载（磁盘尚未持久化运行中的 turn）
+     setMessages(cached.messages);
+     if (cached.stream) setCurrentStream(cached.stream);
+     setSending(cached.sending);
+   } else {
+     setMessages([]);
+     setCurrentStream(null);
+     setSending(false);
+     // 从磁盘加载会话历史
+     if (currentSessionId) {
+       loadHistory(currentSessionId);
+     }
+   }
+
    setStopping(false);
    setApproving(false);
    setTodos([]);
@@ -638,7 +677,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
    setExpandedUserMsgs(new Set());
    setPushedUserMsgs(new Set());
    setStickyClipBottoms(new Map());
-   console.log("[CHAT] currentSessionId changed to:", currentSessionId, "sending reset to false");
+   console.log("[CHAT] currentSessionId changed to:", currentSessionId, "cached:", !!cached?.messages.length);
    // 重新读取 render window size（可能被 Settings 更新了），同步到 loadedCount
    let windowSize = 8;
     try {
@@ -664,11 +703,6 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       } catch { setInput(""); }
     } else {
       setInput("");
-    }
-
-    // 加载会话历史
-    if (currentSessionId) {
-      loadHistory(currentSessionId);
     }
   }, [currentSessionId]);
 
@@ -1337,6 +1371,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       await agent.chat(
         userMsg,
         withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
           setCurrentStream(state);
           setMessages((prev) => {
             const updated = [...prev];
@@ -1460,6 +1508,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         await agent.chat(
           execMsg,
           withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
             // 节流：非 done 状态下，30ms 内只更新一次（≈33fps），减少频闪
             const now = Date.now();
             if (!state.done && now - _streamThrottleRef.current < 30) return;
@@ -1566,6 +1628,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         await agent.chat(
           planMessage,
           withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
             setCurrentStream(state);
             setMessages((prev) => {
               const updated = [...prev];
@@ -1627,6 +1703,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
             await agent.chat(
               planMsg,
               withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
                 setCurrentStream(state);
                 setMessages((prev) => {
                   const updated = [...prev];
@@ -1831,6 +1921,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       await agent.chat(
         execMsg,
         withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
           setCurrentStream(state);
           setMessages((prev) => {
             const updated = [...prev];

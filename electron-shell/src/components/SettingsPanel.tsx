@@ -1,4 +1,4 @@
-﻿import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { agent, type ModelConfig, getModels, saveModels } from "../store/agent";
 import RBACSettings from "./RBACSettings";
 import { setLocale, registerPack, getCurrentLocale, useT } from "../i18n";
@@ -1765,6 +1765,13 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
     const getCustomCount = (cat: PromptCategory) =>
       PROMPT_DEFS.filter((d) => d.category === cat && promptOverrides[d.key]?.customValue !== null).length;
 
+    const getCategoryColor = (cat: PromptCategory) => {
+      const colors: Record<PromptCategory, string> = {
+        system: "#6366f1", subagent: "#8b5cf6", plan: "#06b6d4", tool: "#f59e0b",
+      };
+      return colors[cat] || "var(--accent)";
+    };
+
     const handleStartEdit = (def: PromptDef) => {
       const current = promptOverrides[def.key]?.customValue ?? def.defaultValue;
       setPromptEditText(current);
@@ -1852,170 +1859,135 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
           }}
         />
 
-        {/* 列表 */}
+        {/* 工具卡片网格 */}
         <div style={{ maxHeight: "calc(100vh - 320px)", overflow: "auto" }}>
           {filteredDefs.length === 0 ? (
             <span className="field-hint">{t("prompt.noMatch")}</span>
           ) : (
-            filteredDefs.map((def) => {
-              const override = promptOverrides[def.key];
-              const isCustom = override?.customValue !== null;
-              const isEditing = promptEditingKey === def.key;
-              const displayText = isCustom ? override!.customValue! : def.defaultValue;
-
-              return (
-                <div
-                  key={def.key}
-                  style={{
-                    marginBottom: 16,
-                    border: isEditing
-                      ? "1px solid var(--accent)"
-                      : isCustom
-                      ? "1px solid var(--accent-subtle)"
-                      : "1px solid var(--border)",
-                    borderRadius: 6,
-                    overflow: "hidden",
-                  }}
-                >
-                  {/* Header */}
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      padding: "6px 10px",
-                      background: "var(--bg-hover)",
-                      borderBottom: "1px solid var(--border)",
-                    }}
+            <div className="plugin-icon-grid">
+              {filteredDefs.map((def) => {
+                const override = promptOverrides[def.key];
+                const isCustom = override?.customValue !== null;
+                return (
+                  <button
+                    key={def.key}
+                    className="plugin-icon-card"
+                    onClick={() => handleStartEdit(def)}
+                    title={def.toolSignature ? `${def.label} ${def.toolSignature}` : def.label}
+                    style={{ borderColor: isCustom ? "var(--accent-subtle)" : undefined }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: "1px 5px",
-                          borderRadius: 3,
-                          background: "var(--accent)",
-                          color: "#fff",
-                          textTransform: "uppercase",
-                        }}
-                      >
-                        {def.category}
+                    <div
+                      className="plugin-icon-avatar"
+                      style={{
+                        background: isCustom ? "var(--accent)" : getCategoryColor(def.category),
+                        borderRadius: 12,
+                      }}
+                    >
+                      <span className="plugin-icon-letter" style={{ fontSize: 18 }}>
+                        {def.label.slice(0, 2).toUpperCase()}
                       </span>
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>{def.label}</span>
-                      {def.toolSignature && (
-                        <span style={{ fontSize: 10, color: "var(--fg-dim)", fontFamily: "monospace" }}>
-                          {def.toolSignature}
-                        </span>
-                      )}
-                      {isCustom && (
-                        <span
-                          style={{
-                            fontSize: 9,
-                            padding: "1px 5px",
-                            borderRadius: 3,
-                            background: "#f59e0b",
-                            color: "#000",
-                          }}
-                        >
-                          {t("prompt.overridden")}
-                        </span>
-                      )}
+                      {isCustom && <span className="plugin-icon-dot" style={{ background: "#f59e0b" }} />}
                     </div>
+                    <span className="plugin-icon-name" style={{ fontSize: 10, lineHeight: 1.3 }}>
+                      {def.label}
+                    </span>
+                    {def.toolSignature && (
+                      <span className="plugin-icon-desc" style={{ fontSize: 8, opacity: 0.7 }}>
+                        {def.toolSignature}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
-                    <div style={{ display: "flex", gap: 4 }}>
-                      {isEditing ? (
-                        <>
-                          <button
-                            className="tb-btn"
-                            style={{ fontSize: 11, padding: "2px 8px", background: "var(--accent)", color: "#fff" }}
-                            onClick={handleSaveEdit}
-                          >
-                            {t("common.save")}
-                          </button>
-                          <button
-                            className="tb-btn"
-                            style={{ fontSize: 11, padding: "2px 8px" }}
-                            onClick={handleResetEdit}
-                          >
-                            {t("prompt.restore")}
-                          </button>
-                          <button
-                            className="tb-btn"
-                            style={{ fontSize: 11, padding: "2px 8px" }}
-                            onClick={handleCancelEdit}
-                          >
-                            {t("common.cancel")}
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            className="tb-btn"
-                            style={{ fontSize: 11, padding: "2px 8px" }}
-                            onClick={() => handleStartEdit(def)}
-                          >
-                            {t("prompt.edit")}
-                          </button>
-                          {isCustom && (
-                            <button
-                              className="tb-btn"
-                              style={{ fontSize: 11, padding: "2px 8px", color: "#ef4444" }}
-                              onClick={() => {
-                                setPromptOverrides((prev) => ({
-                                  ...prev,
-                                  [def.key]: { customValue: null },
-                                }));
-                              }}
-                            >
-                              {t("prompt.restore")}
-                            </button>
-                          )}
-                        </>
-                      )}
+        {/* 编辑弹窗 */}
+        {promptEditingKey && (() => {
+          const def = PROMPT_DEFS.find((d) => d.key === promptEditingKey)!;
+          const override = promptOverrides[promptEditingKey];
+          const isCustom = override?.customValue !== null;
+          return (
+            <div className="plugin-modal-overlay" onClick={handleCancelEdit}>
+              <div className="plugin-modal" onClick={(e) => e.stopPropagation()}>
+                <div className="plugin-modal-header">
+                  <h3 className="plugin-modal-title">
+                    <span className="plugin-modal-title-icon">✎</span> {t("prompt.edit")}: {def.label}
+                  </h3>
+                  <button className="plugin-modal-close" onClick={handleCancelEdit}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                  </button>
+                </div>
+                <div className="plugin-modal-body">
+                  <div className="plugin-form-row">
+                    <div className="plugin-form-field" style={{ flex: 1 }}>
+                      <label>{t("prompt.tool")}</label>
+                      <input type="text" value={def.label} disabled style={{ opacity: 0.7, cursor: "not-allowed" }} />
+                    </div>
+                    <div className="plugin-form-field" style={{ flexShrink: 0 }}>
+                      <label>{t("prompt.category")}</label>
+                      <input type="text" value={def.category} disabled style={{ opacity: 0.7, cursor: "not-allowed", textTransform: "uppercase", width: 100 }} />
                     </div>
                   </div>
-
-                  {/* Body */}
-                  {isEditing ? (
+                  {def.toolSignature && (
+                    <div className="plugin-form-field">
+                      <label>Signature</label>
+                      <input type="text" value={def.toolSignature} disabled style={{ opacity: 0.7, cursor: "not-allowed", fontFamily: "monospace", fontSize: 11 }} />
+                    </div>
+                  )}
+                  <div className="plugin-form-field">
+                    <label>{t("prompt.defaultValue")}</label>
+                    <textarea
+                      value={def.defaultValue}
+                      disabled
+                      rows={4}
+                      style={{
+                        width: "100%", padding: "6px 8px", fontSize: 11,
+                        fontFamily: "monospace", background: "var(--bg-hover)",
+                        color: "var(--fg-dim)", border: "1px solid var(--border)",
+                        borderRadius: 6, resize: "vertical", opacity: 0.7, cursor: "not-allowed",
+                      }}
+                    />
+                  </div>
+                  <div className="plugin-form-field">
+                    <label>{t("prompt.customValue")}</label>
                     <textarea
                       value={promptEditText}
                       onChange={(e) => setPromptEditText(e.target.value)}
+                      rows={6}
+                      autoFocus
                       style={{
-                        width: "100%",
-                        minHeight: 120,
-                        padding: "8px 10px",
-                        fontSize: 11,
-                        fontFamily: "monospace",
-                        background: "var(--bg)",
-                        color: "var(--fg)",
-                        border: "none",
-                        resize: "vertical",
-                        lineHeight: 1.5,
+                        width: "100%", padding: "8px 10px", fontSize: 11,
+                        fontFamily: "monospace", background: "var(--bg)",
+                        color: "var(--fg)", border: "1px solid var(--border)",
+                        borderRadius: 6, resize: "vertical", lineHeight: 1.5,
                       }}
                     />
-                  ) : (
-                    <div
-                      style={{
-                        padding: "8px 10px",
-                        fontSize: 11,
-                        fontFamily: "monospace",
-                        color: isCustom ? "var(--fg)" : "var(--fg-dim)",
-                        background: isCustom ? "var(--bg)" : "var(--bg-hover)",
-                        whiteSpace: "pre-wrap",
-                        lineHeight: 1.5,
-                        maxHeight: 150,
-                        overflow: "auto",
-                        opacity: isCustom ? 1 : 0.7,
-                      }}
-                    >
-                      {displayText}
-                    </div>
-                  )}
+                  </div>
                 </div>
-              );
-            })
-          )}
-        </div>
+                <div className="plugin-modal-footer">
+                  <div className="plugin-modal-footer-left">
+                    {isCustom && (
+                      <button className="plugin-btn-delete" onClick={handleResetEdit}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                        {t("prompt.restore")}
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button className="tb-btn" style={{ fontSize: 12, padding: "6px 14px" }} onClick={handleCancelEdit}>
+                      {t("common.cancel")}
+                    </button>
+                    <button className="tb-btn" style={{ fontSize: 12, padding: "6px 14px", background: "var(--accent)", color: "#fff" }} onClick={handleSaveEdit}>
+                      {t("common.save")}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   };

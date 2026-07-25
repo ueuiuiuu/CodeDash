@@ -423,7 +423,7 @@ export default function SessionPanel({
                 style={{
                   position: "relative",
                   padding: "9px 16px",
-                  cursor: isActive && s.id !== currentSessionId ? "default" : "pointer",
+                  cursor: "pointer",
                   background:
                     s.id === currentSessionId
                       ? "var(--accent-alpha)"
@@ -434,7 +434,7 @@ export default function SessionPanel({
                     s.id === currentSessionId
                       ? "3px solid var(--accent)"
                       : "3px solid transparent",
-                  opacity: isActive && s.id !== currentSessionId ? 0.45 : 1,
+                  opacity: 1,
                   transition: "background 0.12s",
                 }}
                 onMouseEnter={() => setHoveredId(s.id)}
@@ -443,7 +443,6 @@ export default function SessionPanel({
                   if (menuId === s.id) setMenuId(null);
                 }}
                 onClick={() => {
-                  if (isActive) return;
                   if (s.id !== currentSessionId) {
                     onSelectSession(s.id);
                     agent.switchSession(s.id).catch(() => {});

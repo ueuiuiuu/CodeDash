@@ -206,6 +206,19 @@ function buildToolContent(result: ToolResult | undefined): string | ContentPart[
   return text;
 }
 
+/** Per-session worker 状态，完全独立，无全局状态依赖 */
+type WorkerState = {
+  queue: QueuedOperation[];
+  active: boolean;
+  session: SessionManager;
+  taskLayer: TaskLayer;
+  turnLayer: TurnLayer;
+  ctx: ContextManager;
+  steerInput: string | null;
+  indexer: IndexerAgent;
+  currentSender: StreamSender | null;
+};
+
 export class MainAgent {
   #session: SessionManager;
   #store: SessionStore;
@@ -221,8 +234,6 @@ export class MainAgent {
   #codeIndexTimer: ReturnType<typeof setInterval> | null = null;
   #codeIndexWorkspace: string | null = null;
 
-  #currentSender: StreamSender | null = null;
-
   #toolApproveQueue: Array<{
     approve: () => void;
     reject: () => void;
@@ -231,21 +242,16 @@ export class MainAgent {
     toolId: string;
   }> = [];
 
-  // 消息缓冲队列 — 改为 per-session 并发
-  // 保留 #active/#queue 用于聚合查询，实际队列在 #workers 中
+  // 消息缓冲队列 — per-session 并发，每个 worker 独立运行
   #activeSessionId: string | null = null;
-  #processingActive = false; // 全局锁：同一时刻只有一个 #processSession 在运行
-  #workers = new Map<string, {
-    queue: QueuedOperation[];
-    active: boolean;
-    session: SessionManager;
-    taskLayer: TaskLayer;
-    turnLayer: TurnLayer;
-    ctx: ContextManager;
-    steerInput: string | null;
-    indexer: IndexerAgent;
-  }>();
+  #workers = new Map<string, WorkerState>();
   #steerInput_global: string | null = null;
+  get #currentSender(): StreamSender | null {
+    for (const [, w] of this.#workers) {
+        if (w.active && w.currentSender) return w.currentSender;
+    }
+    return this.#notificationSender;
+  }
   #notificationSender: StreamSender | null = null;
 
   // 已扫描的项目工作目录（避免重复扫描）
@@ -282,7 +288,7 @@ export class MainAgent {
         const { taskId } = args as { taskId: string };
         const task = this.#taskLayer.getTask(taskId);
         if (!task) return { success: false, output: "", error: `Task not found: ${taskId}` };
-        const turns = sess.session.turns.filter((t) => t.taskId === taskId);
+        const turns = this.#session.session.turns.filter((t) => t.taskId === taskId);
         if (turns.length === 0) return { success: false, output: "", error: `No turns found for task: ${taskId}` };
         const text = turns
           .map((t) => {
@@ -731,8 +737,8 @@ export class MainAgent {
       // 通知前端队列状态变化
       this.#notifyQueueChange();
 
-      if (!this.#processingActive) {
-        this.#processSession().catch(() => {});
+      if (!worker.active) {
+        this.#processWorker(worker).catch(() => {});
       }
     });
   }
@@ -769,9 +775,7 @@ export class MainAgent {
       }
       sessionQueues[id] = items;
     }
-    // 尝试用当前活跃 session 的 sender，否则用全局通知 sender
-    const activeWorker = this.#activeSessionId ? this.#workers.get(this.#activeSessionId) : undefined;
-    const sender = activeWorker?.currentSenderRef?.() ?? this.#notificationSender;
+    const sender = this.#currentSender;
     if (sender) {
       sender({
         type: "queue_status",
@@ -796,6 +800,7 @@ export class MainAgent {
         w = {
           queue: [],
           active: false,
+          currentSender: null,
           session: sm,
           taskLayer: new TaskLayer(),
           turnLayer: new TurnLayer(),
@@ -810,6 +815,7 @@ export class MainAgent {
       w = {
         queue: [],
         active: false,
+        currentSender: null,
         session: new SessionManager(sessionData),
         taskLayer: new TaskLayer(),
         turnLayer: new TurnLayer(),
@@ -832,87 +838,33 @@ export class MainAgent {
   }
 
   /**
-   * 全局处理循环 — 同一时刻只有一个实例运行。
+   * Per-worker 处理循环 — 每个 worker 独立运行。
    *
-   * 找到任意有待处理消息的 worker，切换到其上下文，
-   * 消费其队列中的所有 op，然后寻找下一个 worker，
-   * 直到所有 worker 的队列都为空。
+   * 消费单个 worker 队列中的所有 op，互不阻塞。
+   * runTurn 直接传递 worker 引用，无需切换全局上下文。
    */
-  async #processSession(): Promise<void> {
-    if (this.#processingActive) return;
-    this.#processingActive = true;
-
-    // 保存初始全局状态
-    const savedSession = this.#session;
-    const savedTaskLayer = this.#taskLayer;
-    const savedTurnLayer = this.#turnLayer;
-    const savedCtx = this.#ctx;
-    const savedSteer = this.#steerInput_global;
-    const savedIndexer = this.#indexer;
-
+  async #processWorker(w: WorkerState): Promise<void> {
+    if (w.active) return;
+    w.active = true;
     try {
-      // 外层循环：遍历所有有待处理 op 的 worker
-      while (true) {
-        // 寻找下一个有待处理消息的 worker
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        let worker: any = undefined;
-        for (const [, w] of this.#workers) {
-          if (!w.active && w.queue.length > 0) {
-            worker = w;
-            break;
-          }
+        while (w.queue.length > 0) {
+            const op = w.queue.shift()!;
+            w.currentSender = op.send;
+            this.#notifyQueueChange();
+            try {
+                const turn = await this.runTurn(
+                    op.message, op.send, op.workspaceRoot, op.systemPrompt,
+                    op.sessionId, op.mode, op.allowedTools, w,
+                );
+                op.resolve(turn);
+            } catch (e) {
+                op.reject(e instanceof Error ? e : new Error(String(e)));
+            }
         }
-        if (!worker) break; // 所有 worker 都空闲或空队列
-
-        worker.active = true;
-
-        // 内层循环：消费当前 worker 的所有 op
-        while (worker.queue.length > 0) {
-          const op = worker.queue.shift()!;
-          this.#notifyQueueChange();
-
-          // 切换至该 worker 的会话上下文
-          this.#session = worker.session;
-          this.#taskLayer = worker.taskLayer;
-          this.#turnLayer = worker.turnLayer;
-          this.#ctx = worker.ctx;
-          this.#steerInput_global = worker.steerInput;
-          this.#indexer = worker.indexer;
-
-          try {
-            const turn = await this.runTurn(
-              op.message,
-              op.send,
-              op.workspaceRoot,
-              op.systemPrompt,
-              op.sessionId,
-              op.mode,
-              op.allowedTools,
-            );
-            op.resolve(turn);
-          } catch (e) {
-            op.reject(e instanceof Error ? e : new Error(String(e)));
-          }
-
-          // 存回变更
-          worker.taskLayer = this.#taskLayer;
-          worker.turnLayer = this.#turnLayer;
-          worker.ctx = this.#ctx;
-          worker.steerInput = this.#steerInput_global;
-          worker.indexer = this.#indexer;
-        }
-        worker.active = false;
-      }
     } finally {
-      // 恢复初始全局状态
-      this.#session = savedSession;
-      this.#taskLayer = savedTaskLayer;
-      this.#turnLayer = savedTurnLayer;
-      this.#ctx = savedCtx;
-      this.#steerInput_global = savedSteer;
-      this.#indexer = savedIndexer;
-      this.#processingActive = false;
-      this.#notifyQueueChange();
+        w.currentSender = null;
+        w.active = false;
+        this.#notifyQueueChange();
     }
   }
 
@@ -944,6 +896,7 @@ export class MainAgent {
     this.#workers.set(session.id, {
       queue: [],
       active: false,
+      currentSender: null,
       session: sm,
       taskLayer: tLayer,
       turnLayer: tlLayer,
@@ -955,7 +908,7 @@ export class MainAgent {
 
     // 如果当前没有活跃 session，安全地更新全局状态
     // 如果有活跃 session 在运行，只更新 #activeSessionId，不触碰全局执行上下文
-    // #processSession 会在消费该 session 的队列时自行切换到正确的上下文
+    // #processWorker 会在消费该 session 的队列时自行切换到正确的上下文
     if (!this.isActive) {
       this.#session = sm;
       this.#clearIndexes();
@@ -980,6 +933,7 @@ export class MainAgent {
       worker = {
         queue: [],
         active: false,
+        currentSender: null,
         session: new SessionManager(session),
         taskLayer: new TaskLayer(),
         turnLayer: new TurnLayer(),
@@ -1000,7 +954,7 @@ export class MainAgent {
 
     // 切换当前视图上下文
     // 如果有活跃 session 在运行，只更新 #activeSessionId，不触碰全局执行上下文
-    // #processSession 会在消费该 session 的队列时自行切换到正确的上下文
+    // #processWorker 会在消费该 session 的队列时自行切换到正确的上下文
     if (!this.isActive) {
       this.#session = worker.session;
       this.#taskLayer = worker.taskLayer;
@@ -1235,16 +1189,10 @@ export class MainAgent {
       messages: turn.messages.map((m) => ({ ...m })),
     }));
     newSession.turns = clonedTurns;
-    // 仅复制与该 turn 范围相关的 tasks（taskId 匹配 turn 中的 tool call）
+    // 仅复制与该 turn 范围相关的 tasks（taskId 匹配 turn）
     const relevantTaskIds = new Set<string>();
     for (const turn of clonedTurns) {
-      for (const msg of turn.messages) {
-        if (msg.tool_calls) {
-          for (const tc of msg.tool_calls) {
-            if (tc.taskId) relevantTaskIds.add(tc.taskId);
-          }
-        }
-      }
+      if (turn.taskId) relevantTaskIds.add(turn.taskId);
     }
     newSession.tasks = (source.tasks ?? []).filter((t) => relevantTaskIds.has(t.taskId));
     this.#store.save(newSession);
@@ -1280,17 +1228,11 @@ export class MainAgent {
     sessionId?: string,
     mode?: "agent" | "plan",
     allowedTools?: string[],
+    worker?: WorkerState,
   ): Promise<Turn> {
-    const sess = this.#session;
-    // 如果指定了 sessionId 且不是当前会话，切换
-    if (sessionId && sessionId !== sess.session.id) {
-      const found = await this.switchSession(sessionId);
-      if (!found) {
-        throw new Error(`Session not found: ${sessionId}`);
-      }
-    }
+    const sess = worker?.session ?? this.#session;
     sess.transition("thinking");
-    this.#currentSender = send;
+    if (worker) worker.currentSender = send; else this.#notificationSender = send;
 
     const turn: Turn = {
       id: randomUUID(),
@@ -1368,8 +1310,8 @@ export class MainAgent {
         }
         recallResults = await recall(
           userMessage,
-          this.#taskLayer,
-          this.#turnLayer,
+          (worker?.taskLayer ?? this.#taskLayer),
+          (worker?.turnLayer ?? this.#turnLayer),
           queryEmbedding,
         );
       } catch {
@@ -1407,7 +1349,7 @@ export class MainAgent {
     }
 
     // 4. LLM stream loop
-    const buildResult = this.#ctx.buildMessages(
+    const buildResult = (worker?.ctx ?? this.#ctx).buildMessages(
       recentTurns,
       allTurns,
       recallResults,
@@ -1440,10 +1382,10 @@ export class MainAgent {
       // 窗口模式：无压缩，纯滑动窗口
     } else if (buildResult.compressionTask && sess.session.compressionMode !== "sync") {
       // 异步模式：后台 fire-and-forget
-      this.#ctx.runBackgroundCompression(buildResult.compressionTask).catch(() => {});
+      (worker?.ctx ?? this.#ctx).runBackgroundCompression(buildResult.compressionTask).catch(() => {});
     } else if (buildResult.compressionTask && sess.session.compressionMode === "sync") {
       // 同步模式：阻塞压缩后重建消息
-      const summary = await this.#ctx.runBlockingCompression(buildResult.compressionTask);
+      const summary = await (worker?.ctx ?? this.#ctx).runBlockingCompression(buildResult.compressionTask);
       if (summary) {
         // 清空 messages 并用压缩摘要 + 最后 3 个 turn 重建
         messages.length = 0;
@@ -1474,11 +1416,12 @@ export class MainAgent {
     let hadTodoWriteThisTurn = false;
     while (maxToolLoops-- > 0) {
       // 检查 steer 输入：注入到本轮上下文
-      if (this.#steerInput_global !== null) {
-        messages.push({ role: "user", content: this.#steerInput_global });
-        turn.messages.push({ role: "user", content: this.#steerInput_global });
-        const steered = this.#steerInput_global;
-        this.#steerInput_global = null;
+      const steerValue = worker?.steerInput ?? this.#steerInput_global;
+      if (steerValue !== null) {
+        messages.push({ role: "user", content: steerValue });
+        turn.messages.push({ role: "user", content: steerValue });
+        const steered = steerValue;
+        if (worker) worker.steerInput = null; else this.#steerInput_global = null;
         send({ type: "steer_applied", content: steered });
       }
 
@@ -1720,14 +1663,14 @@ export class MainAgent {
     // 7. 持久化
     this.#store.save(sess.session);
     this.#store.saveIndexes(
-      this.#session.session.id,
-      this.#taskLayer.serialize(),
-      this.#turnLayer.serialize(),
+      sess.session.id,
+      (worker?.taskLayer ?? this.#taskLayer).serialize(),
+      (worker?.turnLayer ?? this.#turnLayer).serialize(),
     );
 
     // 8. 异步索引 (不阻塞，窗口模式跳过)
     if (!isManualMode) {
-      this.#indexer.index(turn);
+      (worker?.indexer ?? this.#indexer).index(turn);
     }
 
     // 9. 先通知 turn 完成（重置 sending 状态），再发 Plan 事件（渲染按钮）
@@ -1766,7 +1709,7 @@ export class MainAgent {
       }
     }
 
-    this.#currentSender = null;
+    if (worker) worker.currentSender = null; else this.#notificationSender = null;
 
     // 11. 如有持久化的 todos，通知前端
     {

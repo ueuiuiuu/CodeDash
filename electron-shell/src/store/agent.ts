@@ -135,7 +135,7 @@ function notifyActiveChange() {
 let _listenerCleanup: (() => void) | null = null;
 /** Per-session 回调映射：sessionId → callback */
 let _sessionCallbacks = new Map<string, Array<(event: StreamEvent) => void>>();
-let _activeChatId: string | null = null;
+let _activeChatIds = new Map<string, string>();
 
 function ensureGlobalListener() {
   if (_listenerCleanup) return;
@@ -477,32 +477,32 @@ async function _chatInternal(
       case "done":
         state.done = true;
         // 先调 onEvent（让 sending 重置），再清理队列
-        if (_activeChatId === id) {
+        { const activeId = _activeChatIds.get(cbKey); if (activeId === id) {
           onEvent(structuredClone(state));
-          _activeChatId = null;
-        }
+          _activeChatIds.delete(cbKey);
+        } }
         { const cbsD = _sessionCallbacks.get(cbKey); if (cbsD) { const i = cbsD.indexOf(cb); if (i >= 0) cbsD.splice(i, 1); } }
         break;
 
       case "error":
         state.error = event.message ?? "Unknown error";
         state.done = true;
-        if (_activeChatId === id) {
+        { const activeId = _activeChatIds.get(cbKey); if (activeId === id) {
           onEvent(structuredClone(state));
-          _activeChatId = null;
-        }
+          _activeChatIds.delete(cbKey);
+        } }
         { const cbsE = _sessionCallbacks.get(cbKey); if (cbsE) { const i = cbsE.indexOf(cb); if (i >= 0) cbsE.splice(i, 1); } }
         break;
     }
 
     // 仅当这是活跃消息时，才推送 UI 更新
-    if (_activeChatId === id) {
+    if (_activeChatIds.get(cbKey) === id) {
       onEvent(structuredClone(state));
     }
   };
 
-  _activeChatId = id;
   const cbKey = sessionId ?? "default";
+  _activeChatIds.set(cbKey, id);
   if (!_sessionCallbacks.has(cbKey)) _sessionCallbacks.set(cbKey, []);
   _sessionCallbacks.get(cbKey)!.push(cb);
 
@@ -630,7 +630,7 @@ export const agent = {
 
   /** 停止当前请求 + 清空队列 */
   async stopChat(): Promise<void> {
-    _activeChatId = null;
+    _activeChatIds.clear();
     await agent.request("chat/abort");
   },
 
