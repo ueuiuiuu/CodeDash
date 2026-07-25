@@ -231,10 +231,19 @@ export class MainAgent {
     toolId: string;
   }> = [];
 
-  // 消息缓冲队列
-  #active = false;
-  #queue: QueuedOperation[] = [];
-  #steerInput: string | null = null;
+  // 消息缓冲队列 — 改为 per-session 并发
+  // 保留 #active/#queue 用于聚合查询，实际队列在 #workers 中
+  #activeSessionId: string | null = null;
+  #workers = new Map<string, {
+    queue: QueuedOperation[];
+    active: boolean;
+    session: SessionManager;
+    taskLayer: TaskLayer;
+    turnLayer: TurnLayer;
+    ctx: ContextManager;
+    steerInput: string | null;
+  }>();
+  #steerInput_global: string | null = null;
   #notificationSender: StreamSender | null = null;
 
   // 已扫描的项目工作目录（避免重复扫描）
@@ -632,14 +641,28 @@ export class MainAgent {
   // 消息缓冲与 steer
   // ==========================================================
 
-  /** 是否正在处理 turn */
+  /** 是否正在处理 turn（任何 session） */
   get isActive(): boolean {
-    return this.#active;
+    for (const w of this.#workers.values()) {
+      if (w.active) return true;
+    }
+    return false;
   }
 
-  /** 获取当前排队中的 op */
+  /** 查询指定 session 是否活跃 */
+  isSessionActive(sessionId: string): boolean {
+    return this.#workers.get(sessionId)?.active ?? false;
+  }
+
+  /** 获取当前排队中的 op（所有 session 汇总） */
   getQueuedMessages(): Array<{ id: string; message: string }> {
-    return this.#queue.map((q) => ({ id: q.id, message: q.message }));
+    const items: Array<{ id: string; message: string }> = [];
+    for (const w of this.#workers.values()) {
+      for (const q of w.queue) {
+        items.push({ id: q.id, message: q.message });
+      }
+    }
+    return items;
   }
 
   /**
@@ -647,16 +670,24 @@ export class MainAgent {
    * 在下一轮 tool loop 迭代时作为 user message 追加。
    */
   steer(input: string): void {
-    this.#steerInput = input;
+    this.#steerInput_global = input;
+    // 同步到所有活跃 worker
+    for (const w of this.#workers.values()) {
+      if (w.active) w.steerInput = input;
+    }
   }
 
-  /** 取消队列中指定 id 的 op（仅限尚未执行的） */
+  /** 取消队列中指定 id 的 op（仅限尚未执行的，跨所有 session） */
   cancelQueuedMessage(id: string): boolean {
-    const idx = this.#queue.findIndex((op) => op.id === id);
-    if (idx < 0) return false;
-    const [op] = this.#queue.splice(idx, 1);
-    op.resolve(null as unknown as Turn);
-    return true;
+    for (const w of this.#workers.values()) {
+      const idx = w.queue.findIndex((op) => op.id === id);
+      if (idx >= 0) {
+        const [op] = w.queue.splice(idx, 1);
+        op.resolve(null as unknown as Turn);
+        return true;
+      }
+    }
+    return false;
   }
 
   /** 设置通知发送器，用于在无活跃 turn 时也能推送队列状态和索引状态到前端 */
@@ -666,8 +697,8 @@ export class MainAgent {
   }
 
   /**
-   * 带队列语义的 chat 入口。
-   * 若当前无活跃 turn 则立即执行；否则将 op 入队，保持请求挂起直到处理完成。
+   * 带队列语义的 chat 入口（per-session 并发）。
+   * 每个 session 独立队列 + 消费循环，互不阻塞。
    */
   chat(
     message: string,
@@ -679,10 +710,12 @@ export class MainAgent {
     allowedTools?: string[],
   ): Promise<Turn> {
     return new Promise<Turn>((resolve, reject) => {
+      const sid = sessionId ?? this.#activeSessionId ?? "default";
+      const worker = this.#getOrCreateWorker(sid);
       const op: QueuedOperation = {
         id: randomUUID(),
         message,
-        sessionId,
+        sessionId: sid,
         workspaceRoot,
         systemPrompt,
         mode,
@@ -691,53 +724,122 @@ export class MainAgent {
         reject,
         send,
       };
-      this.#queue.push(op);
+      worker.queue.push(op);
 
       // 通知前端队列状态变化
       this.#notifyQueueChange();
 
-      if (!this.#active) {
-        this.#processQueue().catch(() => {});
+      if (!worker.active) {
+        this.#processSession(sid).catch(() => {});
       }
     });
   }
 
-  /** 中止当前活跃 turn 并清空队列 */
+  /** 中止当前活跃 session 的 turn 并清空其队列 */
   abortCurrentTurn(): void {
     this.#llm.abort();
-    // 清空 steer
-    this.#steerInput = null;
-    // 清空队列（reject 所有等待）
-    for (const op of this.#queue) {
-      op.reject(new Error("cancelled"));
+    this.#steerInput_global = null;
+    // 清空所有 session 的队列
+    for (const [, w] of this.#workers) {
+      for (const op of w.queue) {
+        op.reject(new Error("cancelled"));
+      }
+      w.queue = [];
+      w.active = false;
     }
-    this.#queue = [];
     this.#notifyQueueChange();
   }
 
   /** 通知前端队列状态变化 */
   #notifyQueueChange(): void {
-    const sender = this.#currentSender ?? this.#notificationSender;
+    // 聚合所有 session 的排队项
+    const allItems: Array<{ id: string; message: string }> = [];
+    for (const w of this.#workers.values()) {
+      for (const q of w.queue) {
+        allItems.push({ id: q.id, message: q.message });
+      }
+    }
+    // 尝试用当前活跃 session 的 sender，否则用全局通知 sender
+    const activeWorker = this.#activeSessionId ? this.#workers.get(this.#activeSessionId) : undefined;
+    const sender = activeWorker?.currentSenderRef?.() ?? this.#notificationSender;
     if (sender) {
       sender({
         type: "queue_status",
-        items: this.#queue.map((q) => ({ id: q.id, message: q.message })),
-        active: this.#active,
+        items: allItems,
+        active: this.isActive,
       });
     }
   }
 
-  /** 消费队列：逐项取出并执行 runTurn，直到队列为空 */
-  async #processQueue(): Promise<void> {
-    this.#active = true;
-    while (this.#queue.length > 0) {
-      const op = this.#queue.shift()!;
+  /** 获取或创建 per-session worker */
+  #getOrCreateWorker(sessionId: string) {
+    let w = this.#workers.get(sessionId);
+    if (!w) {
+      const sessionData = this.#store.load(sessionId);
+      if (!sessionData) {
+        // 创建新 session
+        const newSession = this.#store.create(undefined, "async");
+        const sm = new SessionManager(newSession);
+        this.#rebuildIndexes(newSession);
+        w = {
+          queue: [],
+          active: false,
+          session: sm,
+          taskLayer: new TaskLayer(),
+          turnLayer: new TurnLayer(),
+          ctx: new ContextManager(new TaskLayer()),
+          steerInput: null,
+        };
+        this.#workers.set(sessionId, w);
+        return w;
+      }
+      w = {
+        queue: [],
+        active: false,
+        session: new SessionManager(sessionData),
+        taskLayer: new TaskLayer(),
+        turnLayer: new TurnLayer(),
+        ctx: new ContextManager(new TaskLayer()),
+        steerInput: null,
+      };
+      // 从磁盘恢复索引
+      const loaded = this.#store.loadIndexes(sessionId);
+      if (loaded) {
+        w.taskLayer.loadFrom(loaded.taskLayerData);
+        w.turnLayer.loadFrom(loaded.turnLayerData);
+      } else {
+        this.#rebuildIndexes(sessionData);
+      }
+      this.#workers.set(sessionId, w);
+    }
+    return w;
+  }
+
+  /** 消费指定 session 的队列（per-session 并发循环） */
+  async #processSession(sessionId: string): Promise<void> {
+    const worker = this.#workers.get(sessionId);
+    if (!worker) return;
+    worker.active = true;
+
+    // 保存全局状态以便恢复
+    const savedSession = this.#session;
+    const savedTaskLayer = this.#taskLayer;
+    const savedTurnLayer = this.#turnLayer;
+    const savedCtx = this.#ctx;
+    const savedSteer = this.#steerInput_global;
+
+    while (worker.queue.length > 0) {
+      const op = worker.queue.shift()!;
       this.#notifyQueueChange();
 
+      // 切换至该 worker 的会话上下文
+      this.#session = worker.session;
+      this.#taskLayer = worker.taskLayer;
+      this.#turnLayer = worker.turnLayer;
+      this.#ctx = worker.ctx;
+      this.#steerInput_global = worker.steerInput;
+
       try {
-        if (op.sessionId && op.sessionId !== this.#session.session.id) {
-          await this.switchSession(op.sessionId);
-        }
         const turn = await this.runTurn(
           op.message,
           op.send,
@@ -751,24 +853,62 @@ export class MainAgent {
       } catch (e) {
         op.reject(e instanceof Error ? e : new Error(String(e)));
       }
+
+      // 存回变更
+      worker.taskLayer = this.#taskLayer;
+      worker.turnLayer = this.#turnLayer;
+      worker.ctx = this.#ctx;
+      worker.steerInput = this.#steerInput_global;
     }
-    this.#active = false;
+    worker.active = false;
+
+    // 恢复全局状态
+    this.#session = savedSession;
+    this.#taskLayer = savedTaskLayer;
+    this.#turnLayer = savedTurnLayer;
+    this.#ctx = savedCtx;
+    this.#steerInput_global = savedSteer;
     this.#notifyQueueChange();
+  }
+
+  /** 清空指定 session 的队列 */
+  #clearSessionQueue(sessionId: string): void {
+    const w = this.#workers.get(sessionId);
+    if (!w) return;
+    for (const op of w.queue) {
+      op.reject(new Error("session changed"));
+    }
+    w.queue = [];
   }
 
   // ==========================================================
   // 会话管理
   // ==========================================================
 
-  /** 创建新会话并切换到它 */
+  /** 创建新会话 */
   createNewSession(workspaceRoot?: string, compressionMode?: "async" | "sync" | "manual"): Session {
-    this.#clearQueue();
     const mode = compressionMode ?? "async";
     const session = this.#store.create(workspaceRoot, mode);
-    this.#session = new SessionManager(session);
-    // 新会话：清空并重建索引
+    const sm = new SessionManager(session);
+    this.#session = sm;
+    this.#activeSessionId = session.id;
+
+    // 创建 per-session worker
+    this.#workers.set(session.id, {
+      queue: [],
+      active: false,
+      session: sm,
+      taskLayer: new TaskLayer(),
+      turnLayer: new TurnLayer(),
+      ctx: new ContextManager(new TaskLayer()),
+      steerInput: null,
+    });
+
     this.#clearIndexes();
     this.#rebuildIndexes(session);
+    this.#ctx = this.#workers.get(session.id)!.ctx;
+    this.#taskLayer = this.#workers.get(session.id)!.taskLayer;
+    this.#turnLayer = this.#workers.get(session.id)!.turnLayer;
     this.#ctx.setCompressionMode(mode);
     this.#setupCompressionExecutor();
     this.#indexer = new IndexerAgent(
@@ -781,22 +921,40 @@ export class MainAgent {
     return session;
   }
 
-  /** 切换到指定会话 */
+  /** 切换到指定会话（仅改变 activeSessionId，不清空任何队列） */
   async switchSession(sessionId: string): Promise<boolean> {
     const session = this.#store.load(sessionId);
     if (!session) return false;
-    this.#clearQueue();
-    this.#session = new SessionManager(session);
-    this.#ctx.setCompressionMode(session.compressionMode ?? "async");
-    // 清空并尝试从磁盘恢复索引，失败则重建
-    this.#clearIndexes();
-    const loaded = this.#store.loadIndexes(sessionId);
-    if (loaded) {
-      this.#taskLayer.loadFrom(loaded.taskLayerData);
-      this.#turnLayer.loadFrom(loaded.turnLayerData);
-    } else {
-      this.#rebuildIndexes(session);
+    this.#activeSessionId = sessionId;
+
+    // 确保 worker 存在
+    let worker = this.#workers.get(sessionId);
+    if (!worker) {
+      worker = {
+        queue: [],
+        active: false,
+        session: new SessionManager(session),
+        taskLayer: new TaskLayer(),
+        turnLayer: new TurnLayer(),
+        ctx: new ContextManager(new TaskLayer()),
+        steerInput: null,
+      };
+      const loaded = this.#store.loadIndexes(sessionId);
+      if (loaded) {
+        worker.taskLayer.loadFrom(loaded.taskLayerData);
+        worker.turnLayer.loadFrom(loaded.turnLayerData);
+      } else {
+        this.#rebuildIndexes(session);
+      }
+      this.#workers.set(sessionId, worker);
     }
+
+    // 切换当前视图上下文
+    this.#session = worker.session;
+    this.#taskLayer = worker.taskLayer;
+    this.#turnLayer = worker.turnLayer;
+    this.#ctx = worker.ctx;
+    this.#ctx.setCompressionMode(session.compressionMode ?? "async");
     this.#indexer = new IndexerAgent(
       session.id,
       this.#taskLayer,
@@ -889,14 +1047,6 @@ export class MainAgent {
     }
   }
 
-  /** 清空队列（会话切换用，静默 reject 所有等待） */
-  #clearQueue(): void {
-    for (const op of this.#queue) {
-      op.reject(new Error("session changed"));
-    }
-    this.#queue = [];
-  }
-
   /** 列出所有会话摘要 */
   listSessions(): Array<{ id: string; state: string; workspaceRoot?: string; title?: string; compressionMode?: string; createdAt: number }> {
     const ids = this.#store.listIds();
@@ -910,8 +1060,17 @@ export class MainAgent {
       .filter(Boolean) as Array<{ id: string; state: string; workspaceRoot?: string; title?: string; compressionMode?: string; createdAt: number }>;
   }
 
-  /** 删除会话 */
+  /** 删除会话（同时取消正在运行的 worker 并清理队列） */
   deleteSession(sessionId: string): boolean {
+    const w = this.#workers.get(sessionId);
+    if (w) {
+      for (const op of w.queue) {
+        op.reject(new Error("session deleted"));
+      }
+      w.queue = [];
+      w.active = false;
+      this.#workers.delete(sessionId);
+    }
     return this.#store.delete(sessionId);
   }
 
@@ -1267,11 +1426,11 @@ export class MainAgent {
     let hadTodoWriteThisTurn = false;
     while (maxToolLoops-- > 0) {
       // 检查 steer 输入：注入到本轮上下文
-      if (this.#steerInput !== null) {
-        messages.push({ role: "user", content: this.#steerInput });
-        turn.messages.push({ role: "user", content: this.#steerInput });
-        const steered = this.#steerInput;
-        this.#steerInput = null;
+      if (this.#steerInput_global !== null) {
+        messages.push({ role: "user", content: this.#steerInput_global });
+        turn.messages.push({ role: "user", content: this.#steerInput_global });
+        const steered = this.#steerInput_global;
+        this.#steerInput_global = null;
         send({ type: "steer_applied", content: steered });
       }
 

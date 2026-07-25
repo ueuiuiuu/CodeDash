@@ -244,6 +244,13 @@ server.on("session/delete", async (params) => {
   return { deleted: ok };
 });
 
+// session/active — 查询指定 session 是否正在处理 turn
+server.on("session/active", async (params) => {
+  const p = params as { sessionId: string } | null;
+  if (!p?.sessionId) return { active: agent.isActive };
+  return { active: agent.isSessionActive(p.sessionId) };
+});
+
 // session/history — 获取会话历史消息
 server.on("session/history", async (params) => {
   const p = params as { sessionId: string } | null;
@@ -321,8 +328,9 @@ server.on("agent/chat", async (params) => {
     config.tools.workspaceRoot = p.workspaceRoot;
   }
 
+  const sid = p.sessionId ?? "default";
   const send: StreamSender = (event) => {
-    server.notify("agent/stream", event);
+    server.notify("agent/stream", { ...event, _sid: sid });
   };
 
   // 启动 autoStart 插件
@@ -411,8 +419,12 @@ server.on("chat/queue", async () => {
   return { items };
 });
 
-// chat/active — 查询是否正在处理 turn
-server.on("chat/active", async () => {
+// chat/active — 查询是否正在处理 turn（可选指定 sessionId）
+server.on("chat/active", async (params) => {
+  const p = params as { sessionId?: string } | null;
+  if (p?.sessionId) {
+    return { active: agent.isSessionActive(p.sessionId) };
+  }
   return { active: agent.isActive };
 });
 

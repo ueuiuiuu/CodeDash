@@ -111,6 +111,14 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  // 持久化当前活跃会话，下次打开同项目时自动恢复
+  useEffect(() => {
+    if (currentSessionId !== "default" && workspaceRoot) {
+      const lastKey = "udash_last_session_" + workspaceRoot.replace(/[\\/]/g, "_");
+      localStorage.setItem(lastKey, currentSessionId);
+    }
+  }, [currentSessionId, workspaceRoot]);
+
   // 监听 agent 活跃状态
   useEffect(() => {
     const u = agent.onActiveChange(setIsActive);
@@ -264,12 +272,16 @@ export default function App() {
       // 自动打开 Git 仓库
       gitStore.open(folderPath).catch(() => {});
 
-      // 切换到该项目的会话（有则选第一个，无则创建新会话）
+      // 切换到该项目的会话（优先上次活跃的，否则选第一个，无则创建新会话）
       try {
         const result = await agent.listSessions(folderPath);
         const projectSessions = result.sessions ?? [];
         if (projectSessions.length > 0) {
-          setCurrentSessionId(projectSessions[0].id);
+          // 优先读取上次活跃的会话
+          const lastKey = "udash_last_session_" + folderPath.replace(/[\\/]/g, "_");
+          const lastId = localStorage.getItem(lastKey);
+          const found = lastId && projectSessions.find((s: any) => s.id === lastId);
+          setCurrentSessionId(found ? found.id : projectSessions[0].id);
         } else {
           const created = await agent.createSession(folderPath);
           if (created?.sessionId) setCurrentSessionId(created.sessionId);
@@ -470,6 +482,7 @@ export default function App() {
         onWindowMaximize={() => window.udash.windowMaximize()}
         onWindowClose={() => window.udash.windowClose()}
       />
+    <NotificationToast />
     <BrowserOverlay />
     </>
   );

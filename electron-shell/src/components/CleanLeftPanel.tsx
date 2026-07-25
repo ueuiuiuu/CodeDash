@@ -75,6 +75,8 @@ export default function CleanLeftPanel({
 
   // 有链任务的会话（自动化触发的待执行会话）
   const [chainPendingSet, setChainPendingSet] = useState<Set<string>>(new Set());
+  // 正在运行的会话（用于转圈指示器）
+  const [activeSessionIds, setActiveSessionIds] = useState<Set<string>>(new Set());
 
   const [dividerY, setDividerY] = useState(50); // 百分比, 上方项目区高度
   const dividerRef = useRef<HTMLDivElement>(null);
@@ -87,6 +89,21 @@ export default function CleanLeftPanel({
   useEffect(() => {
     setProjects(getRecentProjects());
   }, [workspaceRoot]);
+
+  // 轮询活跃 session 状态（用于转圈指示器）
+  useEffect(() => {
+    const interval = setInterval(async () => {
+      try {
+        const active = new Set<string>();
+        for (const s of sessions) {
+          const r = await agent.request("session/active", { sessionId: s.id }) as any;
+          if (r?.active) active.add(s.id);
+        }
+        setActiveSessionIds(active);
+      } catch {}
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [sessions]);
 
   // 加载会话列表（保持滚动位置）
   const loadSessions = useCallback(async () => {
@@ -460,13 +477,18 @@ export default function CleanLeftPanel({
                }}
               >
                 <span
-                  className={`clean-session-dot${chainPendingSet.has(s.id) ? " chain-pending" : ""}`}
+                  className={`clean-session-dot${chainPendingSet.has(s.id) ? " chain-pending" : ""}${activeSessionIds.has(s.id) ? " active-spin" : ""}`}
                   style={{
-                    background: chainPendingSet.has(s.id)
-                      ? "#4080ff"
-                      : s.id === currentSessionId
-                        ? "var(--accent)"
-                        : "var(--fg-dim)",
+                    background: activeSessionIds.has(s.id)
+                      ? "transparent"
+                      : chainPendingSet.has(s.id)
+                        ? "#4080ff"
+                        : s.id === currentSessionId
+                          ? "var(--accent)"
+                          : "var(--fg-dim)",
+                    borderColor: activeSessionIds.has(s.id)
+                      ? "var(--accent)"
+                      : "transparent",
                   }}
                 />
                 <div className="clean-session-info">

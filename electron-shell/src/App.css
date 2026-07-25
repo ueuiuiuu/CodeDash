@@ -1,4 +1,4 @@
-﻿* {
+* {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
@@ -6018,6 +6018,19 @@ html, body, #root {
   flex-shrink: 0;
 }
 
+.clean-session-dot.active-spin {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--accent);
+  border-top-color: transparent;
+  background: transparent;
+  animation: session-spin 1s linear infinite;
+}
+
+@keyframes session-spin {
+  to { transform: rotate(360deg); }
+}
+
 .clean-session-info {
   flex: 1;
   min-width: 0;
@@ -6414,6 +6427,21 @@ html, body, #root {
   cursor: pointer;
   animation: toast-slide-in 0.35s ease-out;
   transition: opacity 0.3s, transform 0.3s;
+}
+
+.notification-toast.level-info {
+  background: #1a2332;
+  border-color: #4a9eff;
+}
+
+.notification-toast.level-success {
+  background: #1a2e1a;
+  border-color: #4caf50;
+}
+
+.notification-toast.level-error {
+  background: #2e1a1a;
+  border-color: #ef4444;
 }
 
 .notification-toast.fading {

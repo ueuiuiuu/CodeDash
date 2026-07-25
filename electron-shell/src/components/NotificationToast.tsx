@@ -38,7 +38,7 @@ export default function NotificationToast() {
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`notification-toast${t.fading ? " fading" : ""}`}
+          className={`notification-toast${t.fading ? " fading" : ""}${t.level ? " level-" + t.level : ""}`}
           onClick={() => dismiss(t.id)}
         >
           <div className="notification-toast-title">{t.title}</div>
