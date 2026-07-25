@@ -16,6 +16,7 @@ import {
   applyModelConfig,
   type ModelConfig,
 } from "../store/agent";
+import { useT } from "../i18n";
 import MarkdownView from "./MarkdownView";
 import FileChangeBar, { type FileChangeItem } from "./FileChangeBar";
 import { hasPlanStructure } from "./PlanMessageCard";
@@ -52,20 +53,21 @@ type Props = {
   browserFollow?: boolean;
 };
 
-// ---- 工具名称 → 中文短标签 ----
+// ---- 工具名称 → 标签 ----
 
-const TOOL_LABELS: Record<string, string> = {
-  Bash: "执行命令",
-  ReadFile: "读取文件",
-  EditFile: "编辑文件",
-  WriteFile: "写入文件",
-  Glob: "搜索文件",
-  Grep: "搜索内容",
-  WebFetch: "抓取网页",
+const TOOL_LABEL_KEYS: Record<string, string> = {
+  Bash: "chat.tool.Bash",
+  ReadFile: "chat.tool.ReadFile",
+  EditFile: "chat.tool.EditFile",
+  WriteFile: "chat.tool.WriteFile",
+  Glob: "chat.tool.Glob",
+  Grep: "chat.tool.Grep",
+  WebFetch: "chat.tool.WebFetch",
 };
 
-function toolLabel(name: string): string {
-  return TOOL_LABELS[name] ?? name;
+function toolLabel(name: string, t: ReturnType<typeof useT>): string {
+  const key = TOOL_LABEL_KEYS[name];
+  return key ? t(key) : name;
 }
 
 /** 从 tool arguments 中提取一句话描述 */
@@ -142,6 +144,7 @@ function DiffView({ diff }: { diff: ToolDiff }) {
 // pending/running: 仅显示状态行
 // completed/error: 结果直接内联展示（可通过 Settings 控制默认展开/收起）
 function ToolCallLine({ tc }: { tc: ToolCallState }) {
+  const t = useT();
   const [collapsed, setCollapsed] = useState(() => {
     return localStorage.getItem("udash_tool_output_expanded") === "0";
   });
@@ -166,7 +169,7 @@ function ToolCallLine({ tc }: { tc: ToolCallState }) {
         onClick={() => done && setCollapsed(!collapsed)}
       >
         <span className="tl-icon">{icon}</span>
-        <span className="tl-name">{toolLabel(tc.name)}</span>
+        <span className="tl-name">{toolLabel(tc.name, t)}</span>
         {summary && <span className="tl-arg">{summary}</span>}
         {done && <span className="tl-toggle">{collapsed ? "▸" : "▾"}</span>}
       </div>
@@ -231,15 +234,16 @@ function ThoughtBlock({ content, isLatest }: { content: string; isLatest: boolea
 // ---- 子组件：流式状态指示器 ----
 
 function StreamIndicator({ state }: { state: StreamState }) {
+  const t = useT();
   if (state.done || state.error) return null;
 
-  // 工具执行中 / 规划中始终显示指示器，即使已有文本输出
+  // Show indicator during active phases even when text output exists
   const isActivePhase = state.status === "executing" || state.status === "planning";
   const hasText = state.blocks.some((b) => b.type === "text" && b.content);
   if (hasText && !isActivePhase) return null;
 
   let hint: string;
-  if (state.status === "recalling") hint = "正在检索记忆...";
+  if (state.status === "recalling") hint = t("chat.recalling");
   else if (state.status === "awaiting_approval") hint = "Awaiting approval...";
   else if (state.status === "executing") hint = "Executing...";
   else if (state.status === "planning") hint = "Planning next moves...";
@@ -266,14 +270,15 @@ function ApprovalCard({
   onReject: () => void;
   approving: boolean;
 }) {
+  const t = useT();
   return (
     <div className="approval-card">
       <div className="approval-header">
         <span className="approval-icon">&#9888;</span>
-        <span>批准工具执行</span>
+        <span>{t("chat.approveTools")}</span>
       </div>
       <div className="approval-tool-name">
-        {toolLabel(pending.toolName)}
+        {toolLabel(pending.toolName, t)}
       </div>
       <div className="approval-args">
         {toolSummary(pending.toolName, pending.arguments)}
@@ -299,6 +304,7 @@ function ApprovalCard({
 }
 
 export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow }: Props) {
+  const t = useT();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
@@ -322,6 +328,77 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const [indexingPhase, setIndexingPhase] = useState<string>("");
   const [agentMode, setAgentMode] = useState<"agent" | "plan" | "chain">("agent");
   // 记录实际用于执行 plan 的模式，区分用户手动切换 vs 内部执行
+
+  // —— @mention 插件弹出 ——
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionPlugins, setMentionPlugins] = useState<Array<{ name: string; description: string }>>([]);
+  const [mentionFilter, setMentionFilter] = useState("");
+  const [mentionPos, setMentionPos] = useState({ x: 0, y: 0 });
+  const mentionTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // 加载 MCP 插件列表
+  const loadMentionPlugins = useCallback(async () => {
+    try {
+      const result = await agent.request("mcp/list", {}) as any;
+      if (result?.plugins) setMentionPlugins(result.plugins);
+    } catch { /* agent-core not ready */ }
+  }, []);
+
+  // 处理 @mention 选择
+  const handleMentionSelect = useCallback((pluginName: string) => {
+    const textarea = mentionTextareaRef.current;
+    if (!textarea) return;
+    const cursorPos = textarea.selectionStart;
+    // 找到光标前最后一个 @
+    const textBefore = input.substring(0, cursorPos);
+    const atIdx = textBefore.lastIndexOf("@");
+    if (atIdx >= 0) {
+      const beforeAt = input.substring(0, atIdx);
+      const afterAt = input.substring(cursorPos);
+      const newInput = beforeAt + "@" + pluginName + " " + afterAt;
+      setInput(newInput);
+    }
+    setMentionOpen(false);
+    textarea.focus();
+  }, [input]);
+
+  // 输入变化处理（检测 @mention）
+  const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInput(val);
+    mentionTextareaRef.current = e.target;
+
+    // 检测是否刚输入了 @
+    const cursorPos = e.target.selectionStart;
+    const textBefore = val.substring(0, cursorPos);
+    const atIdx = textBefore.lastIndexOf("@");
+    if (atIdx >= 0) {
+      // @ 后面的字符（可能是过滤词）
+      const afterAt = textBefore.substring(atIdx + 1);
+      // 如果 @ 后面包含空格，说明在输入普通文本，关闭弹出
+      if (afterAt.includes(" ")) {
+        setMentionOpen(false);
+        return;
+      }
+      setMentionFilter(afterAt);
+      // 计算弹出位置（大致在 @ 字符附近）
+      const rect = e.target.getBoundingClientRect();
+      const lineHeight = 18;
+      const lines = textBefore.substring(0, atIdx).split("\n");
+      const col = atIdx - textBefore.lastIndexOf("\n") - 1;
+      setMentionPos({
+        x: Math.min(col * 8, rect.width - 200),
+        y: rect.height - 20,
+      });
+      // 加载插件列表并显示弹出
+      if (!mentionOpen) {
+        loadMentionPlugins();
+      }
+      setMentionOpen(true);
+    } else {
+      setMentionOpen(false);
+    }
+  }, [mentionOpen, loadMentionPlugins]);
   const executingPlanRef = useRef(false);
   // 流输出节流 ref，降低 chain 执行时的消息渲染频率
   const _streamThrottleRef = useRef(0);
@@ -546,18 +623,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     return () => { u4(); u5(); u6(); u7(); u8(); u9(); u10(); };
   }, []);
 
-  useEffect(() => {
-    setMessages([]);
-    setCurrentStream(null);
-    setSending(false);
-    setApproving(false);
-    setTodos([]);
-    setPlanData(null);
-    setExpandedUserMsgs(new Set());
-    setPushedUserMsgs(new Set());
-    setStickyClipBottoms(new Map());
-    // 重新读取 render window size（可能被 Settings 更新了），同步到 loadedCount
-    let windowSize = 8;
+ useEffect(() => {
+   setMessages([]);
+   setCurrentStream(null);
+   setSending(false);
+   setStopping(false);
+   setApproving(false);
+   setTodos([]);
+   setPlanData(null);
+   setExpandedUserMsgs(new Set());
+   setPushedUserMsgs(new Set());
+   setStickyClipBottoms(new Map());
+   console.log("[CHAT] currentSessionId changed to:", currentSessionId, "sending reset to false");
+   // 重新读取 render window size（可能被 Settings 更新了），同步到 loadedCount
+   let windowSize = 8;
     try {
       const raw = localStorage.getItem("udash_settings");
       windowSize = raw ? (JSON.parse(raw).chatRenderWindowSize ?? 8) : 8;
@@ -1200,7 +1279,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           for (const b of state.blocks) {
             if (
               b.type === "tool" &&
-              (b.call.name === "browser_navigate" || b.call.name.startsWith("browser_")) &&
+              b.call.name === "BrowserNavigate" &&
               !browserNavRef.current.has(b.call.id)
             ) {
               browserNavRef.current.add(b.call.id);
@@ -1216,10 +1295,11 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     [browserFollow, onBrowserNavigate],
   );
 
-  const handleSend = useCallback(async (forcedMsg?: string) => {
-    // 用户发送新消息，恢复自动滚底
-    autoScrollPausedRef.current = false;
-    let actualMsg = forcedMsg ?? input;
+ const handleSend = useCallback(async (forcedMsg?: string) => {
+   console.log("[CHAT] handleSend called", { forcedMsg, input: input?.trim(), stopping, currentSessionId, sending });
+   // 用户发送新消息，恢复自动滚底
+   autoScrollPausedRef.current = false;
+   let actualMsg = forcedMsg ?? input;
     const fullOverride = fullMessageRef.current;
     if (!forcedMsg && fullOverride) {
       actualMsg = fullOverride;
@@ -1669,19 +1749,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     return () => document.removeEventListener("mousedown", handler);
   }, [copyMenuAsstIdx]);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      if (isActive && input.trim() && !chooseMode) {
-        setChooseMode(true);
-      } else {
-        handleSend();
-      }
-    }
-    if (e.key === "Escape" && chooseMode) {
-      setChooseMode(false);
-    }
-  };
+ const handleKeyDown = (e: React.KeyboardEvent) => {
+   console.log("[CHAT] handleKeyDown", { isActive, sending, stopping, chooseMode, input: input.trim(), currentSessionId });
+   if (e.key === "Enter" && !e.shiftKey) {
+     e.preventDefault();
+     if (isActive && input.trim() && !chooseMode) {
+       setChooseMode(true);
+     } else {
+       handleSend();
+     }
+   }
+   if (e.key === "Escape" && chooseMode) {
+     setChooseMode(false);
+   }
+ };
 
   const handleUndoFile = useCallback((item: FileChangeItem) => {
     setFileChanges((prev) => prev.map((f) => (f.id === item.id ? { ...f, accepted: false } : f)));
@@ -2168,7 +2249,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         <div className="queue-area">
           {queuedItems.map((item) => (
             <div key={item.id} className="queue-item">
-              <span className="queue-label">排队中...</span>
+              <span className="queue-label">{t("chat.queue")}</span>
               <span className="queue-text" title={item.message}>
               </span>
               <button
@@ -2230,12 +2311,61 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         />
       ) : (
       <div className="chat-input-area">
+        {/* @mention 插件弹出菜单 */}
+        {mentionOpen && mentionPlugins.length > 0 && (
+          <div
+            className="mention-popup"
+            style={{
+              position: "absolute",
+              bottom: "100%",
+              left: mentionPos.x,
+              marginBottom: 4,
+              background: "var(--bg-lighter)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              boxShadow: "0 4px 16px rgba(0,0,0,0.3)",
+              minWidth: 200,
+              maxHeight: 200,
+              overflow: "auto",
+              zIndex: 1000,
+            }}
+          >
+            {mentionPlugins
+              .filter((p) => !mentionFilter || p.name.includes(mentionFilter) || p.description.includes(mentionFilter))
+              .map((p) => (
+                <div
+                  key={p.name}
+                  className="mention-popup-item"
+                  onClick={() => handleMentionSelect(p.name)}
+                  style={{
+                    padding: "8px 12px",
+                    cursor: "pointer",
+                    fontSize: 12,
+                    borderBottom: "1px solid var(--border)",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = "var(--bg)"; }}
+                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = "none"; }}
+                >
+                  <span style={{ fontWeight: 600 }}>@{p.name}</span>
+                  <span style={{ fontSize: 10, color: "var(--fg-dim)", marginLeft: 8 }}>{p.description}</span>
+                </div>
+              ))}
+            {mentionPlugins.filter((p) => !mentionFilter || p.name.includes(mentionFilter) || p.description.includes(mentionFilter)).length === 0 && (
+              <div style={{ padding: "8px 12px", fontSize: 11, color: "var(--fg-dim)" }}>
+                {t("mention.noMatch")}
+              </div>
+            )}
+          </div>
+        )}
         <textarea
           className="chat-input"
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={handleInputChange}
           onKeyDown={handleKeyDown}
-          placeholder={isActive ? "输入补充提示词，Enter 选择排队/注入 ..." : "输入消息，Enter 发送..."}
+          placeholder={isActive ? t("chat.steerPlaceholder") : t("chat.inputPlaceholder")}
           rows={3}
         />
       </div>
@@ -2303,7 +2433,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                     </button>
                   ))}
                   <div className="role-select-footer">
-                    <span className="role-select-hint">Settings → RBAC 管理</span>
+                    <span className="role-select-hint">{t("chat.rbacHint")}</span>
                   </div>
                 </div>
               )}
@@ -2343,7 +2473,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
             )}
             {modelMenuOpen && models.length === 0 && (
               <div className="model-dropdown-menu">
-                <span className="model-dropdown-empty">请在 Settings &gt; Models 中添加</span>
+                <span className="model-dropdown-empty">{t("chat.emptyModels")}</span>
               </div>
             )}
           </div>

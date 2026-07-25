@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import {
   getRecentProjects,
@@ -63,6 +64,7 @@ export default function CleanLeftPanel({
 }: Props) {
   const [projects, setProjects] = useState<RecentProject[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const t = useT();
   const [loading, setLoading] = useState(false);
   const [pinned, setPinned] = useState<Set<string>>(new Set());
 
@@ -380,19 +382,19 @@ export default function CleanLeftPanel({
           disabled={loading}
         >
           <span className="clean-nav-icon">+</span>
-          <span>{loading ? "创建中..." : "新对话"}</span>
+          <span>{loading ? t("clean.creating") : t("clean.newChat")}</span>
         </button>
         <button className="clean-nav-btn" onClick={onSkills}>
           <span className="clean-nav-icon">⚡</span>
-          <span>技能</span>
+          <span>{t("clean.skills")}</span>
         </button>
         <button className="clean-nav-btn" onClick={onAutomation}>
           <span className="clean-nav-icon">⏱</span>
-          <span>自动化</span>
+          <span>{t("clean.automation")}</span>
         </button>
         <button className="clean-nav-btn" onClick={() => {}}>
           <span className="clean-nav-icon">📁</span>
-          <span>项目</span>
+          <span>{t("clean.projects")}</span>
         </button>
       </div>
 
@@ -401,10 +403,10 @@ export default function CleanLeftPanel({
         className="clean-left-projects"
         style={{ height: `${dividerY}%`, minHeight: 0 }}
       >
-        <div className="clean-section-label">项目</div>
+        <div className="clean-section-label">{t("clean.projects")}</div>
         <div className="clean-project-list">
           {projects.length === 0 ? (
-            <div className="clean-empty-hint">暂无最近项目</div>
+            <div className="clean-empty-hint">{t("clean.noRecentProjects")}</div>
           ) : (
             projects.map((p) => (
               <div
@@ -448,10 +450,10 @@ export default function CleanLeftPanel({
         className="clean-left-sessions"
         style={{ height: `${100 - dividerY}%`, minHeight: 0 }}
       >
-        <div className="clean-section-label">会话</div>
+        <div className="clean-section-label">{t("clean.sessions")}</div>
         <div className="clean-session-list" ref={sessionListRef}>
           {sortedSessions.length === 0 ? (
-            <div className="clean-empty-hint">暂无会话</div>
+            <div className="clean-empty-hint">{t("clean.noSessions")}</div>
           ) : (
             sortedSessions.map((s) => (
               <div
@@ -461,9 +463,11 @@ export default function CleanLeftPanel({
                   borderColor: s.id === currentSessionId ? "var(--accent)" : "transparent",
                   background: s.id === currentSessionId ? "var(--accent-alpha)" : "transparent",
                 }}
-                onClick={() => {
-                  if (s.id !== currentSessionId) onSelectSession(s.id);
-                }}
+               onClick={() => {
+                 console.log("[CLP] session onClick", { id: s.id, currentSessionId, title: s.title });
+                 if (s.id !== currentSessionId) onSelectSession(s.id);
+                 if (s.id !== currentSessionId) agent.switchSession(s.id).catch(() => {});
+               }}
               >
                 <span
                   className={`clean-session-dot${chainPendingSet.has(s.id) ? " chain-pending" : ""}`}
@@ -506,7 +510,7 @@ export default function CleanLeftPanel({
                     <>
                       <div className="clean-session-title">
                         {pinned.has(s.id) && (
-                          <span className="clean-session-pin" title="已置顶">📌</span>
+                          <span className="clean-session-pin" title={t("clean.pinned")}>📌</span>
                         )}
                         {s.title || "Untitled"}
                       </div>
@@ -580,7 +584,7 @@ export default function CleanLeftPanel({
       <div className="clean-left-footer">
         <button className="clean-nav-btn" onClick={onSettings}>
           <span className="clean-nav-icon">⚙</span>
-          <span>设置</span>
+          <span>{t("clean.settings")}</span>
         </button>
       </div>
     </div>

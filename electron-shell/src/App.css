@@ -93,23 +93,26 @@ html[data-theme="green"] {
 
 /* ---- 全局暗色滚动条 ---- */
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 6px;
+  height: 6px;
+  transition: width 0.2s ease, height 0.2s ease;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
-  border-radius: 5px;
-  border: 2px solid transparent;
+  border-radius: 14px;
+  border: 1px solid transparent;
   background-clip: content-box;
-  min-height: 32px;
+  min-height: 28px;
+  transition: background 0.2s ease, border-radius 0.2s ease;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
-  border: 2px solid transparent;
+  border: 1px solid transparent;
   background-clip: content-box;
+  border-radius: 16px;
 }
 ::-webkit-scrollbar-corner {
   background: transparent;
@@ -122,6 +125,13 @@ html, body, #root {
   color: var(--fg);
   font-family: "Segoe UI", -apple-system, sans-serif;
   font-size: 13px;
+}
+
+/* ---- 全局焦点环 ---- */
+*:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 8px;
 }
 
 .app {
@@ -141,6 +151,7 @@ html, body, #root {
   -webkit-app-region: drag;
   user-select: none;
   flex-shrink: 0;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
 }
 
 .toolbar-title {
@@ -170,7 +181,8 @@ html, body, #root {
   padding: 3px 10px;
   cursor: pointer;
   font-size: 12px;
-  border-radius: 3px;
+  border-radius: 10px;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 
 .tb-btn:hover {
@@ -180,6 +192,11 @@ html, body, #root {
 .tb-btn.active {
   background: var(--bg-active);
   border-color: var(--border);
+}
+
+.tb-btn:active {
+  background: var(--bg-hover);
+  transform: scale(0.97);
 }
 
 /* 窗口控制按钮 */
@@ -202,7 +219,7 @@ html, body, #root {
   border: none;
   color: var(--fg-dim);
   cursor: pointer;
-  border-radius: 3px;
+  border-radius: 10px;
   -webkit-app-region: no-drag;
 }
 
@@ -231,25 +248,27 @@ html, body, #root {
 .resize-handle {
   width: 4px;
   background: var(--border);
-  transition: background 0.15s;
+  transition: background 0.15s, transform 0.12s;
   cursor: col-resize;
 }
 
 .resize-handle:hover,
 .resize-handle[data-resize-handle-active] {
   background: var(--accent);
+  transform: scaleX(1.5);
 }
 
 .resize-handle-h {
   height: 4px;
   background: var(--border);
-  transition: background 0.15s;
+  transition: background 0.15s, transform 0.12s;
   cursor: row-resize;
 }
 
 .resize-handle-h:hover,
 .resize-handle-h[data-resize-handle-active] {
   background: var(--accent);
+  transform: scaleY(1.5);
 }
 
 /* 面板通用 */
@@ -301,6 +320,10 @@ html, body, #root {
 .panel-tab.active {
   color: var(--fg-bright);
   border-bottom-color: var(--accent);
+}
+
+.panel-tab:active {
+  opacity: 0.85;
 }
 
 /* ---- 预览面板 ---- */
@@ -373,7 +396,7 @@ html, body, #root {
   cursor: pointer;
   font-family: inherit;
   padding: 2px 6px;
-  border-radius: 3px;
+  border-radius: 10px;
   white-space: nowrap;
 }
 
@@ -391,7 +414,7 @@ html, body, #root {
   max-width: 360px;
   background: var(--bg-lighter);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 14px;
   box-shadow: 0 4px 16px rgba(0,0,0,0.25);
   z-index: 1000;
   overflow: hidden;
@@ -432,10 +455,12 @@ html, body, #root {
 }
 
 .filetree-project-empty {
-  padding: 10px 12px;
+  padding: 16px 12px;
   font-size: 12px;
   color: var(--fg-dim);
   font-style: italic;
+  text-align: center;
+  opacity: 0.6;
 }
 
 .filetree-project-sep {
@@ -446,15 +471,19 @@ html, body, #root {
 
 /* 文件树 */
 .file-tree-item {
-  padding: 2px 8px;
+  padding: 3px 10px;
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
   font-size: 13px;
+  transition: background 0.12s, color 0.12s, padding-left 0.12s;
+  border-radius: 10px;
+  margin: 1px 6px;
 }
 
 .file-tree-item:hover {
   background: var(--bg-hover);
+  color: var(--fg-bright);
 }
 
 .file-tree-item.dir {
@@ -477,30 +506,35 @@ html, body, #root {
 .editor-tab {
   display: flex;
   align-items: center;
-  padding: 4px 12px;
+  padding: 5px 14px;
   font-size: 12px;
   cursor: pointer;
   border-right: 1px solid var(--border);
   white-space: nowrap;
   color: var(--fg-dim);
   flex-shrink: 0;
+  transition: background 0.15s, color 0.15s;
+  position: relative;
 }
 
 .editor-tab.active {
   background: var(--bg);
   color: var(--fg-bright);
+  border-bottom: 2px solid var(--accent);
+  margin-bottom: 0;
 }
 
 .editor-tab-close {
-  margin-left: 6px;
+  margin-left: 8px;
   background: none;
   border: none;
   color: var(--fg-dim);
   cursor: pointer;
   font-size: 14px;
-  padding: 0 2px;
-  border-radius: 3px;
+  padding: 0 4px;
+  border-radius: 10px;
   line-height: 1;
+  transition: background 0.12s, color 0.12s;
 }
 
 .editor-tab-close:hover {
@@ -538,18 +572,20 @@ html, body, #root {
   display: flex;
   gap: 8px;
   max-width: 100%;
+  margin-bottom: 4px;
 }
 
 .chat-msg.assistant,
 .chat-msg.error {
-  margin-bottom: 8px;
+  margin-bottom: 10px;
+  position: relative;
 }
 
 .msg-avatar {
   flex-shrink: 0;
   width: 28px;
   height: 28px;
-  border-radius: 4px;
+  border-radius: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -571,20 +607,30 @@ html, body, #root {
 }
 
 .msg-bubble {
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: 8px 12px;
+  border-radius: 16px;
   white-space: pre-wrap;
   word-break: break-word;
-  line-height: 1.5;
+  line-height: 1.55;
+  transition: border-color 0.12s, box-shadow 0.15s, background 0.15s;
+}
+
+/* 助手消息左边缘 accent */
+.chat-msg.assistant .msg-bubble {
+  border-left: 3px solid var(--accent-dim);
+  border-radius: 14px;
+  background: var(--bg);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.04);
 }
 
 .chat-msg.user .msg-bubble {
   background: var(--bg-lighter);
   border: 1px solid var(--border);
   color: var(--fg);
-  padding: 8px 12px;
-  border-radius: 4px;
+  padding: 10px 14px;
+  border-radius: 14px;
   width: 100%;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.04);
 }
 
 /* 用户消息收折：默认一行截断，点击展开 */
@@ -638,9 +684,10 @@ html, body, #root {
 }
 
 .chat-msg.error .msg-bubble {
-  background: rgba(244, 71, 71, 0.12);
+  background: rgba(244, 71, 71, 0.08);
   border-left: 3px solid var(--error);
   color: var(--error);
+  border-radius: 14px;
 }
 
 /* ---- 可折叠块 (推理/工具) ---- */
@@ -649,11 +696,12 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 6px;
+  padding: 5px 8px;
   cursor: pointer;
   user-select: none;
-  border-radius: 3px;
+  border-radius: 12px;
   font-size: 12px;
+  transition: background 0.12s, padding 0.12s;
 }
 
 .block-header:hover {
@@ -677,7 +725,7 @@ html, body, #root {
 .block-badge {
   font-size: 10px;
   padding: 1px 5px;
-  border-radius: 3px;
+  border-radius: 10px;
   background: var(--bg-lighter);
   color: var(--fg-dim);
   flex-shrink: 0;
@@ -694,7 +742,7 @@ html, body, #root {
 
 .thinking-block {
   border-left: 2px solid var(--thinking);
-  border-radius: 3px;
+  border-radius: 10px;
   background: rgba(106, 153, 85, 0.05);
 }
 
@@ -707,7 +755,7 @@ html, body, #root {
 
 .tool-group {
   margin: 6px 0;
-  border-radius: 3px;
+  border-radius: 10px;
   background: rgba(220, 220, 170, 0.04);
   overflow: hidden;
 }
@@ -743,7 +791,7 @@ html, body, #root {
 .tg-badge {
   font-size: 10px;
   padding: 1px 6px;
-  border-radius: 8px;
+  border-radius: 16px;
   background: var(--bg-lighter);
   color: var(--tool);
   font-weight: 500;
@@ -762,7 +810,7 @@ html, body, #root {
   align-items: center;
   gap: 4px;
   padding: 2px 4px;
-  border-radius: 3px;
+  border-radius: 10px;
 }
 
 .tg-tool-row:hover {
@@ -795,7 +843,7 @@ html, body, #root {
   margin: 2px 0;
   padding: 4px 6px;
   background: var(--bg-light);
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 11px;
   color: var(--fg-dim);
   max-height: 200px;
@@ -816,7 +864,7 @@ html, body, #root {
 .explored-section {
   margin: 6px 0;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   background: rgba(220, 220, 170, 0.03);
 }
 
@@ -851,7 +899,7 @@ html, body, #root {
 .explored-badge {
   font-size: 10px;
   padding: 1px 6px;
-  border-radius: 8px;
+  border-radius: 16px;
   background: var(--bg-lighter);
   color: var(--tool);
   font-weight: 500;
@@ -901,7 +949,7 @@ html, body, #root {
   margin: 2px 0 2px 20px;
   padding: 4px 6px;
   background: var(--bg-light);
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 11px;
   color: var(--fg-dim);
   max-height: 150px;
@@ -918,7 +966,7 @@ html, body, #root {
   gap: 6px;
   padding: 3px 4px;
   font-size: 12px;
-  border-radius: 2px;
+  border-radius: 8px;
   user-select: none;
   min-height: 22px;
 }
@@ -940,9 +988,10 @@ html, body, #root {
 .plan-todos-container {
   margin: 6px 0;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 14px;
   overflow: hidden;
   background: var(--bg);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.04);
 }
 
 .plan-todos-header {
@@ -967,29 +1016,35 @@ html, body, #root {
   color: var(--fg-dim);
 }
 
-.plan-todos-title {
-  font-weight: 600;
-  color: var(--fg);
+.plan-todos-badge {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg-dim);
+  border: 1px solid var(--border);
 }
 
 .plan-todos-count {
   color: var(--fg-dim);
   font-size: 11px;
-  margin-left: auto;
+  margin-left: 4px;
 }
 
 .plan-todos-progress {
   width: 80px;
   height: 4px;
   background: var(--border);
-  border-radius: 2px;
+  border-radius: 8px;
   overflow: hidden;
 }
 
 .plan-todos-progress-fill {
   height: 100%;
   background: var(--accent);
-  border-radius: 2px;
+  border-radius: 8px;
   transition: width 0.3s ease;
 }
 
@@ -1007,7 +1062,7 @@ html, body, #root {
   align-items: center;
   gap: 6px;
   padding: 3px 6px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
   transition: background 0.15s;
 }
@@ -1019,6 +1074,37 @@ html, body, #root {
 }
 
 .plan-todo-item.plan-todo-done .plan-todo-content {
+
+/* PlanTodos — 增强动画 */
+@keyframes plan-todo-slide-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.plan-todo-item {
+  animation: plan-todo-slide-in 0.2s ease-out;
+}
+
+.plan-todo-check.in_progress {
+  animation: plan-todo-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes plan-todo-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(66, 133, 244, 0.3); }
+  50%      { box-shadow: 0 0 0 4px rgba(66, 133, 244, 0); }
+}
+
+.plan-todo-item.plan-todo-active {
+  border-left: 2px solid var(--accent);
+  padding-left: 4px;
+  background: rgba(66, 133, 244, 0.08);
+  box-shadow: inset 2px 0 0 0 var(--accent);
+}
+
+.plan-todos-container {
+  box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+}
+
   text-decoration: line-through;
   color: var(--fg-dim);
 }
@@ -1037,7 +1123,7 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   font-size: 11px;
-  border-radius: 3px;
+  border-radius: 10px;
   border: 1px solid var(--border);
   color: var(--fg-dim);
 }
@@ -1110,7 +1196,7 @@ html, body, #root {
   margin: 2px 0 2px 18px;
   padding: 6px 8px;
   background: var(--bg-light);
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 12px;
   line-height: 1.5;
   white-space: pre-wrap;
@@ -1190,7 +1276,7 @@ html, body, #root {
   transition: opacity 0.15s, color 0.15s;
   user-select: none;
   line-height: 1;
-  border-radius: 3px;
+  border-radius: 10px;
 }
 
 .chat-overview-bar__mark:hover {
@@ -1231,7 +1317,7 @@ html, body, #root {
     white-space: nowrap;
     background: var(--bg-light);
     border: 1px solid var(--border);
-    border-radius: 4px;
+    border-radius: 12px;
     padding: 0 8px;
     box-shadow: -2px 0 8px rgba(0,0,0,0.08);
     cursor: pointer;
@@ -1283,6 +1369,9 @@ html, body, #root {
     color: var(--accent);
   }
   
+
+/* ---- Plan Panel (专用计划面板) ---- */
+
 /* ---- Sticky 用户提问 ---- */
 
 .sticky-section {
@@ -1308,7 +1397,7 @@ html, body, #root {
   font-size: 12px;
   background: var(--bg-lighter);
   border: 1px solid var(--border);
-  border-radius: 4px 4px 0 0;
+  border-radius: 8px 8px 0 0;
 }
 
 .collapsible-plan-header:hover {
@@ -1343,7 +1432,7 @@ html, body, #root {
   align-items: center;
   gap: 4px;
   padding: 2px 4px;
-  border-radius: 3px;
+  border-radius: 10px;
   cursor: default;
   user-select: none;
 }
@@ -1434,7 +1523,7 @@ html, body, #root {
   margin: 0;
   padding: 6px 8px;
   background: var(--bg-light);
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 11px;
   line-height: 1.5;
   white-space: pre-wrap;
@@ -1448,7 +1537,7 @@ html, body, #root {
 
 .thought-block {
   margin: 4px 0;
-  border-radius: 4px;
+  border-radius: 12px;
   background: var(--bg-light);
   overflow: hidden;
 }
@@ -1607,7 +1696,7 @@ html, body, #root {
   padding: 10px 12px;
   background: #2a2a1e;
   border: 1px solid #5a5a2e;
-  border-radius: 6px;
+  border-radius: 14px;
 }
 
 .approval-header {
@@ -1645,7 +1734,7 @@ html, body, #root {
 .approval-btn {
   padding: 4px 16px;
   border: none;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
   cursor: pointer;
   transition: opacity 0.15s;
@@ -1692,7 +1781,7 @@ html, body, #root {
   margin: 2px 0;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
 }
 
@@ -1718,7 +1807,7 @@ html, body, #root {
   font-size: 14px;
   padding: 0 4px;
   line-height: 1;
-  border-radius: 3px;
+  border-radius: 10px;
 }
 
 .queue-cancel:hover {
@@ -1783,14 +1872,14 @@ html, body, #root {
   width: 100%;
   height: 4px;
   background: var(--border);
-  border-radius: 2px;
+  border-radius: 8px;
   overflow: hidden;
 }
 
 .code-index-fill {
   height: 100%;
   background: var(--accent);
-  border-radius: 2px;
+  border-radius: 8px;
   transition: width 0.3s ease;
 }
 
@@ -1811,6 +1900,27 @@ html, body, #root {
 .toolbar-index-bar {
   width: 80px;
   flex-shrink: 0;
+}
+
+/* @mention 弹出菜单 */
+.mention-popup {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  margin-bottom: 4px;
+  background: var(--bg-lighter);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+  min-width: 200px;
+  max-height: 200px;
+  overflow-y: auto;
+  z-index: 1000;
+}
+
+.mention-popup-item:hover {
+  background: var(--accent-alpha);
+  color: var(--accent);
 }
 
 .chat-input-area {
@@ -1851,7 +1961,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 5px 12px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
   cursor: pointer;
   font-family: inherit;
@@ -1874,7 +1984,7 @@ html, body, #root {
   margin-bottom: 4px;
   background: var(--bg-lighter);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   overflow: hidden;
   z-index: 20;
   min-width: 100px;
@@ -1920,7 +2030,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 8px 12px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 13px;
   resize: none;
   font-family: inherit;
@@ -1931,6 +2041,7 @@ html, body, #root {
 .chat-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 
 .chat-send {
@@ -1939,9 +2050,12 @@ html, body, #root {
   background: var(--accent);
   border: none;
   color: var(--fg-bright);
-  border-radius: 4px;
+  border-radius: 12px;
   cursor: pointer;
   font-size: 13px;
+  transition: background 0.15s, opacity 0.15s, transform 0.12s, box-shadow 0.15s;
+  font-weight: 500;
+  letter-spacing: 0.3px;
 }
 
 .chat-send.compact {
@@ -1959,6 +2073,8 @@ html, body, #root {
 
 .chat-send:hover {
   opacity: 0.9;
+  transform: scale(1.04);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.25);
 }
 
 .chat-send.queue-btn {
@@ -2226,7 +2342,7 @@ html, body, #root {
 
 .acc-section {
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 14px;
   overflow: hidden;
   background: var(--bg-light);
 }
@@ -2278,7 +2394,7 @@ html, body, #root {
 
 .sub-section {
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   overflow: hidden;
 }
 
@@ -2364,7 +2480,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 8px 10px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 13px;
   font-family: inherit;
 }
@@ -2373,6 +2489,7 @@ html, body, #root {
 .settings-field select:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 
 .settings-field select {
@@ -2384,7 +2501,7 @@ html, body, #root {
   background: var(--accent);
   border: none;
   color: var(--fg-bright);
-  border-radius: 4px;
+  border-radius: 12px;
   cursor: pointer;
   font-size: 13px;
 }
@@ -2450,19 +2567,21 @@ html, body, #root {
 .md-inline-code {
   background: var(--accent-alpha, rgba(99, 102, 241, 0.12));
   color: var(--accent, #6366f1);
-  padding: 1px 5px;
-  border-radius: 3px;
+  padding: 1px 6px;
+  border-radius: 10px;
   font-size: 0.9em;
   font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", Consolas, monospace;
+  border: 1px solid var(--accent-alpha);
 }
 
 /* 代码块 */
 .md-code-block {
   margin: 10px 0;
-  border-radius: 6px;
+  border-radius: 14px;
   overflow: hidden;
   border: 1px solid var(--border);
   background: var(--bg-deeper, #0d1117);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.12);
 }
 
 .md-code-lang {
@@ -2473,6 +2592,8 @@ html, body, #root {
   border-bottom: 1px solid var(--border);
   text-transform: uppercase;
   font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", Consolas, monospace;
+  letter-spacing: 0.5px;
+  font-weight: 500;
 }
 
 .md-code-block pre {
@@ -2627,7 +2748,7 @@ html, body, #root {
 .welcome-btn {
   padding: 10px 28px;
   border: none;
-  border-radius: 6px;
+  border-radius: 14px;
   font-size: 14px;
   cursor: pointer;
   font-family: inherit;
@@ -2690,7 +2811,7 @@ html, body, #root {
   align-items: center;
   gap: 10px;
   padding: 10px 14px;
-  border-radius: 6px;
+  border-radius: 14px;
   cursor: pointer;
   transition: background 0.12s;
   position: relative;
@@ -2730,7 +2851,7 @@ html, body, #root {
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 4px;
+  border-radius: 12px;
   background: transparent;
   color: var(--thinking);
   cursor: pointer;
@@ -2776,13 +2897,13 @@ html, body, #root {
 .fcb-file { color:var(--accent);cursor:pointer;font-family:monospace;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .fcb-file:hover { text-decoration:underline; }
 .fcb-stats { flex-shrink:0;font-family:monospace;font-size:11px; }
-.fcb-added { color:#4ec9b0; }
-.fcb-removed { color:#f44747; }
+.fcb-added { color:var(--success, #4ec9b0); }
+.fcb-removed { color:var(--error, #f44747); }
 .fcb-actions { display:flex;gap:4px;flex-shrink:0; }
-.fcb-btn { background:none;border:1px solid var(--border);border-radius:3px;color:var(--fg-dim);font-size:10px;padding:1px 6px;cursor:pointer; }
+.fcb-btn { background:none;border:1px solid var(--border);border-radius: 10px;color:var(--fg-dim);font-size:10px;padding:1px 6px;cursor:pointer; }
 .fcb-btn:hover { color:var(--fg);border-color:var(--fg-dim); }
-.fcb-undo:hover { color:#f44747;border-color:#f44747; }
-.fcb-accept:hover { color:#4ec9b0;border-color:#4ec9b0; }
+.fcb-undo:hover { color:var(--error, #f44747);border-color:var(--error, #f44747); }
+.fcb-accept:hover { color:var(--success, #4ec9b0);border-color:var(--success, #4ec9b0); }
 .fcb-keep:hover { color:var(--accent);border-color:var(--accent); }
 
 /* ---- Selection floating buttons (Editor选区旁) ---- */
@@ -2801,7 +2922,7 @@ html, body, #root {
   background: var(--bg-lighter);
   border: 1px solid var(--border);
   color: var(--fg);
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 10px;
   padding: 2px 8px;
   cursor: pointer;
@@ -2821,7 +2942,7 @@ html, body, #root {
   z-index: 30;
   background: var(--bg-lighter);
   border: 1px solid var(--accent);
-  border-radius: 6px;
+  border-radius: 14px;
   min-width: 280px;
   max-width: 520px;
   box-shadow: 0 4px 16px rgba(0,0,0,0.4);
@@ -2847,7 +2968,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 6px 8px;
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 12px;
   font-family: "Cascadia Code", "Fira Code", monospace;
   line-height: 1.5;
@@ -2864,6 +2985,7 @@ html, body, #root {
 .sel-edit-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 
 .sel-edit-actions {
@@ -2896,7 +3018,7 @@ html, body, #root {
 
 /* ---- ToolCallLine actions ---- */
 .tl-actions { display:flex;gap:4px;margin-bottom:4px; }
-.tl-btn { background:none;border:1px solid var(--border);border-radius:3px;color:var(--fg-dim);font-size:10px;padding:1px 8px;cursor:pointer; }
+.tl-btn { background:none;border:1px solid var(--border);border-radius: 10px;color:var(--fg-dim);font-size:10px;padding:1px 8px;cursor:pointer; }
 .tl-btn:hover { color:var(--fg);border-color:var(--fg-dim); }
 
 /* ---- KaTeX math ---- */
@@ -2908,24 +3030,31 @@ html, body, #root {
 /* ========== PlanMessageCard ========== */
 .plan-card {
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 18px;
   background: var(--bg);
-  margin: 4px 0;
+  margin: 6px 0;
   overflow: hidden;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+  transition: box-shadow 0.2s ease, border-color 0.3s ease;
 }
+.plan-card:hover {
+  box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+}
+
 
 /* 思考过程收折栏 */
 .plan-exploration-header {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 14px;
+  padding: 5px 14px;
   background: var(--bg-lighter);
   border-bottom: 1px solid var(--border);
   cursor: pointer;
   user-select: none;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--fg-dim);
+  transition: background 0.15s;
 }
 .plan-exploration-header:hover {
   background: var(--bg-hover);
@@ -2935,19 +3064,87 @@ html, body, #root {
   font-size: 10px;
   width: 14px;
   text-align: center;
+  flex-shrink: 0;
 }
 .plan-exploration-label {
   font-weight: 500;
+  font-size: 11px;
 }
 
 .plan-card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
+  padding: 8px 14px;
   background: var(--bg-hover);
+  border-bottom: none;
 }
+
+.plan-card-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 14px;
+  background: var(--bg-lighter);
+  border-bottom: 1px solid var(--border);
+}
+.plan-card-badge-text {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg-dim);
+  border: 1px solid var(--border);
+  line-height: 1.4;
+}
+.plan-card-badge-status {
+  font-size: 11px;
+  color: var(--fg-dim);
+  font-weight: 400;
+}
+.plan-card-badge--executing .plan-card-badge-text {
+  background: rgba(66, 133, 244, 0.1);
+  color: #4285f4;
+  border-color: rgba(66, 133, 244, 0.2);
+}
+.plan-card-badge--completed .plan-card-badge-text {
+  background: rgba(76, 175, 80, 0.1);
+  color: #4caf50;
+  border-color: rgba(76, 175, 80, 0.2);
+}
+.plan-card-badge--failed .plan-card-badge-text {
+  background: rgba(244, 67, 54, 0.1);
+  color: #f44336;
+  border-color: rgba(244, 67, 54, 0.2);
+}
+
+/* 进度条 */
+.plan-progress-bar {
+  height: 3px;
+  background: var(--border);
+  margin: 0;
+}
+.plan-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+}
+.plan-progress-fill--animated::after {
+  content: '';
+  position: absolute;
+  top: 0; right: 0; bottom: 0;
+  width: 30px;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.3), transparent);
+  animation: plan-progress-shimmer 1.5s ease-in-out infinite;
+}
+@keyframes plan-progress-shimmer {
+  0% { transform: translateX(-30px); }
+  100% { transform: translateX(100%); }
+}
+
 
 .plan-card-title-row {
   display: flex;
@@ -2955,7 +3152,7 @@ html, body, #root {
   gap: 8px;
 }
 
-.plan-card-icon { font-size: 16px; }
+
 
 .plan-card-title {
   font-size: 14px;
@@ -2963,49 +3160,235 @@ html, body, #root {
   color: var(--fg-bright);
 }
 
-.plan-card-status {
-  display: flex;
-  gap: 6px;
-}
 
-.plan-status-badge {
-  font-size: 11px;
-  padding: 2px 8px;
-  border-radius: 10px;
-  font-weight: 500;
-}
-.plan-status-badge.draft { background: var(--bg-hover); color: var(--fg-dim); border: 1px solid var(--border); }
-.plan-status-badge.executing { background: #e3f2fd; color: #1565c0; }
-.plan-status-badge.completed { background: #e8f5e9; color: #2e7d32; }
-.plan-status-badge.failed { background: #ffebee; color: #c62828; }
+
+
 
 /* 进度条 */
 .plan-progress-bar {
   height: 3px;
   background: var(--border);
+  margin: 0 0 0 0;
 }
 .plan-progress-fill {
   height: 100%;
   background: var(--accent);
-  transition: width 0.3s ease;
+  transition: width 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+  position: relative;
+}
+.plan-progress-fill--animated::after {
+  content: '';
+  position: absolute;
+  top: 0; right: 0; bottom: 0;
+  width: 30px;
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.3), transparent);
+  animation: plan-progress-shimmer 1.5s ease-in-out infinite;
+}
+@keyframes plan-progress-shimmer {
+  0% { transform: translateX(-30px); }
+  100% { transform: translateX(100%); }
 }
 
-/* 目标描述 */
-.plan-objective {
+
+/* 执行中卡片呼吸边框 */
+.plan-card--executing {
+  border-color: var(--accent);
+  box-shadow: 0 0 12px rgba(var(--accent-rgb, 136, 136, 136), 0.15);
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+.plan-card-icon--pulse {
+  animation: plan-icon-pulse 1.2s ease-in-out infinite;
+}
+@keyframes plan-icon-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.7; transform: scale(1.15); }
+}
+
+/* 进度条 — 草稿时淡化 */
+.plan-progress-bar--dim { opacity: 0.3; }
+.plan-progress-fill--animated {
+  background-image: linear-gradient(
+    45deg,
+    rgba(255,255,255,0.15) 25%,
+    transparent 25%,
+    transparent 50%,
+    rgba(255,255,255,0.15) 50%,
+    rgba(255,255,255,0.15) 75%,
+    transparent 75%,
+    transparent
+  );
+  background-size: 20px 20px;
+  animation: progress-stripe 0.8s linear infinite;
+}
+@keyframes progress-stripe {
+  0% { background-position: 0 0; }
+  100% { background-position: 20px 0; }
+}
+
+/* 执行中的步骤 — 呼吸灯 */
+.plan-step.in-progress {
+  background: rgba(66, 133, 244, 0.04);
+  border-left: 2px solid #4285f4;
+  padding-left: 12px;
+}
+.plan-step.done {
+  border-left: 2px solid #4caf50;
+  padding-left: 12px;
+}
+.plan-step.failed {
+  border-left: 2px solid #f44336;
+  padding-left: 12px;
+}
+.plan-step.in-progress 
+.plan-step-index--pulse {
+  animation: step-index-spin 1.2s linear infinite;
+}
+@keyframes step-index-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+/* 步骤选中态 — 更柔和 */
+.plan-step--active {
+  background: rgba(var(--accent-rgb, 136, 136, 136), 0.06);
+}
+.step-text--active {
+  color: #4285f4 !important;
+  font-weight: 500;
+}
+
+/* 卡片底栏（替换原来的 plan-complete-hint / plan-failed-hint） */
+.plan-card-footer {
   padding: 10px 14px;
   font-size: 12px;
+  border-top: 1px solid var(--border);
+  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.plan-card-footer--success {
+  color: #2e7d32;
+  background: rgba(76, 175, 80, 0.06);
+}
+.plan-card-footer--error {
+  color: #c62828;
+  background: rgba(244, 67, 54, 0.06);
+}
+
+/* 执行按钮图标 */
+.plan-btn-icon {
+  vertical-align: middle;
+  margin-right: 4px;
+}
+.plan-btn-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.plan-btn-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255,255,255,0.3);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: plan-spin 0.6s linear infinite;
+}
+@keyframes plan-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* PlanBar — 极简版本（仅状态指示，无按钮） */
+.plan-bar--minimal {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  margin: 4px 0 2px 0;
+  background: rgba(var(--accent-rgb, 136, 136, 136), 0.04);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 11px;
+  min-height: 26px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.plan-bar--minimal:hover {
+  background: var(--bg-hover);
+  border-color: var(--fg-dim);
+}
+.plan-bar--minimal:hover {
+  background: var(--bg-hover);
+}
+.plan-bar--minimal .plan-bar-title {
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 1;
+}
+.plan-bar--minimal .plan-bar-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.plan-bar--minimal .plan-bar-dot.draft { background: #ff9800; }
+.plan-bar--minimal .plan-bar-dot.executing { background: var(--accent); animation: plan-dot-pulse 1s infinite; }
+.plan-bar--minimal .plan-bar-dot.completed { background: #4caf50; }
+.plan-bar--minimal .plan-bar-dot.failed { background: #f44336; }
+@keyframes plan-dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.5; transform: scale(1.4); }
+}
+.plan-bar--minimal .plan-bar-status {
+  font-size: 10px;
   color: var(--fg-dim);
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.plan-bar--minimal .plan-bar-status.executing { color: var(--accent); }
+.plan-bar--minimal .plan-bar-status.completed { color: #4caf50; }
+.plan-bar--minimal .plan-bar-status.failed { color: #f44336; }
+/* 目标描述 — 增强 */
+.plan-objective {
+  padding: 6px 14px 2px 14px;
+  font-size: 12px;
+  color: var(--fg);
   line-height: 1.5;
-  border-bottom: 1px solid var(--border);
+  background: transparent;
+  opacity: 0.85;
+  border-bottom: none;
 }
 
 /* 步骤列表 */
 .plan-steps {
-  padding: 6px 0;
+  padding: 2px 0;
 }
 
+
+.plan-step {
+/* 步骤 — 增强交互 */
 .plan-step {
   border-bottom: 1px solid var(--border);
+  transition: background 0.15s, border-color 0.2s;
+  position: relative;
+}
+.plan-step::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  background: var(--accent);
+  opacity: 0;
+  transition: width 0.15s, opacity 0.15s;
+  border-radius: 0 2px 2px 0;
 }
 .plan-step:last-child { border-bottom: none; }
 
@@ -3013,21 +3396,75 @@ html, body, #root {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px;
+  padding: 5px 14px;
   cursor: pointer;
+  user-select: none;
   transition: background 0.12s;
 }
-.plan-step-header:hover { background: var(--bg-hover); }
+.plan-step-header:hover {
+  background: var(--bg-hover);
+}
+.plan-step-header:hover { 
+  background: var(--bg-hover); 
+  padding-left: 18px;
+}
+.plan-step-header:hover .plan-step-index {
+  transform: scale(1.1);
+}
 
-.plan-step-check {
+/* 步骤选中高亮 */
+.plan-step--active {
+  background: rgba(var(--accent-rgb, 136, 136, 136), 0.06);
+  border-left: 2px solid var(--accent);
+}
+
+.plan-step-desc {
+  flex: 1;
+  font-size: 13px;
+  color: var(--fg);
+  line-height: 1.4;
+  transition: color 0.15s;
+}
+.plan-step-desc.done-text {
+  text-decoration: line-through;
+  color: var(--fg-dim);
+}
+
+.plan-step-index {
   font-size: 14px;
   flex-shrink: 0;
   width: 18px;
   text-align: center;
+  transition: transform 0.15s;
 }
-.plan-step.done .plan-step-check { color: #4caf50; }
-.plan-step.failed .plan-step-check { color: #f44336; }
-.plan-step.pending .plan-step-check { color: var(--fg-dim); }
+.plan-step.done .plan-step-index { color: #4caf50; }
+.plan-step.failed .plan-step-index { color: #f44336; }
+.plan-step.pending .plan-step-index { color: var(--fg-dim); }
+
+.plan-risk-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 16px;
+  flex-shrink: 0;
+  font-weight: 500;
+}
+
+.plan-step-toggle {
+  font-size: 10px;
+  color: var(--fg-dim);
+  flex-shrink: 0;
+  width: 14px;
+  text-align: center;
+  transition: transform 0.15s;
+}
+
+  flex-shrink: 0;
+  width: 18px;
+  text-align: center;
+}
+.plan-step.done .plan-step-index { color: #4caf50; }
+.plan-step.failed .plan-step-index { color: #f44336; }
+.plan-step.pending .plan-step-index { color: var(--fg-dim); }
 
 .plan-step-desc {
   flex: 1;
@@ -3043,7 +3480,7 @@ html, body, #root {
 .plan-risk-badge {
   font-size: 10px;
   padding: 1px 6px;
-  border-radius: 8px;
+  border-radius: 16px;
   flex-shrink: 0;
   font-weight: 500;
 }
@@ -3070,7 +3507,7 @@ html, body, #root {
 .deps-item {
   background: var(--bg-hover);
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: 10px;
   padding: 1px 6px;
   font-size: 10px;
   color: var(--accent);
@@ -3078,43 +3515,44 @@ html, body, #root {
 
 /* 操作按钮 */
 .plan-card-actions {
-  padding: 10px 14px;
+  padding: 8px 14px;
   border-top: 1px solid var(--border);
   display: flex;
   gap: 8px;
 }
 
 .plan-execute-btn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 16px;
   background: var(--accent);
   color: #fff;
   border: none;
-  border-radius: 6px;
-  padding: 6px 16px;
+  border-radius: 12px;
   font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
   cursor: pointer;
-  transition: opacity 0.12s;
+  transition: all 0.15s ease;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.1);
 }
+.plan-execute-btn:hover {
+  opacity: 0.9;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+  transform: translateY(-1px);
+}
+.plan-execute-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+  box-shadow: none;
+  transform: none;
+}
+
 .plan-execute-btn:hover { opacity: 0.9; }
 .plan-execute-btn:disabled { opacity: 0.5; cursor: default; }
-
-/* 完成/失败提示 */
-.plan-complete-hint {
-  padding: 8px 14px;
-  font-size: 12px;
-  color: #2e7d32;
-  border-top: 1px solid var(--border);
-  background: #e8f5e9;
-  text-align: center;
-}
-
-.plan-failed-hint {
-  padding: 8px 14px;
-  font-size: 12px;
-  color: #c62828;
-  border-top: 1px solid var(--border);
-  background: #ffebee;
-  text-align: center;
-}
 
 /* PlanBar — 紧凑状态栏 */
 .plan-bar {
@@ -3125,7 +3563,7 @@ html, body, #root {
   margin: 4px 0 0 0;
   background: var(--bg-lighter);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 14px;
   cursor: default;
   font-size: 12px;
   min-height: 28px;
@@ -3166,18 +3604,7 @@ html, body, #root {
 .plan-bar-right .plan-execute-btn {
   padding: 2px 10px;
   font-size: 11px;
-  border-radius: 4px;
-}
-.plan-done-label {
-  font-size: 11px;
-  color: #4caf50;
-  white-space: nowrap;
-}
-.plan-done-label.failed {
-  color: #f44336;
-}
-.plan-done-label.executing {
-  color: #2196f3;
+  border-radius: 12px;
 }
 
 /* ---- Assistant 底部操作栏（消息体内右下角） ---- */
@@ -3194,7 +3621,7 @@ html, body, #root {
   color: var(--fg-dim);
   cursor: pointer;
   padding: 2px 6px;
-  border-radius: 3px;
+  border-radius: 10px;
   user-select: none;
   line-height: 1;
 }
@@ -3208,7 +3635,7 @@ html, body, #root {
   right: 0;
   background: var(--bg-lighter);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 14px;
   z-index: 20;
   box-shadow: 0 -2px 12px rgba(0,0,0,0.3);
   min-width: 130px;
@@ -3247,7 +3674,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 5px 10px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 11px;
   cursor: pointer;
   font-family: inherit;
@@ -3268,7 +3695,7 @@ html, body, #root {
   margin-bottom: 4px;
   background: var(--bg-lighter);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   overflow: hidden;
   z-index: 20;
   min-width: 120px;
@@ -3345,7 +3772,7 @@ html, body, #root {
   padding: 12px 8px;
   background: var(--bg);
   border: 2px solid var(--border);
-  border-radius: 8px;
+  border-radius: 16px;
   cursor: pointer;
   font-family: inherit;
   color: var(--fg);
@@ -3365,7 +3792,7 @@ html, body, #root {
 .theme-option-swatch {
   width: 40px;
   height: 24px;
-  border-radius: 4px;
+  border-radius: 12px;
   border: 1px solid var(--border);
 }
 
@@ -3403,7 +3830,7 @@ html, body, #root {
   padding: 8px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
 }
 .model-config-fields {
   flex: 1;
@@ -3416,7 +3843,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 5px 8px;
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 12px;
   font-family: inherit;
   width: 100%;
@@ -3427,7 +3854,7 @@ html, body, #root {
   border: 1px solid #e57373;
   color: #e57373;
   padding: 4px 10px;
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 11px;
   cursor: pointer;
   font-family: inherit;
@@ -3442,7 +3869,7 @@ html, body, #root {
   border: 1px dashed var(--border);
   color: var(--fg-dim);
   padding: 6px 14px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
   cursor: pointer;
   font-family: inherit;
@@ -3486,7 +3913,7 @@ html, body, #root {
   background: var(--bg-lighter);
   border: 1px solid var(--border);
   color: var(--fg);
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
   cursor: pointer;
   font-family: inherit;
@@ -3502,7 +3929,7 @@ html, body, #root {
 .scope-toggle {
   display: inline-flex;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -3534,7 +3961,7 @@ html, body, #root {
 .skill-list {
   margin-top: 12px;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   overflow: hidden;
 }
 .skill-list-header {
@@ -3590,7 +4017,7 @@ html, body, #root {
 }
 .rule-item-row {
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   padding: 10px 12px;
   background: var(--bg);
   display: flex;
@@ -3608,7 +4035,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 6px 8px;
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 12px;
   font-family: inherit;
   min-width: 0;
@@ -3616,6 +4043,7 @@ html, body, #root {
 .rule-name-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 .rule-content-input {
   width: 100%;
@@ -3623,7 +4051,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 8px 10px;
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 12px;
   font-family: monospace;
   resize: vertical;
@@ -3632,13 +4060,14 @@ html, body, #root {
 .rule-content-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 .rule-item-del {
   background: transparent;
   border: 1px solid #e57373;
   color: #e57373;
   padding: 3px 8px;
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 11px;
   cursor: pointer;
   font-family: inherit;
@@ -3690,7 +4119,7 @@ html, body, #root {
   color: var(--fg-dim);
   width: 22px;
   height: 22px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 10px;
   cursor: pointer;
   display: flex;
@@ -3729,63 +4158,148 @@ html, body, #root {
 /* 模式选择器 — 放在 footer 行最左，上拉弹出 */
 .mode-select {
   position: relative;
+  flex-shrink: 0;
 }
 .mode-select-toggle {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
+  gap: 6px;
+  padding: 4px 12px 4px 10px;
   background: transparent;
   border: 1px solid var(--border);
-  border-radius: 4px;
-  color: var(--fg-dim);
-  font-size: 11px;
+  border-radius: 16px;
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
   font-family: inherit;
   cursor: pointer;
   white-space: nowrap;
+  transition: all 0.2s ease;
+  height: 28px;
 }
 .mode-select-toggle:hover {
-  background: var(--bg);
+  background: var(--bg-hover);
+  border-color: var(--fg-dim);
+}
+.mode-select-toggle.mode-agent {
+  border-color: rgba(66, 133, 244, 0.3);
+  color: #4285f4;
+}
+.mode-select-toggle.mode-agent:hover {
+  border-color: #4285f4;
+  background: rgba(66, 133, 244, 0.06);
+}
+.mode-select-toggle.mode-plan {
+  border-color: rgba(245, 158, 11, 0.3);
+  color: #f59e0b;
+}
+.mode-select-toggle.mode-plan:hover {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.06);
+}
+.mode-select-toggle.mode-chain {
+  border-color: rgba(139, 92, 246, 0.3);
+  color: #8b5cf6;
+}
+.mode-select-toggle.mode-chain:hover {
+  border-color: #8b5cf6;
+  background: rgba(139, 92, 246, 0.06);
+}
+.mode-select-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+.mode-select-label {
+  font-size: 12px;
 }
 .mode-select-arrow {
-  font-size: 8px;
+  font-size: 7px;
+  opacity: 0.6;
+  transition: transform 0.2s ease;
+}
+.mode-select-arrow.open {
+  transform: rotate(180deg);
 }
 .mode-select-menu {
   position: absolute;
   bottom: 100%;
   left: 0;
   display: flex;
-  gap: 4px;
-  padding: 5px 6px;
-  margin-bottom: 4px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  margin-bottom: 6px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 5px;
-  box-shadow: 0 -2px 10px rgba(0,0,0,0.25);
+  border-radius: 14px;
+  box-shadow: 0 -4px 16px rgba(0,0,0,0.3);
   z-index: 100;
-  white-space: nowrap;
+  min-width: 150px;
+  animation: mode-menu-in 0.12s ease-out;
+}
+@keyframes mode-menu-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 .mode-select-item {
-  padding: 3px 10px;
-  border: 1px solid transparent;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: none;
   background: transparent;
-  color: var(--fg-dim);
-  border-radius: 3px;
-  font-size: 11px;
+  color: var(--fg);
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 500;
   font-family: inherit;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: all 0.12s ease;
+  text-align: left;
+  width: 100%;
 }
 .mode-select-item:hover {
-  background: var(--accent);
-  color: #fff;
+  background: var(--bg-hover);
 }
 .mode-select-item.active {
-  background: var(--accent);
-  color: #fff;
-  border-color: var(--accent);
+  background: var(--bg-lighter);
+  color: var(--fg-bright);
 }
-
+.mode-select-item-icon {
+  font-size: 15px;
+  width: 22px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.mode-select-item-content {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.mode-select-item-label {
+  font-size: 12px;
+  line-height: 1.3;
+}
+.mode-select-item-desc {
+  font-size: 10px;
+  color: var(--fg-dim);
+  font-weight: 400;
+  line-height: 1.2;
+}
+.mode-select-item.active.mode-item-agent {
+  color: #4285f4;
+  background: rgba(66, 133, 244, 0.08);
+}
+.mode-select-item.active.mode-item-plan {
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.08);
+}
+.mode-select-item.active.mode-item-chain {
+  color: #8b5cf6;
+  background: rgba(139, 92, 246, 0.08);
+}
 /* RBAC 角色选择下拉框 */
 .role-select {
   position: relative;
@@ -3797,7 +4311,7 @@ html, body, #root {
   padding: 3px 8px;
   background: transparent;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   color: var(--accent);
   font-size: 11px;
   font-family: inherit;
@@ -3816,7 +4330,7 @@ html, body, #root {
   margin-bottom: 4px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 12px;
   box-shadow: 0 -2px 10px rgba(0,0,0,0.25);
   z-index: 100;
 }
@@ -3829,7 +4343,7 @@ html, body, #root {
   border: none;
   background: transparent;
   color: var(--fg);
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 12px;
   font-family: inherit;
   cursor: pointer;
@@ -3873,7 +4387,7 @@ html, body, #root {
   padding: 10px 12px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 14px;
 }
 .rbac-role-card.rbac-role-default {
   border-color: var(--accent);
@@ -3898,7 +4412,7 @@ html, body, #root {
 .rbac-role-badge {
   font-size: 9px;
   padding: 1px 5px;
-  border-radius: 3px;
+  border-radius: 10px;
   background: var(--bg-hover);
   color: var(--fg-dim);
 }
@@ -3920,7 +4434,7 @@ html, body, #root {
   color: var(--fg-dim);
   background: var(--bg-hover);
   padding: 1px 5px;
-  border-radius: 3px;
+  border-radius: 10px;
 }
 
 /* RBAC 创建/编辑弹窗 */
@@ -3938,7 +4452,7 @@ html, body, #root {
   max-height: 80vh;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 16px;
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -3969,7 +4483,7 @@ html, body, #root {
 }
 .rbac-category {
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   overflow: hidden;
 }
 .rbac-category-header {
@@ -4017,7 +4531,7 @@ html, body, #root {
 
 .chain-status-item {
   padding: 3px 8px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 11px;
   font-family: inherit;
   white-space: nowrap;
@@ -4053,7 +4567,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 8px 10px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
   font-family: inherit;
   resize: vertical;
@@ -4062,6 +4576,7 @@ html, body, #root {
 .chain-supplement-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 
 /* 任务点列表 */
@@ -4086,7 +4601,7 @@ html, body, #root {
   padding: 8px 10px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 12px;
 }
 .chain-task-header {
   display: flex;
@@ -4119,6 +4634,7 @@ html, body, #root {
 .chain-task-name:focus {
   outline: none;
   border-bottom: 1px solid var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 .chain-task-delete {
   background: transparent;
@@ -4148,7 +4664,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 6px 8px;
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 12px;
   font-family: inherit;
   resize: vertical;
@@ -4158,6 +4674,7 @@ html, body, #root {
 .chain-task-supplement:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 
 /* 操作按钮 */
@@ -4170,7 +4687,7 @@ html, body, #root {
 }
 .chain-btn {
   padding: 6px 14px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
   font-family: inherit;
   cursor: pointer;
@@ -4205,7 +4722,7 @@ html, body, #root {
   background: transparent;
   border: 1px solid var(--accent);
   color: var(--accent);
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 11px;
   font-family: inherit;
   cursor: pointer;
@@ -4228,7 +4745,7 @@ html, body, #root {
   padding: 8px 10px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 5px;
+  border-radius: 12px;
 }
 .chain-bulk-input {
   width: 100%;
@@ -4236,7 +4753,7 @@ html, body, #root {
   border: 1px solid var(--border);
   color: var(--fg);
   padding: 8px 10px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
   font-family: inherit;
   resize: vertical;
@@ -4245,6 +4762,7 @@ html, body, #root {
 .chain-bulk-input:focus {
   outline: none;
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 .chain-bulk-actions {
   display: flex;
@@ -4256,7 +4774,7 @@ html, body, #root {
   color: #fff;
   padding: 4px 12px;
   border: none;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 11px;
   font-family: inherit;
   cursor: pointer;
@@ -4270,7 +4788,7 @@ html, body, #root {
   color: var(--fg-dim);
   border: 1px solid var(--border);
   padding: 4px 12px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 11px;
   font-family: inherit;
   cursor: pointer;
@@ -4294,7 +4812,7 @@ html, body, #root {
   color: var(--accent);
   width: 26px;
   height: 26px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 12px;
   cursor: pointer;
   display: flex;
@@ -4327,7 +4845,7 @@ html, body, #root {
   border: 1px solid var(--accent);
   color: var(--accent);
   padding: 1px 8px;
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 10px;
   font-family: inherit;
   cursor: pointer;
@@ -4429,7 +4947,7 @@ html, body, #root {
   border: none;
   color: var(--fg-dim);
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: 12px;
   flex-shrink: 0;
   transition: color 0.15s, background 0.15s;
 }
@@ -4461,13 +4979,14 @@ html, body, #root {
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   outline: none;
   min-width: 0;
 }
 
 .browser-url-input:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-alpha);
 }
 
 /* ---- Browser Bookmarks Bar ---- */
@@ -4490,7 +5009,7 @@ html, body, #root {
   padding: 2px 8px;
   background: var(--bg-lighter);
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 11px;
 }
 
@@ -4536,7 +5055,7 @@ html, body, #root {
   margin-top: 4px;
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 14px;
   box-shadow: 0 4px 16px rgba(0,0,0,0.3);
   z-index: 100;
   min-width: 200px;
@@ -4554,7 +5073,7 @@ html, body, #root {
   font-family: inherit;
   text-align: left;
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: 12px;
   transition: background 0.1s;
 }
 
@@ -4638,7 +5157,7 @@ html, body, #root {
 .modal-dialog {
   background: var(--bg);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 16px;
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.3);
   min-width: 400px;
   max-width: 90vw;
@@ -4701,7 +5220,7 @@ html, body, #root {
 .project-type-badge {
   display: inline-block;
   padding: 1px 6px;
-  border-radius: 3px;
+  border-radius: 10px;
   font-size: 10px;
   font-weight: 600;
   line-height: 16px;
@@ -4752,7 +5271,7 @@ html, body, #root {
   align-items: center;
   gap: 8px;
   padding: 7px 10px;
-  border-radius: 6px;
+  border-radius: 14px;
   background: none;
   border: none;
   color: var(--fg);
@@ -4808,7 +5327,7 @@ html, body, #root {
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: 14px;
   cursor: pointer;
   font-size: 11px;
   transition: background 0.1s;
@@ -4857,7 +5376,7 @@ html, body, #root {
   cursor: pointer;
   font-size: 12px;
   padding: 2px 4px;
-  border-radius: 3px;
+  border-radius: 10px;
   flex-shrink: 0;
   opacity: 0;
   transition: opacity 0.1s;
@@ -4890,7 +5409,7 @@ html, body, #root {
 .clean-divider-line {
   width: 30px;
   height: 2px;
-  border-radius: 1px;
+  border-radius: 6px;
   background: var(--border);
   transition: background 0.1s;
 }
@@ -4918,7 +5437,7 @@ html, body, #root {
   align-items: center;
   gap: 6px;
   padding: 7px 8px;
-  border-radius: 6px;
+  border-radius: 14px;
   cursor: pointer;
   font-size: 11px;
   border: 1px solid transparent;
@@ -4978,7 +5497,7 @@ html, body, #root {
 .clean-session-mode {
   margin-left: 6px;
   padding: 0px 4px;
-  border-radius: 3px;
+  border-radius: 10px;
   background: var(--bg-hover);
   color: var(--fg-dim);
   font-size: 8px;
@@ -4995,7 +5514,7 @@ html, body, #root {
   background: var(--bg-raised);
   color: var(--fg-bright);
   border: 1px solid var(--accent);
-  border-radius: 4px;
+  border-radius: 12px;
   padding: 2px 6px;
   font-size: 11px;
   flex: 1;
@@ -5007,7 +5526,7 @@ html, body, #root {
   background: var(--accent);
   color: #fff;
   border: none;
-  border-radius: 4px;
+  border-radius: 12px;
   padding: 2px 6px;
   font-size: 10px;
   cursor: pointer;
@@ -5018,7 +5537,7 @@ html, body, #root {
   background: var(--bg-hover);
   color: var(--fg-dim);
   border: none;
-  border-radius: 4px;
+  border-radius: 12px;
   padding: 2px 6px;
   font-size: 10px;
   cursor: pointer;
@@ -5033,7 +5552,7 @@ html, body, #root {
   cursor: pointer;
   font-size: 13px;
   padding: 2px 4px;
-  border-radius: 3px;
+  border-radius: 10px;
   line-height: 1;
   flex-shrink: 0;
 }
@@ -5051,7 +5570,7 @@ html, body, #root {
   margin-top: 2px;
   background: var(--bg-lighter);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 12px;
   z-index: 100;
   box-shadow: 0 2px 12px rgba(0,0,0,0.3);
   overflow: hidden;
@@ -5337,7 +5856,7 @@ html, body, #root {
   min-width: 260px;
   max-width: 360px;
   padding: 12px 16px;
-  border-radius: 8px;
+  border-radius: 16px;
   background: var(--bg-card, #1e1e1e);
   border: 1px solid var(--accent);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
@@ -5407,7 +5926,7 @@ html, body, #root {
   width: 32px;
   height: 32px;
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 14px;
   background: var(--bg);
   color: var(--fg-dim);
   cursor: pointer;
@@ -5425,7 +5944,7 @@ html, body, #root {
 .explore-conclusion-inline {
   margin: 4px 0;
   border: 1px solid rgba(78, 201, 176, 0.2);
-  border-radius: 6px;
+  border-radius: 14px;
   background: rgba(78, 201, 176, 0.04);
   overflow: hidden;
 }
@@ -5457,7 +5976,7 @@ html, body, #root {
   align-items: center;
   gap: 6px;
   padding: 3px 6px;
-  border-radius: 4px;
+  border-radius: 12px;
   font-size: 11px;
 }
 .explore-trace-inline-thinking {
@@ -5507,3 +6026,5 @@ html, body, #root {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+

@@ -478,6 +478,11 @@ export class MainAgent {
     this.#registry.registerAll(tools);
   }
 
+  /** 获取工具注册表（供 MCP 等外部模块使用） */
+  getRegistry(): import("../tools/registry.js").ToolRegistry {
+    return this.#registry;
+  }
+
   /** 
    * 初始化 CodeSearch 索引 (后台异步)。
    * 幂等: 多次调用不会重复初始化。

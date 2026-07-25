@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import { useRef, useState, useCallback, useEffect, useMemo } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";

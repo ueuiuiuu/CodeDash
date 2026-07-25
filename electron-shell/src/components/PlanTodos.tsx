@@ -36,10 +36,12 @@ export default function PlanTodos({ todos }: Props) {
 
   return (
     <div className="plan-todos-container">
-      <div className="plan-todos-header" onClick={() => setCollapsed(!collapsed)}>
+      <div className="plan-todos-header">
+        <div className="plan-todos-header-left" onClick={() => setCollapsed(!collapsed)}>
         <span className="plan-todos-toggle">{collapsed ? "▸" : "▾"}</span>
-        <span className="plan-todos-title">To-dos</span>
+        <span className="plan-todos-badge">TODOS</span>
         <span className="plan-todos-count">{completed}/{total}</span>
+        </div>
         <div className="plan-todos-progress">
           <div className="plan-todos-progress-fill" style={{ width: `${pct}%` }} />
         </div>

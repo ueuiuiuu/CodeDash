@@ -1,4 +1,5 @@
-﻿import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useT } from "../i18n";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { agent } from "../store/agent";
 
 type SessionItem = {
@@ -59,6 +60,7 @@ export default function SessionPanel({
   workspaceRoot,
   isActive,
 }: Props) {
+  const t = useT();
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
@@ -71,6 +73,8 @@ export default function SessionPanel({
   const [copying, setCopying] = useState<Set<string>>(new Set());
   const [pinned, setPinned] = useState<Set<string>>(new Set());
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -130,9 +134,16 @@ export default function SessionPanel({
     }
   };
 
-  const handleDelete = async (sessionId: string) => {
+  const handleDeleteClick = (sessionId: string) => {
     setMenuId(null);
-    if (!window.confirm("删除后不可恢复，是否确认删除？")) return;
+    setDeleteConfirmId(sessionId);
+  };
+
+  const handleDeleteConfirm = async () => {
+    const sessionId = deleteConfirmId;
+    if (!sessionId) return;
+    setDeleteConfirmId(null);
+    setDeleting(true);
     try {
       await agent.deleteSession(sessionId);
       if (sessionId === currentSessionId) {
@@ -141,7 +152,6 @@ export default function SessionPanel({
           onSelectSession(remaining[0].id);
           agent.switchSession(remaining[0].id).catch(() => {});
         } else {
-          // 全部删完，前端创建新会话
           const result = await agent.createSession(workspaceRoot, compressionMode);
           if (result.sessionId) onSelectSession(result.sessionId);
         }
@@ -149,6 +159,8 @@ export default function SessionPanel({
       await load();
     } catch (e) {
       console.error("delete failed", e);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -263,6 +275,7 @@ export default function SessionPanel({
   };
 
   return (
+    <>
     <div
       className="session-panel-root"
       style={{
@@ -285,11 +298,11 @@ export default function SessionPanel({
         }}
       >
         <span style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-bright)" }}>
-          对话历史
+          {t("session.title")}
         </span>
         <button
           onClick={onClose}
-          title="关闭 (Esc)"
+          title={t("session.close")}
           style={{
             background: "none",
             border: "none",
@@ -312,7 +325,7 @@ export default function SessionPanel({
         <input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="搜索对话..."
+          placeholder={t("session.search")}
           style={{
             width: "100%",
             padding: "7px 10px",
@@ -354,12 +367,12 @@ export default function SessionPanel({
             opacity: loading ? 0.6 : 1,
           }}
         >
-          {loading ? "创建中..." : "+ 新建对话"}
+          {loading ? t("session.creating") : t("session.newChat")}
         </button>
         <select
           value={compressionMode}
           onChange={(e) => setCompressionMode(e.target.value as "async" | "sync" | "manual")}
-          title="上下文压缩模式"
+          title={t("session.compactMode")}
           style={{
             background: "var(--bg-light)",
             color: "var(--fg-dim)",
@@ -371,9 +384,9 @@ export default function SessionPanel({
             cursor: "pointer",
           }}
         >
-          <option value="async">异步</option>
-          <option value="sync">同步</option>
-          <option value="manual">手动</option>
+          <option value="async">{t("session.compressionAsync")}</option>
+          <option value="sync">{t("session.compressionSync")}</option>
+          <option value="manual">{t("session.compressionManual")}</option>
         </select>
       </div>
 
@@ -433,6 +446,7 @@ export default function SessionPanel({
                   if (isActive) return;
                   if (s.id !== currentSessionId) {
                     onSelectSession(s.id);
+                    agent.switchSession(s.id).catch(() => {});
                   }
                   onClose();
                 }}
@@ -552,7 +566,7 @@ export default function SessionPanel({
                                 ? "同步"
                                 : s.compressionMode === "manual"
                                   ? "手动"
-                                  : "异步"}
+                                  : t("session.compressionAsync")}
                             </span>
                           )}
                           {timeLabel(s.createdAt)}
@@ -647,7 +661,7 @@ export default function SessionPanel({
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleDelete(s.id);
+                              handleDeleteClick(s.id);
                             }}
                             disabled={s.id === currentSessionId && sessions.length <= 1}
                             style={{
@@ -669,5 +683,80 @@ export default function SessionPanel({
         ))}
       </div>
     </div>
+    {deleteConfirmId && (
+      <>
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 9999,
+            background: "rgba(0,0,0,0.5)",
+          }}
+          onClick={() => setDeleteConfirmId(null)}
+        />
+        <div
+          style={{
+            position: "fixed",
+            top: "50%",
+            left: "50%",
+            transform: "translate(-50%,-50%)",
+            zIndex: 10000,
+            background: "var(--bg-lighter)",
+            border: "1px solid var(--border)",
+            borderRadius: 8,
+            padding: "20px 24px",
+            minWidth: 320,
+            boxShadow: "0 8px 32px rgba(0,0,0,0.4)",
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setDeleteConfirmId(null);
+          }}
+        >
+          <div style={{ fontSize: 15, fontWeight: 600, color: "var(--fg-bright)", marginBottom: 8 }}>
+            确认删除
+          </div>
+          <div style={{ fontSize: 13, color: "var(--fg-dim)", marginBottom: 20, lineHeight: 1.6 }}>
+            此操作不可恢复，确定要删除该会话吗？
+          </div>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button
+              onClick={() => setDeleteConfirmId(null)}
+              disabled={deleting}
+              style={{
+                padding: "7px 16px",
+                fontSize: 13,
+                background: "var(--bg-hover)",
+                color: "var(--fg)",
+                border: "1px solid var(--border)",
+                borderRadius: 6,
+                cursor: deleting ? "not-allowed" : "pointer",
+                fontFamily: "inherit",
+                opacity: deleting ? 0.5 : 1,
+              }}
+            >
+              取消
+            </button>
+            <button
+              onClick={handleDeleteConfirm}
+              disabled={deleting}
+              style={{
+                padding: "7px 16px",
+                fontSize: 13,
+                background: "#ef4444",
+                color: "#fff",
+                border: "none",
+                borderRadius: 6,
+                cursor: deleting ? "not-allowed" : "pointer",
+                fontFamily: "inherit",
+                opacity: deleting ? 0.6 : 1,
+              }}
+            >
+              {deleting ? "删除中..." : "确认删除"}
+            </button>
+          </div>
+        </div>
+      </>
+    )}
+    </>
   );
 }

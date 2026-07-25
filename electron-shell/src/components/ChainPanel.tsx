@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { agent, type ChainTask, type ChainState } from "../store/agent";
 
@@ -21,6 +22,7 @@ type DraftTask = {
 let _taskCounter = 0;
 
 export default function ChainPanel({ currentSessionId, onStartChain, chainState, executing }: Props) {
+  const t = useT();
   const [draftTasks, setDraftTasks] = useState<DraftTask[]>([
     { id: `task-${++_taskCounter}`, name: "", description: "", supplement: "" },
   ]);
@@ -198,18 +200,18 @@ export default function ChainPanel({ currentSessionId, onStartChain, chainState,
     return (
       <div className="chain-panel chain-panel-collapsed">
         <div className="chain-collapse-bar">
-          <span className="chain-collapse-title">Chain (已收起)</span>
+          <span className="chain-collapse-title">{t("chain.collapsed")}</span>
           <span className="chain-collapse-summary">
             {executing
               ? chainState
                 ? `执行中 ${chainState.currentIndex + 1}/${chainState.tasks.length}`
-                : "执行中..."
+                : t("chain.executing")
               : `${validTaskCount} 个任务`}
           </span>
           <button
             className="chain-collapse-toggle"
             onClick={() => setCollapsed(false)}
-            title="展开 Chain 面板"
+            title={t("chain.expand")}
           >
             ▲
           </button>
@@ -234,7 +236,7 @@ export default function ChainPanel({ currentSessionId, onStartChain, chainState,
           <button
             className="chain-ai-bulk-btn"
             onClick={() => setShowBulkGenerate((v) => !v)}
-            title="AI 拆解任务"
+            title={t("chain.aiSplit")}
           >
             🤖 AI 拆解
           </button>
@@ -242,7 +244,7 @@ export default function ChainPanel({ currentSessionId, onStartChain, chainState,
         <button
           className="chain-collapse-toggle"
           onClick={() => setCollapsed(true)}
-          title="收起 Chain 面板"
+          title={t("chain.collapse")}
         >
           ▼
         </button>
@@ -255,7 +257,7 @@ export default function ChainPanel({ currentSessionId, onStartChain, chainState,
             className="chain-bulk-input"
             value={bulkGoal}
             onChange={(e) => setBulkGoal(e.target.value)}
-            placeholder="输入你的目标描述，AI 将自动拆解为任务列表..."
+            placeholder={t("chain.placeholder")}
             rows={3}
             disabled={bulkGenerating}
           />
@@ -295,7 +297,7 @@ export default function ChainPanel({ currentSessionId, onStartChain, chainState,
 
       {/* 全局补充信息 */}
       <div className="chain-supplement">
-        <label className="chain-label">补充信息（先发给 LLM，再执行各任务计划）：</label>
+        <label className="chain-label">{t("chain.supplementInfo")}</label>
         <textarea
           className="chain-supplement-input"
           value={globalSupplement}
@@ -309,7 +311,7 @@ export default function ChainPanel({ currentSessionId, onStartChain, chainState,
       {/* 任务点列表 */}
       <div className="chain-task-list" ref={listRef}>
         <div className="chain-task-list-header">
-          <label className="chain-label">{draftTasks.length} 个任务点</label>
+          <label className="chain-label">{t("chain.taskPoints", { n: draftTasks.length })}</label>
           {hasTitleNeedsDesc && !executing && (
             <button
               className="chain-ai-fill-all"
@@ -371,7 +373,7 @@ export default function ChainPanel({ currentSessionId, onStartChain, chainState,
                 )}
               </div>
               {isGenerating && (
-                <span className="chain-ai-gen-hint">AI 生成中...</span>
+                <span className="chain-ai-gen-hint">{t("chain.aiGenerating")}</span>
               )}
               <input
                 className="chain-task-supplement"
@@ -397,7 +399,7 @@ export default function ChainPanel({ currentSessionId, onStartChain, chainState,
           onClick={handleStart}
           disabled={!canStart}
         >
-          {executing ? "执行中..." : "开始链式执行"}
+          {executing ? t("chain.executing") : t("chain.start")}
         </button>
       </div>
     </div>

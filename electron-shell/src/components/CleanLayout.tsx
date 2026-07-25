@@ -1,4 +1,5 @@
-import { type ReactNode } from "react";
+import { useT } from "../i18n";
+﻿import { type ReactNode } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import CleanLeftPanel from "./CleanLeftPanel";
 import CleanRightPanel from "./CleanRightPanel";
@@ -57,8 +58,8 @@ type Props = {
   onExitProject: () => void;
   onToggleFileMenu: () => void;
   onToggleSessions: () => void;
-  onToggleRecentProjects: () => void;
   onToggleSettings: () => void;
+  onToggleRecentProjects: () => void;
   onCreateProject: () => void;
   onWindowMinimize: () => void;
   onWindowMaximize: () => void;
@@ -101,6 +102,7 @@ export default function CleanLayout(props: Props) {
     onClearAutoSend,
     onOpenFolder,
     onExitProject,
+    onToggleSessions,
     onToggleFileMenu,
     onToggleRecentProjects,
     onToggleSettings,
@@ -219,7 +221,7 @@ export default function CleanLayout(props: Props) {
                       cursor: "pointer", fontFamily: "inherit",
                     }}
                   >
-                    退出
+                    {t("filemenu.quit")}
                   </button>
                 </div>
               )}
@@ -336,7 +338,7 @@ export default function CleanLayout(props: Props) {
           zIndex: 999,
           background: "rgba(0,0,0,0.3)",
         }}
-        onClick={onToggleSessions}
+        onClick={onToggleSettings}
       />
       <div
         style={{

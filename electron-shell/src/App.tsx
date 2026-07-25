@@ -30,6 +30,9 @@ import CreateProjectDialog from "./components/CreateProjectDialog";
 import CleanLayout from "./components/CleanLayout";
 import NotificationToast from "./components/NotificationToast";
 import BrowserOverlay from "./components/BrowserOverlay";
+import { initLocale, registerPack, t, useT } from "./i18n";
+import zhCN from "./i18n/zh-CN";
+import enUS from "./i18n/en-US";
 
 const STORAGE_KEY = "udash_settings";
 
@@ -81,6 +84,13 @@ export default function App() {
   useEffect(() => {
     const theme = localStorage.getItem("udash_theme") || "dark";
     document.documentElement.setAttribute("data-theme", theme);
+  }, []);
+
+  // 启动时初始化 i18n 语言（预先注册所有语言包，保证 initLocale 能找到）
+  useEffect(() => {
+    registerPack(zhCN);
+    registerPack(enUS);
+    initLocale();
   }, []);
 
   useEffect(() => {
@@ -547,7 +557,7 @@ export default function App() {
                     cursor: "pointer", fontFamily: "inherit",
                   }}
                 >
-                  最近的项目
+                  {t("filemenu.recentProjects")}
                 </button>
                 <button
                   onClick={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
@@ -559,7 +569,7 @@ export default function App() {
                     cursor: "pointer", fontFamily: "inherit",
                   }}
                 >
-                  新建项目
+                  {t("filemenu.newProject")}
                 </button>
                 <button
                   onClick={() => { setFileMenuOpen(false); handleOpenFolder(); }}
@@ -571,7 +581,7 @@ export default function App() {
                     cursor: "pointer", fontFamily: "inherit",
                   }}
                 >
-                  打开项目
+                  {t("filemenu.openProject")}
                 </button>
                 <button
                   onClick={() => {
@@ -588,7 +598,7 @@ export default function App() {
                     cursor: "pointer", fontFamily: "inherit",
                   }}
                 >
-                  退出
+                  {t("filemenu.quit")}
                 </button>
               </div>
             )}
@@ -613,17 +623,6 @@ export default function App() {
             title="在外部终端打开当前项目"
           >
             Terminal
-          </button>
-          <button
-            className={`tb-btn ${browserFollow ? "active" : ""}`}
-            onClick={() => {
-              const next = !browserFollow;
-              localStorage.setItem("udash_browser_follow", next ? "on" : "off");
-              setBrowserFollow(next);
-            }}
-            title={browserFollow ? "浏览器跟随已开启：Agent 使用浏览器时自动打开标签页" : "浏览器跟随已关闭：点击开启"}
-          >
-            🌐
           </button>
           <button
             className={`tb-btn ${sessionPanelOpen ? "active" : ""}`}
@@ -673,6 +672,12 @@ export default function App() {
               onSelect={handleFileSelect}
               onRefresh={handleRefreshTree}
               onProjectSwitch={handleOpenProject}
+              browserFollow={browserFollow}
+              onToggleBrowserFollow={() => {
+                const next = !browserFollow;
+                localStorage.setItem("udash_browser_follow", next ? "on" : "off");
+                setBrowserFollow(next);
+              }}
             />
           </Panel>
           <PanelResizeHandle className="resize-handle" />

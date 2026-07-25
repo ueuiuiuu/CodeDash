@@ -5,6 +5,7 @@ import { getRecentProjects, type RecentProject } from "../store/projects";
 import { agent } from "../store/agent";
 import { gitStore } from "../store/git";
 import type { GitChangeType } from "../store/git";
+import { useT } from "../i18n";
 import ProjectTypeBadge from "./ProjectTypeBadge";
 
 type Props = {
@@ -13,6 +14,8 @@ type Props = {
   onSelect: (path: string) => void;
   onRefresh: () => void;
   onProjectSwitch?: (folderPath: string) => void;
+  browserFollow?: boolean;
+  onToggleBrowserFollow?: () => void;
 };
 
 type ClipItem = { path: string; isDir: boolean; isCut: boolean };
@@ -328,7 +331,7 @@ function TreeNode({
               if (e.key === "Enter") onCreateConfirm();
               if (e.key === "Escape") { onCreateCancel(); e.stopPropagation(); }
             }}
-            placeholder={creating.type === "file" ? "文件名 (默认 .txt)" : "文件夹名"}
+            placeholder={creating.type === "file" ? t("filetree.fileNamePlaceholder") : t("filetree.folderNamePlaceholder")}
             style={{
               flex: 1,
               background: "var(--bg)",
@@ -420,7 +423,8 @@ function TreeNode({
 
 // ==================== FileTree 主组件 ====================
 
-export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwitch }: Props) {
+export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwitch, browserFollow, onToggleBrowserFollow }: Props) {
+  const t = useT();
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [subMenu, setSubMenu] = useState<SubMenuState | null>(null);
   const [clipboard, setClipboard] = useState<ClipItem | null>(null);
@@ -742,10 +746,10 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
     {
       const newParentPath = node.isDir ? node.path : node.path.substring(0, node.path.lastIndexOf("/"));
       items.push({
-        label: "新建",
+        label: t("filetree.new"),
         children: [
-          { label: "新建文件", onClick: () => handleNewFile(newParentPath) },
-          { label: "新建文件夹", onClick: () => handleNewFolder(newParentPath) },
+          { label: t("filetree.newFile"), onClick: () => handleNewFile(newParentPath) },
+          { label: t("filetree.newFolder"), onClick: () => handleNewFolder(newParentPath) },
         ],
       });
     }
@@ -754,26 +758,26 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
     {
       const dirPath = node.isDir ? node.path : node.path.substring(0, node.path.lastIndexOf("/"));
       items.push({
-        label: "打开",
+        label: t("filetree.open"),
         children: [
-          { label: "终端中打开", onClick: () => openInTerminal(node.path) },
-          { label: "资源管理器中打开", onClick: () => openInExplorer(dirPath) },
+          { label: t("filetree.openInTerminal"), onClick: () => openInTerminal(node.path) },
+          { label: t("filetree.openInExplorer"), onClick: () => openInExplorer(dirPath) },
         ],
       });
     }
 
     // --- 编辑操作 ---
-    items.push({ label: "复制", onClick: () => handleCopy(node) });
-    items.push({ label: "剪切", onClick: () => handleCut(node) });
+    items.push({ label: t("filetree.copy"), onClick: () => handleCopy(node) });
+    items.push({ label: t("filetree.cut"), onClick: () => handleCut(node) });
 
     if (node.isDir && clipboard) {
-      items.push({ label: "粘贴", onClick: () => handlePaste(node.path) });
+      items.push({ label: t("filetree.paste"), onClick: () => handlePaste(node.path) });
     }
 
-    items.push({ label: "复制路径", onClick: () => copyPath(node.path) });
-    items.push({ label: "复制相对路径", onClick: () => copyRelativePath(node.path) });
-    items.push({ label: "重命名", onClick: () => startRename(node.path) });
-    items.push({ label: "删除", onClick: () => handleDelete(node.path) });
+    items.push({ label: t("filetree.copyPath"), onClick: () => copyPath(node.path) });
+    items.push({ label: t("filetree.copyRelativePath"), onClick: () => copyRelativePath(node.path) });
+    items.push({ label: t("filetree.rename"), onClick: () => startRename(node.path) });
+    items.push({ label: t("common.delete"), onClick: () => handleDelete(node.path) });
 
     return items;
   };
@@ -794,7 +798,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
         {/* 文件图标：回到当前文件夹 */}
         <button
           className="filetree-icon-btn"
-          title="刷新文件树"
+          title={t("filetree.refresh")}
           onClick={() => onRefresh()}
           style={{
             background: "none", border: "none", cursor: "pointer",
@@ -806,7 +810,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
         {/* 搜索图标 */}
         <button
           className="filetree-icon-btn"
-          title="搜索文件/文件夹"
+          title={t("filetree.search")}
           onClick={() => {
             setSearchOpen(!searchOpen);
             if (searchOpen) setSearchQuery("");
@@ -823,7 +827,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
         {/* 文件跟随按钮：Agent 操作文件时自动展开并选中 */}
         <button
           className="filetree-icon-btn"
-          title={fileFollow ? "实时跟随已开启：Agent 操作文件时自动定位" : "实时跟随已关闭：点击开启"}
+          title={fileFollow ? t("filetree.followOn") : t("filetree.followOff")}
           onClick={toggleFileFollow}
           style={{
             background: fileFollow ? "var(--accent-alpha)" : "none",
@@ -835,6 +839,23 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
         >
           📍
         </button>
+        {/* 浏览器跟随按钮：Agent 使用浏览器时自动打开标签页 */}
+        {onToggleBrowserFollow && (
+          <button
+            className="filetree-icon-btn"
+            title={browserFollow ? t("filetree.browserFollowOn") : t("filetree.browserFollowOff")}
+            onClick={onToggleBrowserFollow}
+            style={{
+              background: browserFollow ? "var(--accent-alpha)" : "none",
+              border: browserFollow ? "1px solid var(--accent)" : "none",
+              cursor: "pointer",
+              padding: "2px 4px", fontSize: 14, color: browserFollow ? "var(--accent)" : "var(--fg-dim)",
+              borderRadius: 3,
+            }}
+          >
+            🌐
+          </button>
+        )}
         {onProjectSwitch && (
           <div style={{ position: "relative" }}>
             <button
@@ -847,7 +868,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
             {projectMenuOpen && (
               <div className="filetree-project-menu">
                 {recentProjects.length === 0 ? (
-                  <div className="filetree-project-empty">无最近项目</div>
+                  <div className="filetree-project-empty">{t("filetree.noRecent")}</div>
                 ) : (
                   recentProjects.map((p) => (
                     <button
@@ -874,7 +895,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
                     if (folderPath) onProjectSwitch(folderPath);
                   }}
                 >
-                  <span className="filetree-project-name">📂 Open Project...</span>
+                  <span className="filetree-project-name">📂 {t("filetree.openProject")}</span>
                 </button>
               </div>
             )}
@@ -906,7 +927,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
             };
             handleContextMenu(e, rootNode);
           }}
-          title="点击展开/收起，右键更多操作"
+          title={t("filetree.rootTitle")}
         >
           {expandedPaths.has(root) ? "▼" : "▶"} 📁 {root.split(/[\\/]/).filter(Boolean).pop() || root}
         </div>
@@ -920,7 +941,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Escape") { setSearchOpen(false); setSearchQuery(""); } }}
-            placeholder="搜索文件/文件夹..."
+            placeholder={t("filetree.searchPlaceholder")}
             style={{
               width: "100%",
               boxSizing: "border-box",
@@ -950,7 +971,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
                 if (e.key === "Escape") { setCreating(null); e.stopPropagation(); }
               }}
               onBlur={confirmCreate}
-              placeholder={creating.type === "file" ? "文件名 (默认 .txt)" : "文件夹名"}
+              placeholder={creating.type === "file" ? t("filetree.fileNamePlaceholder") : t("filetree.folderNamePlaceholder")}
               style={{
                 flex: 1,
                 background: "var(--bg)",
@@ -968,7 +989,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
         <div style={{ padding: "4px 0" }}>
         {filteredTree.length === 0 ? (
           <div className="file-tree-item" style={{ color: "var(--fg-dim)", fontStyle: "italic" }}>
-            {searchQuery ? "无匹配结果" : "未打开工作区"}
+            {searchQuery ? t("filetree.noMatch") : t("filetree.noWorkspace")}
           </div>
         ) : (
           filteredTree.map((node) => (
@@ -1022,7 +1043,7 @@ export default function FileTree({ root, tree, onSelect, onRefresh, onProjectSwi
           borderTop: "1px solid var(--border)",
           background: "var(--bg)",
         }}>
-          {clipboard.isCut ? "已剪切: " : "已复制: "}{clipboard.path.split("/").pop()}
+          {clipboard.isCut ? t("filetree.cutLabel") : t("filetree.copyLabel")}{clipboard.path.split("/").pop()}
         </div>
       )}
     </div>

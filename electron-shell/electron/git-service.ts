@@ -255,7 +255,7 @@ export class GitService {
         name,
         current: name === result.current,
         remote: name.startsWith("remotes/"),
-        tracking: result.branches[name]?.tracking,
+        tracking: (result.branches[name] as any)?.tracking,
       });
     }
 
@@ -337,7 +337,6 @@ export class GitService {
         message: message || "",
         author: author || "",
         date: date || "",
-        // @ts-expect-error 额外字段用于图渲染
         parents,
       } as any;
     }) as GitCommitInfo[];
@@ -348,7 +347,7 @@ export class GitService {
     if (!this.git) throw new Error("Not a git repository");
     try {
       const result = await this.git.merge([branchName]);
-      return result.summary || "merged";
+      return String(result.summary || "merged");
     } catch (err: any) {
       // simple-git 在 merge conflict 时也会抛异常
       const msg = err?.git?.conflicts

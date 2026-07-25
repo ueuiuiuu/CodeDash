@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "tsx --watch src/index.ts",
     "start": "tsx src/index.ts",
-    "test": "tsx --test test/*.test.ts"
+    "test": "tsx --test test/*.test.ts",
+    "build": "tsc --outDir dist"
   },
   "dependencies": {
     "@xenova/transformers": "^2.17.2",
