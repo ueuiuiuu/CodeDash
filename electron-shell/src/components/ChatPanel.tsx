@@ -1,4 +1,4 @@
-﻿import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Fragment } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Fragment } from "react";
 import { flushSync } from "react-dom";
 import {
   agent,
@@ -309,6 +309,10 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [isActive, setIsActive] = useState(false);
+  // 只有当前 session 活跃时才触发 chooseMode，不受其他 session 影响
+  const currentSessionActive = useMemo(() => {
+    return currentSessionId ? agent.isSessionActiveSync(currentSessionId) : false;
+  }, [currentSessionId, isActive]);
 
   // —— 语音录制（流式） ——
   const [voiceRecording, setVoiceRecording] = useState(false);
@@ -1750,10 +1754,10 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   }, [copyMenuAsstIdx]);
 
  const handleKeyDown = (e: React.KeyboardEvent) => {
-   console.log("[CHAT] handleKeyDown", { isActive, sending, stopping, chooseMode, input: input.trim(), currentSessionId });
+   console.log("[CHAT] handleKeyDown", { isActive, currentSessionActive, sending, stopping, chooseMode, input: input.trim(), currentSessionId });
    if (e.key === "Enter" && !e.shiftKey) {
      e.preventDefault();
-     if (isActive && input.trim() && !chooseMode) {
+     if (currentSessionActive && input.trim() && !chooseMode) {
        setChooseMode(true);
      } else {
        handleSend();
@@ -2365,7 +2369,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           value={input}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
-          placeholder={isActive ? t("chat.steerPlaceholder") : t("chat.inputPlaceholder")}
+          placeholder={currentSessionActive ? t("chat.steerPlaceholder") : t("chat.inputPlaceholder")}
           rows={3}
         />
       </div>
@@ -2512,7 +2516,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
                 </button>
               </>
-            ) : (isActive && sending) ? (
+            ) : (currentSessionActive && sending) ? (
               input.trim() ? (
                 <button className="chat-send compact icon-btn" onClick={() => setChooseMode(true)} title="发送">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>

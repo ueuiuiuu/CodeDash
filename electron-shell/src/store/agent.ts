@@ -73,6 +73,8 @@ type StreamEvent = {
   message?: string;
   items?: Array<{ id: string; message: string }>;
   active?: boolean;
+  activeSessionIds?: string[];
+  sessionQueues?: Record<string, Array<{ id: string; message: string }>>;
   todos?: Array<{ id: string; content: string; status: string; dependencies?: string[] }>;
   // Chain 事件
   task?: { id: string; name: string; description: string; supplement?: string; status: string };
@@ -103,6 +105,7 @@ export type QueuedItem = {
 
 let _queuedItems: QueuedItem[] = [];
 let _active = false;
+let _activeSessionIds: Set<string> = new Set();
 let _workspaceRoot = "";
 let _queueListeners: Set<(queue: QueuedItem[]) => void> = new Set();
 let _activeListeners: Set<(active: boolean) => void> = new Set();
@@ -144,6 +147,7 @@ function ensureGlobalListener() {
       if (event.type === "queue_status") {
         _queuedItems = event.items ?? [];
         _active = event.active ?? false;
+        _activeSessionIds = new Set(event.activeSessionIds ?? []);
         notifyQueueChange();
         notifyActiveChange();
         return;
@@ -594,13 +598,20 @@ export const agent = {
     return _workspaceRoot;
   },
 
-  /** 是否正在活跃（处理 turn 中） */
+  /** 是否正在活跃（任意 session 处理 turn 中） */
   get isActive(): boolean {
     return _active;
   },
 
-  /** 查询指定 session 是否活跃 */
+  /** 同步查询指定 session 是否正在处理 turn（基于 queue_status 推送的 activeSessionIds） */
+  isSessionActiveSync(sessionId: string): boolean {
+    return _activeSessionIds.has(sessionId);
+  },
+
+  /** 异步查询指定 session 是否活跃（回退到 RPC，保证准确性） */
   async isSessionActive(sessionId: string): Promise<boolean> {
+    // 优先使用同步缓存
+    if (_activeSessionIds.has(sessionId)) return true;
     try {
       const r = await this.request("session/active", { sessionId }) as any;
       return r?.active ?? false;

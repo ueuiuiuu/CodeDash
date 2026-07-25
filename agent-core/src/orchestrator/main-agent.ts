@@ -234,6 +234,7 @@ export class MainAgent {
   // 消息缓冲队列 — 改为 per-session 并发
   // 保留 #active/#queue 用于聚合查询，实际队列在 #workers 中
   #activeSessionId: string | null = null;
+  #processingActive = false; // 全局锁：同一时刻只有一个 #processSession 在运行
   #workers = new Map<string, {
     queue: QueuedOperation[];
     active: boolean;
@@ -242,6 +243,7 @@ export class MainAgent {
     turnLayer: TurnLayer;
     ctx: ContextManager;
     steerInput: string | null;
+    indexer: IndexerAgent;
   }>();
   #steerInput_global: string | null = null;
   #notificationSender: StreamSender | null = null;
@@ -280,7 +282,7 @@ export class MainAgent {
         const { taskId } = args as { taskId: string };
         const task = this.#taskLayer.getTask(taskId);
         if (!task) return { success: false, output: "", error: `Task not found: ${taskId}` };
-        const turns = this.#session.session.turns.filter((t) => t.taskId === taskId);
+        const turns = sess.session.turns.filter((t) => t.taskId === taskId);
         if (turns.length === 0) return { success: false, output: "", error: `No turns found for task: ${taskId}` };
         const text = turns
           .map((t) => {
@@ -729,8 +731,8 @@ export class MainAgent {
       // 通知前端队列状态变化
       this.#notifyQueueChange();
 
-      if (!worker.active) {
-        this.#processSession(sid).catch(() => {});
+      if (!this.#processingActive) {
+        this.#processSession().catch(() => {});
       }
     });
   }
@@ -754,10 +756,18 @@ export class MainAgent {
   #notifyQueueChange(): void {
     // 聚合所有 session 的排队项
     const allItems: Array<{ id: string; message: string }> = [];
-    for (const w of this.#workers.values()) {
+    // 收集 per-session 排队消息
+    const sessionQueues: Record<string, Array<{ id: string; message: string }>> = {};
+    // 收集活跃的 session ID 列表
+    const activeSessionIds: string[] = [];
+    for (const [id, w] of this.#workers) {
+      if (w.active) activeSessionIds.push(id);
+      const items: Array<{ id: string; message: string }> = [];
       for (const q of w.queue) {
+        items.push({ id: q.id, message: q.message });
         allItems.push({ id: q.id, message: q.message });
       }
+      sessionQueues[id] = items;
     }
     // 尝试用当前活跃 session 的 sender，否则用全局通知 sender
     const activeWorker = this.#activeSessionId ? this.#workers.get(this.#activeSessionId) : undefined;
@@ -767,7 +777,9 @@ export class MainAgent {
         type: "queue_status",
         items: allItems,
         active: this.isActive,
-      });
+        activeSessionIds,
+        sessionQueues,
+      } as any);
     }
   }
 
@@ -789,6 +801,8 @@ export class MainAgent {
           turnLayer: new TurnLayer(),
           ctx: new ContextManager(new TaskLayer()),
           steerInput: null,
+          indexer: new IndexerAgent(newSession.id, new TaskLayer(), new TurnLayer(), this.#llm,
+            (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); }),
         };
         this.#workers.set(sessionId, w);
         return w;
@@ -801,6 +815,8 @@ export class MainAgent {
         turnLayer: new TurnLayer(),
         ctx: new ContextManager(new TaskLayer()),
         steerInput: null,
+        indexer: new IndexerAgent(sessionData.id, new TaskLayer(), new TurnLayer(), this.#llm,
+          (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); }),
       };
       // 从磁盘恢复索引
       const loaded = this.#store.loadIndexes(sessionId);
@@ -815,60 +831,89 @@ export class MainAgent {
     return w;
   }
 
-  /** 消费指定 session 的队列（per-session 并发循环） */
-  async #processSession(sessionId: string): Promise<void> {
-    const worker = this.#workers.get(sessionId);
-    if (!worker) return;
-    worker.active = true;
+  /**
+   * 全局处理循环 — 同一时刻只有一个实例运行。
+   *
+   * 找到任意有待处理消息的 worker，切换到其上下文，
+   * 消费其队列中的所有 op，然后寻找下一个 worker，
+   * 直到所有 worker 的队列都为空。
+   */
+  async #processSession(): Promise<void> {
+    if (this.#processingActive) return;
+    this.#processingActive = true;
 
-    // 保存全局状态以便恢复
+    // 保存初始全局状态
     const savedSession = this.#session;
     const savedTaskLayer = this.#taskLayer;
     const savedTurnLayer = this.#turnLayer;
     const savedCtx = this.#ctx;
     const savedSteer = this.#steerInput_global;
+    const savedIndexer = this.#indexer;
 
-    while (worker.queue.length > 0) {
-      const op = worker.queue.shift()!;
-      this.#notifyQueueChange();
+    try {
+      // 外层循环：遍历所有有待处理 op 的 worker
+      while (true) {
+        // 寻找下一个有待处理消息的 worker
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        let worker: any = undefined;
+        for (const [, w] of this.#workers) {
+          if (!w.active && w.queue.length > 0) {
+            worker = w;
+            break;
+          }
+        }
+        if (!worker) break; // 所有 worker 都空闲或空队列
 
-      // 切换至该 worker 的会话上下文
-      this.#session = worker.session;
-      this.#taskLayer = worker.taskLayer;
-      this.#turnLayer = worker.turnLayer;
-      this.#ctx = worker.ctx;
-      this.#steerInput_global = worker.steerInput;
+        worker.active = true;
 
-      try {
-        const turn = await this.runTurn(
-          op.message,
-          op.send,
-          op.workspaceRoot,
-          op.systemPrompt,
-          op.sessionId,
-          op.mode,
-          op.allowedTools,
-        );
-        op.resolve(turn);
-      } catch (e) {
-        op.reject(e instanceof Error ? e : new Error(String(e)));
+        // 内层循环：消费当前 worker 的所有 op
+        while (worker.queue.length > 0) {
+          const op = worker.queue.shift()!;
+          this.#notifyQueueChange();
+
+          // 切换至该 worker 的会话上下文
+          this.#session = worker.session;
+          this.#taskLayer = worker.taskLayer;
+          this.#turnLayer = worker.turnLayer;
+          this.#ctx = worker.ctx;
+          this.#steerInput_global = worker.steerInput;
+          this.#indexer = worker.indexer;
+
+          try {
+            const turn = await this.runTurn(
+              op.message,
+              op.send,
+              op.workspaceRoot,
+              op.systemPrompt,
+              op.sessionId,
+              op.mode,
+              op.allowedTools,
+            );
+            op.resolve(turn);
+          } catch (e) {
+            op.reject(e instanceof Error ? e : new Error(String(e)));
+          }
+
+          // 存回变更
+          worker.taskLayer = this.#taskLayer;
+          worker.turnLayer = this.#turnLayer;
+          worker.ctx = this.#ctx;
+          worker.steerInput = this.#steerInput_global;
+          worker.indexer = this.#indexer;
+        }
+        worker.active = false;
       }
-
-      // 存回变更
-      worker.taskLayer = this.#taskLayer;
-      worker.turnLayer = this.#turnLayer;
-      worker.ctx = this.#ctx;
-      worker.steerInput = this.#steerInput_global;
+    } finally {
+      // 恢复初始全局状态
+      this.#session = savedSession;
+      this.#taskLayer = savedTaskLayer;
+      this.#turnLayer = savedTurnLayer;
+      this.#ctx = savedCtx;
+      this.#steerInput_global = savedSteer;
+      this.#indexer = savedIndexer;
+      this.#processingActive = false;
+      this.#notifyQueueChange();
     }
-    worker.active = false;
-
-    // 恢复全局状态
-    this.#session = savedSession;
-    this.#taskLayer = savedTaskLayer;
-    this.#turnLayer = savedTurnLayer;
-    this.#ctx = savedCtx;
-    this.#steerInput_global = savedSteer;
-    this.#notifyQueueChange();
   }
 
   /** 清空指定 session 的队列 */
@@ -885,39 +930,41 @@ export class MainAgent {
   // 会话管理
   // ==========================================================
 
-  /** 创建新会话 */
   createNewSession(workspaceRoot?: string, compressionMode?: "async" | "sync" | "manual"): Session {
     const mode = compressionMode ?? "async";
     const session = this.#store.create(workspaceRoot, mode);
     const sm = new SessionManager(session);
-    this.#session = sm;
-    this.#activeSessionId = session.id;
+    const tLayer = new TaskLayer();
+    const tlLayer = new TurnLayer();
+    const ctx = new ContextManager(new TaskLayer());
+    const indexer = new IndexerAgent(session.id, new TaskLayer(), new TurnLayer(), this.#llm,
+      (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); });
+    ctx.setCompressionMode(mode);
 
-    // 创建 per-session worker
     this.#workers.set(session.id, {
       queue: [],
       active: false,
       session: sm,
-      taskLayer: new TaskLayer(),
-      turnLayer: new TurnLayer(),
-      ctx: new ContextManager(new TaskLayer()),
+      taskLayer: tLayer,
+      turnLayer: tlLayer,
+      ctx,
       steerInput: null,
+      indexer,
     });
+    this.#activeSessionId = session.id;
 
-    this.#clearIndexes();
-    this.#rebuildIndexes(session);
-    this.#ctx = this.#workers.get(session.id)!.ctx;
-    this.#taskLayer = this.#workers.get(session.id)!.taskLayer;
-    this.#turnLayer = this.#workers.get(session.id)!.turnLayer;
-    this.#ctx.setCompressionMode(mode);
-    this.#setupCompressionExecutor();
-    this.#indexer = new IndexerAgent(
-      session.id,
-      this.#taskLayer,
-      this.#turnLayer,
-      this.#llm,
-      (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); },
-    );
+    // 如果当前没有活跃 session，安全地更新全局状态
+    // 如果有活跃 session 在运行，只更新 #activeSessionId，不触碰全局执行上下文
+    // #processSession 会在消费该 session 的队列时自行切换到正确的上下文
+    if (!this.isActive) {
+      this.#session = sm;
+      this.#clearIndexes();
+      this.#rebuildIndexes(session);
+      this.#ctx.setCompressionMode(mode);
+      this.#setupCompressionExecutor();
+      this.#indexer = indexer;
+    }
+
     return session;
   }
 
@@ -938,6 +985,8 @@ export class MainAgent {
         turnLayer: new TurnLayer(),
         ctx: new ContextManager(new TaskLayer()),
         steerInput: null,
+        indexer: new IndexerAgent(session.id, new TaskLayer(), new TurnLayer(), this.#llm,
+          (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); }),
       };
       const loaded = this.#store.loadIndexes(sessionId);
       if (loaded) {
@@ -950,18 +999,16 @@ export class MainAgent {
     }
 
     // 切换当前视图上下文
-    this.#session = worker.session;
-    this.#taskLayer = worker.taskLayer;
-    this.#turnLayer = worker.turnLayer;
-    this.#ctx = worker.ctx;
-    this.#ctx.setCompressionMode(session.compressionMode ?? "async");
-    this.#indexer = new IndexerAgent(
-      session.id,
-      this.#taskLayer,
-      this.#turnLayer,
-      this.#llm,
-      (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); },
-    );
+    // 如果有活跃 session 在运行，只更新 #activeSessionId，不触碰全局执行上下文
+    // #processSession 会在消费该 session 的队列时自行切换到正确的上下文
+    if (!this.isActive) {
+      this.#session = worker.session;
+      this.#taskLayer = worker.taskLayer;
+      this.#turnLayer = worker.turnLayer;
+      this.#ctx = worker.ctx;
+      this.#ctx.setCompressionMode(session.compressionMode ?? "async");
+      this.#indexer = worker.indexer;
+    }
     return true;
   }
 
@@ -1234,14 +1281,15 @@ export class MainAgent {
     mode?: "agent" | "plan",
     allowedTools?: string[],
   ): Promise<Turn> {
+    const sess = this.#session;
     // 如果指定了 sessionId 且不是当前会话，切换
-    if (sessionId && sessionId !== this.#session.session.id) {
+    if (sessionId && sessionId !== sess.session.id) {
       const found = await this.switchSession(sessionId);
       if (!found) {
         throw new Error(`Session not found: ${sessionId}`);
       }
     }
-    this.#session.transition("thinking");
+    sess.transition("thinking");
     this.#currentSender = send;
 
     const turn: Turn = {
@@ -1256,8 +1304,8 @@ export class MainAgent {
     turn.messages.push({ role: "user", content: userMessage });
 
     // 提前计算模式，后续多处用到
-    const allTurns = this.#session.session.turns;
-    const isManualMode = this.#session.session.compressionMode === "manual";
+    const allTurns = sess.session.turns;
+    const isManualMode = sess.session.compressionMode === "manual";
 
     // 检测是否需要在本次 turn 注入项目扫描结果
     let projectScanText: string | null = null;
@@ -1303,7 +1351,7 @@ export class MainAgent {
     }
 
     // 2. 构建上下文 (含召回，手动模式跳过召回)
-    const recentTurns = this.#session.recentTurns(config.context.hotWindowTurns);
+    const recentTurns = sess.recentTurns(config.context.hotWindowTurns);
 
     let recallResults: RankedMemory[] = [];
     if (allTurns.length > config.context.hotWindowTurns && !isManualMode) {
@@ -1390,10 +1438,10 @@ export class MainAgent {
     // 5. 压缩任务处理（窗口模式跳过所有压缩）
     if (isManualMode) {
       // 窗口模式：无压缩，纯滑动窗口
-    } else if (buildResult.compressionTask && this.#session.session.compressionMode !== "sync") {
+    } else if (buildResult.compressionTask && sess.session.compressionMode !== "sync") {
       // 异步模式：后台 fire-and-forget
       this.#ctx.runBackgroundCompression(buildResult.compressionTask).catch(() => {});
-    } else if (buildResult.compressionTask && this.#session.session.compressionMode === "sync") {
+    } else if (buildResult.compressionTask && sess.session.compressionMode === "sync") {
       // 同步模式：阻塞压缩后重建消息
       const summary = await this.#ctx.runBlockingCompression(buildResult.compressionTask);
       if (summary) {
@@ -1515,11 +1563,11 @@ export class MainAgent {
       );
       if (validCalls.length === 0) {
         send({ type: "planning" });
-        this.#session.transition("thinking");
+        sess.transition("thinking");
         continue;
       }
 
-      this.#session.transition("executing_tools");
+      sess.transition("executing_tools");
       send({ type: "tool_executing" });
 
       // 让出事件循环，确保前端先渲染 "Executing..." 后再执行工具
@@ -1554,18 +1602,18 @@ export class MainAgent {
         processResults(todoWriteCalls, todoResults);
 
         hadTodoWriteThisTurn = true;
-        const todos = loadTodos(this.#session.session.id);
+        const todos = loadTodos(sess.session.id);
         send({ type: "todo_update", todos });
 
         // 同步发送 plan_step_update，让前端 Plan 状态行实时更新（含整体状态：completed/failed/executing）
-        const planAfterWrite = readPlanFile(this.#session.session.id);
+        const planAfterWrite = readPlanFile(sess.session.id);
         if (planAfterWrite) {
           send({ type: "plan_step_update", plan: planAfterWrite } as any);
         }
 
         // Plan 模式下，若尚无 plan.md，自动从 todos 生成 Plan
         if (isPlanMode && todos.length > 0) {
-          const existingPlan = readPlanFile(this.#session.session.id);
+          const existingPlan = readPlanFile(sess.session.id);
           if (!existingPlan) {
             const planFromTodos: PlanFile = {
               title: todos[0].content.length > 50 ? todos[0].content.slice(0, 50) + "..." : todos[0].content,
@@ -1579,7 +1627,7 @@ export class MainAgent {
               })),
               status: "draft",
             };
-            savePlanFile(this.#session.session.id, planFromTodos);
+            savePlanFile(sess.session.id, planFromTodos);
             send({ type: "plan_generated", plan: planFromTodos, rawContent: "" } as any);
           }
         }
@@ -1662,15 +1710,15 @@ export class MainAgent {
       // 通知前端：工具已执行完毕，正在规划下一步
       send({ type: "planning" });
 
-      this.#session.transition("thinking");
+      sess.transition("thinking");
     }
 
     // 6. 完成 turn
-    this.#session.addTurn(turn);
-    this.#session.transition("done");
+    sess.addTurn(turn);
+    sess.transition("done");
 
     // 7. 持久化
-    this.#store.save(this.#session.session);
+    this.#store.save(sess.session);
     this.#store.saveIndexes(
       this.#session.session.id,
       this.#taskLayer.serialize(),
@@ -1722,7 +1770,7 @@ export class MainAgent {
 
     // 11. 如有持久化的 todos，通知前端
     {
-      const todos = loadTodos(this.#session.session.id);
+      const todos = loadTodos(sess.session.id);
       if (todos.length > 0) {
         send({ type: "todo_update", todos });
       }
