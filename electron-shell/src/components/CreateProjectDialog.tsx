@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 /**
  * 创建项目对话框 - 选择项目类型后选择文件夹
  *
@@ -42,6 +43,7 @@ const TYPE_OPTIONS: {
 ];
 
 export default function CreateProjectDialog({ onCreated, onCancel }: Props) {
+  const t = useT();
   const [step, setStep] = useState<"type" | "folder">("type");
   const [selectedType, setSelectedType] = useState<ProjectType | null>(null);
   const [vectorModel, setVectorModel] = useState<VectorizationModel>("none");
@@ -91,7 +93,7 @@ export default function CreateProjectDialog({ onCreated, onCancel }: Props) {
     <div className="modal-overlay" onClick={onCancel}>
       <div className="modal-dialog" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <span className="modal-title">创建项目</span>
+          <span className="modal-title">{t("createProject.title")}</span>
           <button className="modal-close" onClick={onCancel}>&times;</button>
         </div>
 

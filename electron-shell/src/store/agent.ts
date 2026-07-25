@@ -73,6 +73,8 @@ type StreamEvent = {
   message?: string;
   items?: Array<{ id: string; message: string }>;
   active?: boolean;
+  activeSessionIds?: string[];
+  sessionQueues?: Record<string, Array<{ id: string; message: string }>>;
   todos?: Array<{ id: string; content: string; status: string; dependencies?: string[] }>;
   // Chain 事件
   task?: { id: string; name: string; description: string; supplement?: string; status: string };
@@ -103,6 +105,7 @@ export type QueuedItem = {
 
 let _queuedItems: QueuedItem[] = [];
 let _active = false;
+let _activeSessionIds: Set<string> = new Set();
 let _workspaceRoot = "";
 let _queueListeners: Set<(queue: QueuedItem[]) => void> = new Set();
 let _activeListeners: Set<(active: boolean) => void> = new Set();
@@ -130,9 +133,9 @@ function notifyActiveChange() {
 // ---- 全局监听器 ----
 
 let _listenerCleanup: (() => void) | null = null;
-/** FIFO 回调队列：仅队首回调处理流事件，避免排队消息交叉干扰 */
-let _streamCallbacks: Array<(event: StreamEvent) => void> = [];
-let _activeChatId: string | null = null;
+/** Per-session 回调映射：sessionId → callback */
+let _sessionCallbacks = new Map<string, Array<(event: StreamEvent) => void>>();
+let _activeChatIds = new Map<string, string>();
 
 function ensureGlobalListener() {
   if (_listenerCleanup) return;
@@ -144,6 +147,7 @@ function ensureGlobalListener() {
       if (event.type === "queue_status") {
         _queuedItems = event.items ?? [];
         _active = event.active ?? false;
+        _activeSessionIds = new Set(event.activeSessionIds ?? []);
         notifyQueueChange();
         notifyActiveChange();
         return;
@@ -240,9 +244,11 @@ function ensureGlobalListener() {
         return;
       }
 
-      // 仅分发给队首回调（FIFO），避免排队消息交叉干扰
-      if (_streamCallbacks.length > 0) {
-        _streamCallbacks[0](event);
+      // 按 _sid 分发到对应 session 的回调（per-session 并发路由）
+      const sid = (event as any)._sid as string | undefined;
+      if (sid && _sessionCallbacks.has(sid)) {
+        const cbs = _sessionCallbacks.get(sid)!;
+        if (cbs.length > 0) cbs[0](event);
       }
     }
 
@@ -368,7 +374,7 @@ async function _chatInternal(
           (b) => b.type === "tool" && b.call.id === event.callId,
         ) as { type: "tool"; call: ToolCallState } | undefined;
         if (progBlock) {
-          progBlock.call.preview = event.preview;
+          progBlock.call.preview = (event as any).preview;
         }
         break;
       }
@@ -471,32 +477,34 @@ async function _chatInternal(
       case "done":
         state.done = true;
         // 先调 onEvent（让 sending 重置），再清理队列
-        if (_activeChatId === id) {
+        { const activeId = _activeChatIds.get(cbKey); if (activeId === id) {
           onEvent(structuredClone(state));
-          _activeChatId = null;
-        }
-        _streamCallbacks = _streamCallbacks.filter((c) => c !== cb);
+          _activeChatIds.delete(cbKey);
+        } }
+        { const cbsD = _sessionCallbacks.get(cbKey); if (cbsD) { const i = cbsD.indexOf(cb); if (i >= 0) cbsD.splice(i, 1); } }
         break;
 
       case "error":
         state.error = event.message ?? "Unknown error";
         state.done = true;
-        if (_activeChatId === id) {
+        { const activeId = _activeChatIds.get(cbKey); if (activeId === id) {
           onEvent(structuredClone(state));
-          _activeChatId = null;
-        }
-        _streamCallbacks = _streamCallbacks.filter((c) => c !== cb);
+          _activeChatIds.delete(cbKey);
+        } }
+        { const cbsE = _sessionCallbacks.get(cbKey); if (cbsE) { const i = cbsE.indexOf(cb); if (i >= 0) cbsE.splice(i, 1); } }
         break;
     }
 
     // 仅当这是活跃消息时，才推送 UI 更新
-    if (_activeChatId === id) {
+    if (_activeChatIds.get(cbKey) === id) {
       onEvent(structuredClone(state));
     }
   };
 
-  _activeChatId = id;
-  _streamCallbacks.push(cb);
+  const cbKey = sessionId ?? "default";
+  _activeChatIds.set(cbKey, id);
+  if (!_sessionCallbacks.has(cbKey)) _sessionCallbacks.set(cbKey, []);
+  _sessionCallbacks.get(cbKey)!.push(cb);
 
   try {
     const result = (await agent.request("agent/chat", {
@@ -510,7 +518,7 @@ async function _chatInternal(
     if (result && typeof result.error === "string" && !state.done) {
       state.error = result.error;
       state.done = true;
-      _streamCallbacks = _streamCallbacks.filter((c) => c !== cb);
+      { const cbsR = _sessionCallbacks.get(cbKey); if (cbsR) { const i = cbsR.indexOf(cb); if (i >= 0) cbsR.splice(i, 1); } }
       onEvent(structuredClone(state));
     }
   } catch (e) {
@@ -518,7 +526,7 @@ async function _chatInternal(
     if (!state.done) {
       state.error = msg;
       state.done = true;
-      _streamCallbacks = _streamCallbacks.filter((c) => c !== cb);
+      { const cbsC = _sessionCallbacks.get(cbKey); if (cbsC) { const i = cbsC.indexOf(cb); if (i >= 0) cbsC.splice(i, 1); } }
       onEvent(structuredClone(state));
     }
   } finally {
@@ -542,15 +550,17 @@ export const agent = {
     return window.udash.agentRequest(method, params);
   },
 
-  /** 启动流式监听 */
+  /** 启动流式监听（全局回退，用于非特定 session 的场景） */
   listenStream(callback: (event: StreamEvent) => void): () => void {
     ensureGlobalListener();
-    _streamCallbacks.push(callback);
+    const key = "default";
+    if (!_sessionCallbacks.has(key)) _sessionCallbacks.set(key, []);
+    _sessionCallbacks.get(key)!.push(callback);
     return () => {
-      _streamCallbacks = _streamCallbacks.filter((c) => c !== callback);
-      if (_streamCallbacks.length === 0 && _listenerCleanup) {
-        _listenerCleanup();
-        _listenerCleanup = null;
+      const cbs = _sessionCallbacks.get(key);
+      if (cbs) {
+        const i = cbs.indexOf(callback);
+        if (i >= 0) cbs.splice(i, 1);
       }
     };
   },
@@ -588,9 +598,24 @@ export const agent = {
     return _workspaceRoot;
   },
 
-  /** 是否正在活跃（处理 turn 中） */
+  /** 是否正在活跃（任意 session 处理 turn 中） */
   get isActive(): boolean {
     return _active;
+  },
+
+  /** 同步查询指定 session 是否正在处理 turn（基于 queue_status 推送的 activeSessionIds） */
+  isSessionActiveSync(sessionId: string): boolean {
+    return _activeSessionIds.has(sessionId);
+  },
+
+  /** 异步查询指定 session 是否活跃（回退到 RPC，保证准确性） */
+  async isSessionActive(sessionId: string): Promise<boolean> {
+    // 优先使用同步缓存
+    if (_activeSessionIds.has(sessionId)) return true;
+    try {
+      const r = await this.request("session/active", { sessionId }) as any;
+      return r?.active ?? false;
+    } catch { return false; }
   },
 
   /** 获取当前排队列表 */
@@ -605,7 +630,7 @@ export const agent = {
 
   /** 停止当前请求 + 清空队列 */
   async stopChat(): Promise<void> {
-    _activeChatId = null;
+    _activeChatIds.clear();
     await agent.request("chat/abort");
   },
 
@@ -721,9 +746,9 @@ export const agent = {
   },
 
   /** 获取会话历史消息 */
-  async getSessionHistory(sessionId: string): Promise<any[]> {
+  async getSessionHistory(sessionId: string): Promise<{ history: any[]; ctxTokens?: number }> {
     const result = (await this.request("session/history", { sessionId })) as any;
-    return result.history ?? [];
+    return { history: result.history ?? [], ctxTokens: result.ctxTokens };
   },
 
   /** Fork 会话：复制截止到指定 turn 的历史到新会话 */

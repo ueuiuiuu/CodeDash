@@ -28,12 +28,21 @@ export class AgentBridge extends EventEmitter {
   constructor(agentEntry: string) {
     super();
 
-    // 使用 shell: true，Windows 上通过 cmd.exe 包装执行 npx
-    this.#proc = spawn("npx", ["tsx", agentEntry], {
-      cwd: path.join(agentEntry, "..", ".."),
-      stdio: ["pipe", "pipe", "pipe"],
-      shell: true,
-    });
+    // 生产模式：使用编译后的 JS；开发模式：使用 tsx
+    const isPackaged = !agentEntry.includes("src") && agentEntry.endsWith(".js");
+    if (isPackaged) {
+      this.#proc = spawn("node", [agentEntry], {
+        cwd: path.dirname(agentEntry),
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: true,
+      });
+    } else {
+      this.#proc = spawn("npx", ["tsx", agentEntry], {
+        cwd: path.join(agentEntry, "..", ".."),
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: true,
+      });
+    }
     this.#pid = this.#proc.pid ?? null;
 
     this.#proc.stdout?.on("data", (chunk: Buffer) => {

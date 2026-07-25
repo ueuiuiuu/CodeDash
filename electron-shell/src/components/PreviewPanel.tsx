@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { editorStore } from "../store/editor";
 import MarkdownView from "./MarkdownView";
@@ -14,6 +15,7 @@ function isPreviewable(filePath: string): boolean {
 }
 
 export default function PreviewPanel() {
+  const t = useT();
   const [content, setContent] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>("");
@@ -93,19 +95,19 @@ export default function PreviewPanel() {
     <div className="preview-panel">
       <div className="preview-toolbar">
         <span className="preview-file-path">
-          {activeFile || "无活动文件"}
+          {activeFile || t("preview.noFile")}
         </span>
       </div>
 
       <div className="preview-content">
         {!activeFile && (
           <div className="preview-empty">
-            请在编辑器中打开 .html 或 .md 文件
+            {t("preview.openFileHint")}
           </div>
         )}
         {activeFile && !isPreviewable(activeFile) && (
           <div className="preview-empty">
-            当前文件不支持预览（支持 .html / .md）
+            {t("preview.notSupported")}
           </div>
         )}
         {activeFile && isPreviewable(activeFile) && loading && (

@@ -15,16 +15,17 @@ import {
   ALL_TOOL_NAMES,
   TOOL_CATEGORY_MAP,
 } from "../store/rbac";
+import { useT } from "../i18n";
 
-// ─── 工具分类中文名 ──────────────────────────────────────
+// ─── 工具分类 key ──────────────────────────────────────
 
-const CATEGORY_LABELS: Record<keyof typeof ALL_TOOL_NAMES, string> = {
-  file: "文件操作",
-  system: "系统/网络",
-  browser: "浏览器控制",
-  computer: "桌面控制 (ComputerUse)",
-  subAgent: "子代理",
-  internal: "内置",
+const CATEGORY_KEYS: Record<keyof typeof ALL_TOOL_NAMES, string> = {
+  file: "rbac.category.file",
+  system: "rbac.category.system",
+  browser: "rbac.category.browser",
+  computer: "rbac.category.computer",
+  subAgent: "rbac.category.subAgent",
+  internal: "rbac.category.internal",
 };
 
 const CATEGORY_ORDER: Array<keyof typeof ALL_TOOL_NAMES> = [
@@ -43,10 +44,11 @@ function RoleEditDialog({
   onSave,
   onCancel,
 }: {
-  role: ToolRole | null; // null = 新建
+  role: ToolRole | null; // null = create new
   onSave: (name: string, toolNames: string[]) => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   const [name, setName] = useState(role?.name ?? "");
   const [selectedTools, setSelectedTools] = useState<Set<string>>(
     () => new Set(role?.toolNames ?? []),
@@ -101,31 +103,31 @@ function RoleEditDialog({
     <div className="rbac-dialog-overlay">
       <div className="rbac-dialog">
         <div className="rbac-dialog-header">
-          <span>{role ? (isBuiltin ? "编辑内置角色" : "编辑角色") : "新建角色"}</span>
-          <button className="tb-btn" onClick={onCancel}>关闭</button>
+          <span>{role ? (isBuiltin ? t("rbac.editBuiltinRole") : t("rbac.editRole")) : t("rbac.newRole")}</span>
+          <button className="tb-btn" onClick={onCancel}>{t("common.cancel")}</button>
         </div>
 
-        {/* 角色名称 */}
+        {/* Role name */}
         <label className="settings-field" style={{ marginTop: 0 }}>
-          <span>角色名称</span>
+          <span>{t("rbac.roleName")}</span>
           <input
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="例如：my-role"
+            placeholder={t("rbac.roleNamePlaceholder")}
             disabled={isBuiltin}
             style={isBuiltin ? { opacity: 0.6 } : undefined}
           />
         </label>
 
-        {/* 快捷操作 */}
+        {/* Quick actions */}
         <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
           <button
             className="tb-btn"
             style={{ fontSize: 11 }}
             onClick={() => setSelectedTools(new Set())}
           >
-            全部取消
+            {t("rbac.deselectAll")}
           </button>
           {CATEGORY_ORDER.map((cat) => (
             <button
@@ -134,7 +136,7 @@ function RoleEditDialog({
               style={{ fontSize: 11 }}
               onClick={() => toggleCategory(cat)}
             >
-              {isCatAllSelected(cat) ? "取消" : "全选"}{CATEGORY_LABELS[cat]}
+              {isCatAllSelected(cat) ? t("rbac.deselect") : t("rbac.selectAll")}{t(CATEGORY_KEYS[cat])}
             </button>
           ))}
         </div>
@@ -160,7 +162,7 @@ function RoleEditDialog({
                     }}
                     readOnly
                   />
-                  <span>{CATEGORY_LABELS[cat]}</span>
+                  <span>{t(CATEGORY_KEYS[cat])}</span>
                   <span className="rbac-category-count">
                     ({catTools.filter((t) => selectedTools.has(t)).length}/{catTools.length})
                   </span>
@@ -184,7 +186,7 @@ function RoleEditDialog({
 
         <div className="rbac-dialog-footer">
           <button className="tb-btn" onClick={onCancel}>
-            取消
+            {t("common.cancel")}
           </button>
           <button
             className="tb-btn"
@@ -192,7 +194,7 @@ function RoleEditDialog({
             onClick={handleSave}
             disabled={!name.trim()}
           >
-            保存
+            {t("common.save")}
           </button>
         </div>
       </div>
@@ -203,6 +205,7 @@ function RoleEditDialog({
 // ─── 主组件 ──────────────────────────────────────────────
 
 export default function RBACSettings() {
+  const t = useT();
   const [roles, setRoles] = useState<ToolRole[]>(() => rbacStore.getRoles());
   const [defaultRoleId, setDefaultRoleId] = useState<string>(() =>
     rbacStore.getDefaultRoleId(),
@@ -231,7 +234,7 @@ export default function RBACSettings() {
   );
 
   const handleDelete = useCallback((role: ToolRole) => {
-    if (!confirm(`确定删除角色 "${role.name}"？`)) return;
+    if (!confirm(t("rbac.confirmDelete", { name: role.name }))) return;
     rbacStore.deleteRole(role.id);
   }, []);
 
@@ -240,7 +243,7 @@ export default function RBACSettings() {
   }, []);
 
   const handleReset = useCallback(() => {
-    if (!confirm("将重置所有角色为内置默认值，确定继续？")) return;
+    if (!confirm(t("rbac.confirmReset"))) return;
     rbacStore.reset();
   }, []);
 
@@ -252,10 +255,9 @@ export default function RBACSettings() {
 
   return (
     <div className="settings-content-section">
-      <h3>工具权限 (RBAC)</h3>
+      <h3>{t("rbac.title")}</h3>
       <p className="settings-note">
-        为 Agent 模式配置不同角色的工具权限。内置角色不可删除但可修改工具列表。
-        创建自定义角色后可在 Chat 面板底部切换。
+        {t("rbac.desc")}
       </p>
 
       {/* 角色列表 */}
@@ -271,10 +273,10 @@ export default function RBACSettings() {
                 <div className="rbac-role-name-section">
                   <span className="rbac-role-name">{role.name}</span>
                   {role.isBuiltin && (
-                    <span className="rbac-role-badge">内置</span>
+                    <span className="rbac-role-badge">{t("rbac.builtin")}</span>
                   )}
                   {isDefault && (
-                    <span className="rbac-role-badge rbac-role-badge-default">默认</span>
+                    <span className="rbac-role-badge rbac-role-badge-default">{t("rbac.default")}</span>
                   )}
                 </div>
                 <div className="rbac-role-actions">
@@ -284,7 +286,7 @@ export default function RBACSettings() {
                       style={{ fontSize: 10 }}
                       onClick={() => handleSetDefault(role.id)}
                     >
-                      设为默认
+                      {t("rbac.setDefault")}
                     </button>
                   )}
                   <button
@@ -292,7 +294,7 @@ export default function RBACSettings() {
                     style={{ fontSize: 10 }}
                     onClick={() => setEditingRole(role)}
                   >
-                    编辑工具
+                    {t("rbac.editTools")}
                   </button>
                   {!role.isBuiltin && (
                     <button
@@ -300,7 +302,7 @@ export default function RBACSettings() {
                       style={{ fontSize: 10, color: "#ef4444" }}
                       onClick={() => handleDelete(role)}
                     >
-                      删除
+                      {t("common.delete")}
                     </button>
                   )}
                 </div>
@@ -313,7 +315,7 @@ export default function RBACSettings() {
                   const total = (ALL_TOOL_NAMES[cat] as readonly string[]).length;
                   return (
                     <span key={cat} className="rbac-role-cat-summary">
-                      {CATEGORY_LABELS[cat]}: {count}/{total}
+                      {t(CATEGORY_KEYS[cat])}: {count}/{total}
                     </span>
                   );
                 })}
@@ -329,14 +331,14 @@ export default function RBACSettings() {
           className="tb-btn"
           onClick={() => setCreating(true)}
         >
-          + 新建角色
+          {t("rbac.newRoleBtn")}
         </button>
         <button
           className="tb-btn"
           onClick={handleReset}
           style={{ color: "#f59e0b" }}
         >
-          重置为默认
+          {t("rbac.resetDefault")}
         </button>
       </div>
 

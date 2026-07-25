@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { agent, type ModelConfig, getModels, saveModels } from "../store/agent";
 import RBACSettings from "./RBACSettings";
+import { setLocale, registerPack, getCurrentLocale, useT } from "../i18n";
+import enUS from "../i18n/en-US";
 import {
   testSound,
   testToast,
@@ -75,6 +77,10 @@ type SavedConfig = {
   soundType: SoundType;
   /** @deprecated 旧键名，兼容用 */
   notificationPopupEnabled?: boolean;
+  /** 工具调用输出默认展开 */
+  toolOutputExpanded: boolean;
+  /** 语音识别 (Vosk) 启用 */
+  voskEnabled: boolean;
 };
 
 const STORAGE_KEY = "udash_settings";
@@ -120,6 +126,8 @@ function getDefaultSettings(): SavedConfig {
     toastEnabled: true,
     systemNotificationEnabled: true,
     soundType: "ding" as SoundType,
+    toolOutputExpanded: true,
+    voskEnabled: false,
   };
 }
 
@@ -127,28 +135,29 @@ function saveConfig(cfg: SavedConfig) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
 }
 
-// ---- 导航项定义 ----
-type NavItem = { key: string; label: string };
+type NavItem = { key: string; label: string; icon: string };
 
 const NAV_ITEMS: NavItem[] = [
-  { key: "models", label: "Models" },
-  { key: "agent", label: "Agent" },
-  { key: "memory", label: "Memory" },
-  { key: "context", label: "Context" },
-  { key: "embedding", label: "Embedding" },
-  { key: "skills", label: "Skills" },
-  { key: "rules", label: "Rules" },
-  { key: "theme", label: "Appearance" },
-  { key: "notification", label: "Notification" },
-  { key: "prompt", label: "Prompt" },
-  { key: "rbac", label: "RBAC" },
+  { key: "models",   icon: "⚙", label: "Models" },
+  { key: "agent",    icon: "◈", label: "Agent" },
+  { key: "memory",   icon: "□", label: "Memory" },
+  { key: "context",  icon: "⊞", label: "Context" },
+  { key: "embedding",icon: "⊕", label: "Embedding" },
+  { key: "skills",   icon: "⚡", label: "Skills" },
+  { key: "rules",    icon: "○", label: "Rules" },
+  { key: "theme",    icon: "◉", label: "Appearance" },
+  { key: "notification", icon: "♫", label: "Notification" },
+  { key: "prompt",   icon: "✎", label: "Prompt" },
+  { key: "language", icon: "☰", label: "Language" },
+  { key: "rbac",     icon: "⚖", label: "RBAC" },
+  { key: "plugins",  icon: "⊗", label: "Plugins" },
 ];
 
 // ---- Scope 按钮组 ----
-const SCOPE_OPTIONS: Array<{ value: SkillItem["scope"]; label: string }> = [
-  { value: "off", label: "关闭" },
-  { value: "project", label: "项目" },
-  { value: "global", label: "全局" },
+const SCOPE_OPTIONS: Array<{ value: SkillItem["scope"]; key: string }> = [
+  { value: "off", key: "settings.scope.off" },
+  { value: "project", key: "settings.scope.project" },
+  { value: "global", key: "settings.scope.global" },
 ];
 
 function ScopeToggle({
@@ -158,6 +167,7 @@ function ScopeToggle({
   scope: SkillItem["scope"];
   onChange: (s: SkillItem["scope"]) => void;
 }) {
+  const t = useT();
   return (
     <div className="scope-toggle">
       {SCOPE_OPTIONS.map((opt) => (
@@ -166,7 +176,7 @@ function ScopeToggle({
           className={`scope-btn${scope === opt.value ? " active" : ""}`}
           onClick={() => onChange(opt.value)}
         >
-          {opt.label}
+          {t(opt.key)}
         </button>
       ))}
     </div>
@@ -210,6 +220,7 @@ function RuleItemRow({
   onDelete: (index: number) => void;
   onScopeChange: (index: number, scope: RuleItem["scope"]) => void;
 }) {
+  const t = useT();
   return (
     <div className="rule-item-row">
       <div className="rule-item-header">
@@ -218,14 +229,14 @@ function RuleItemRow({
           className="rule-name-input"
           value={item.name}
           onChange={(e) => onChange(index, "name", e.target.value)}
-          placeholder="Rule 名称"
+          placeholder={t("rule.name.placeholder")}
         />
         <ScopeToggle
           scope={item.scope}
           onChange={(s) => onScopeChange(index, s)}
         />
         <button className="rule-item-del" onClick={() => onDelete(index)}>
-          删除
+          {t("common.delete")}
         </button>
       </div>
       <textarea
@@ -240,6 +251,7 @@ function RuleItemRow({
 }
 
 export default function SettingsPanel({ onClose, projectType }: { onClose: () => void; projectType?: string }) {
+  const t = useT();
   // ---- 旧设置字段 ----
   const [permissionMode, setPermissionMode] = useState<"ask" | "yolo">("ask");
   const [maxToolLoops, setMaxToolLoops] = useState(50);
@@ -297,6 +309,18 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
     return localStorage.getItem("udash_theme") || "dark";
   });
 
+  // 语言
+  const [locale, setLocaleState] = useState(() => {
+    return getCurrentLocale();
+  });
+
+  // 监听外部语言切换（如其他组件调用 setLocale）
+  useEffect(() => {
+    const handler = () => setLocaleState(getCurrentLocale());
+    window.addEventListener("localechange", handler);
+    return () => window.removeEventListener("localechange", handler);
+  }, []);
+
   // 小地图
   const [minimapOn, setMinimapOn] = useState(() => {
     return localStorage.getItem("udash_minimap") !== "off";
@@ -307,6 +331,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
   const [toastEnabled, setToastEnabled] = useState(true);
   const [systemNotificationEnabled, setSystemNotificationEnabled] = useState(true);
   const [soundType, setSoundType] = useState<SoundType>("ding");
+  const [toolOutputExpanded, setToolOutputExpanded] = useState(true);
+  const [voskEnabled, setVoskEnabled] = useState(false);
 
   // Vosk 语音识别
   const [voskModelPath, setVoskModelPath] = useState("");
@@ -389,6 +415,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       setToastEnabled(saved.toastEnabled ?? saved.notificationPopupEnabled ?? true);
       setSystemNotificationEnabled(saved.systemNotificationEnabled ?? true);
       setSoundType(saved.soundType ?? "ding");
+      setToolOutputExpanded(saved.toolOutputExpanded !== false);
+      setVoskEnabled(saved.voskEnabled === true);
       setPromptOverrides(loadPromptOverrides());
 
       // 非 Info 项目：把 localStorage 的 theme/minimap 同步到 DOM
@@ -670,6 +698,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       toastEnabled,
       systemNotificationEnabled,
       soundType,
+      toolOutputExpanded,
+      voskEnabled,
     };
 
     // 推送到 agent-core
@@ -758,9 +788,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       case "models":
         return (
           <div className="settings-content-section">
-            <h3>Models</h3>
+            <h3>{t("models.title")}</h3>
             <p className="settings-note">
-              在此管理可用的模型列表。Chat 底部可快速切换。每次切换会自动更新对应的 Base URL、API Key 和模型名。
+              {t("models.desc")}
             </p>
             {modelConfigs.map((mc, i) => (
               <div key={i} className="model-config-row">
@@ -773,7 +803,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                       next[i] = { ...next[i], name: e.target.value };
                       setModelConfigs(next);
                     }}
-                    placeholder="模型名称（如 gpt-4o）"
+                    placeholder={t("models.name.placeholder")}
                   />
                   <input
                     type="text"
@@ -800,7 +830,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                   className="model-config-del"
                   onClick={() => setModelConfigs(modelConfigs.filter((_, idx) => idx !== i))}
                 >
-                  删除
+                  {t("common.delete")}
                 </button>
               </div>
             ))}
@@ -808,7 +838,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
               className="model-config-add"
               onClick={() => setModelConfigs([...modelConfigs, { name: "", baseUrl: "", apiKey: "" }])}
             >
-              + 添加模型
+              {t("models.add")}
             </button>
           </div>
         );
@@ -848,8 +878,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
               </div>
               <span className="field-hint">
                 {infiniteLoops
-                  ? "无限制（勾选 Unlimited 后生效）"
-                  : "单轮对话中最多工具调用轮数。计划执行时步骤较多可适当调高（默认 50）"}
+                  ? t("agent.hint.unlimited")
+                  : t("agent.hint.limited")}
               </span>
             </label>
 
@@ -864,7 +894,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                 placeholder="30"
               />
               <span className="field-hint">
-                子Agent (Explore) 单次探索的最大轮数（默认 30）
+                {t("agent.hint.subAgentMaxLoops")}
               </span>
             </label>
 
@@ -879,8 +909,11 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                 placeholder="80"
               />
               <span className="field-hint">
-                达到 Max Rounds 的此百分比时注入总结提示。
-                当前：第 {Math.floor(subAgentMaxLoops * subAgentWarnAtPercent / 100)} 轮开始提醒（{subAgentMaxLoops} × {subAgentWarnAtPercent}%）
+                {t("agent.hint.warnAt", {
+                  n: Math.floor(subAgentMaxLoops * subAgentWarnAtPercent / 100),
+                  max: subAgentMaxLoops,
+                  pct: subAgentWarnAtPercent,
+                })}
               </span>
             </label>
 
@@ -895,8 +928,11 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                 placeholder="1"
               />
               <span className="field-hint">
-                距离 Max Rounds 还剩多少轮时强制不给工具、要求产出结论。
-                当前：第 {subAgentMaxLoops - subAgentForceAtOffset} 轮开始强制（{subAgentMaxLoops} - {subAgentForceAtOffset}）
+                {t("agent.hint.forceOffset", {
+                  n: subAgentMaxLoops - subAgentForceAtOffset,
+                  max: subAgentMaxLoops,
+                  offset: subAgentForceAtOffset,
+                })}
               </span>
             </label>
           </div>
@@ -905,14 +941,14 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       case "memory":
         return (
           <div className="settings-content-section">
-            <h3>Memory</h3>
+            <h3>{t("memory.title")}</h3>
             <label className="settings-field">
               <span>LLM Task Boundary Detection</span>
               <label className="inline-check">
                 <input type="checkbox" checked={llmTaskDetectionEnabled} onChange={(e) => setLlmTaskDetectionEnabled(e.target.checked)} />
                 <span>Enable</span>
               </label>
-              <span className="field-hint">当启发式规则未触发时，调用 LLM 二次确认任务边界</span>
+              <span className="field-hint">{t("memory.hint.taskDetection")}</span>
             </label>
             {llmTaskDetectionEnabled && (
               <label className="settings-field">
@@ -924,9 +960,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                   min={0}
                   max={10000}
                   placeholder="300"
-                />
-                <span className="field-hint">发送给 LLM 的每轮 assistant 消息截断字符数（0 = 不发送）</span>
-              </label>
+                  />
+                </label>
             )}
           </div>
         );
@@ -934,33 +969,33 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       case "context":
         return (
           <div className="settings-content-section">
-            <h3>Context Window</h3>
-            <p className="settings-note">控制每次请求携带的历史上下文范围。Hot 窗口保留完整消息，Warm 窗口仅保留索引摘要。</p>
+            <h3>{t("context.title")}</h3>
+            <p className="settings-note">{t("context.desc")}</p>
             <label className="settings-field">
-              <span>Hot Window (turns)</span>
+              <span>{t("context.hotWindow")}</span>
               <input type="number" min={1} max={50} value={hotWindowTurns} onChange={(e) => setHotWindowTurns(Number(e.target.value))} />
-              <span className="field-hint">当前活跃对话轮数，超出部分转入 Warm 窗口</span>
+              <span className="field-hint">{t("context.hint.hotWindow")}</span>
             </label>
             <label className="settings-field">
-              <span>Warm Window (turns)</span>
+              <span>{t("context.warmWindow")}</span>
               <input type="number" min={0} max={100} value={warmWindowTurns} onChange={(e) => setWarmWindowTurns(Number(e.target.value))} />
-              <span className="field-hint">索引摘要轮数，超出部分丢弃</span>
+              <span className="field-hint">{t("context.hint.warmWindow")}</span>
             </label>
             <div className="settings-divider" />
             <label className="settings-field">
-              <span>Render Window (QA pairs)</span>
+              <span>{t("context.renderWindow")}</span>
               <input type="number" min={4} max={50} value={chatRenderWindowSize} onChange={(e) => setChatRenderWindowSize(Number(e.target.value))} />
-              <span className="field-hint">前端完整渲染的最近 QA pair 数，更早的将被折叠为摘要卡片以节省内存</span>
+              <span className="field-hint">{t("context.hint.renderWindow")}</span>
             </label>
             <label className="settings-field">
-              <span>Max Context (tokens)</span>
+              <span>{t("context.maxTokens")}</span>
               <input type="number" min={1000} step={1000} value={maxTokens} onChange={(e) => setMaxTokens(Number(e.target.value))} />
-              <span className="field-hint">发送给模型的最大 token 数上限</span>
+              <span className="field-hint">{t("context.hint.maxTokens")}</span>
             </label>
             <label className="settings-field">
-              <span>Target Context (tokens)</span>
+              <span>{t("context.targetTokens")}</span>
               <input type="number" min={1000} step={1000} value={targetTokens} onChange={(e) => setTargetTokens(Number(e.target.value))} />
-              <span className="field-hint">索引任务的目标 token 数，超过时触发裁剪</span>
+              <span className="field-hint">{t("context.hint.targetTokens")}</span>
             </label>
           </div>
         );
@@ -970,7 +1005,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
           <div className="settings-content-section">
             <h3>Embedding</h3>
             <label className="settings-field">
-              <span>本地模型 (bge-small-zh-v1.5)</span>
+              <span>{t("embedding.local")}</span>
               <label className="inline-check">
                 <input
                   type="checkbox"
@@ -983,14 +1018,14 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                 <span>Enable</span>
               </label>
               <span className="field-hint">
-                使用本地嵌入模型，无需联网，首次加载约需 120MB 磁盘空间
+                {t("embedding.hint.local")}
               </span>
             </label>
 
             <div className="settings-divider" />
 
             <label className="settings-field">
-              <span>外部 Embedding API</span>
+              <span>{t("embedding.remote")}</span>
               <label className="inline-check">
                 <input
                   type="checkbox"
@@ -1003,17 +1038,17 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                 />
                 <span>Enable</span>
               </label>
-              <span className="field-hint">使用 OpenAI 兼容的远程 Embedding API</span>
+              <span className="field-hint">{t("embedding.hint.remote")}</span>
             </label>
             {embeddingEnabled && !localEmbeddingEnabled && (
               <>
                 <label className="settings-field">
                   <span>Base URL</span>
-                  <input type="text" value={embeddingUrl} onChange={(e) => setEmbeddingUrl(e.target.value)} placeholder="留空则复用 LLM Base URL" />
+                  <input type="text" value={embeddingUrl} onChange={(e) => setEmbeddingUrl(e.target.value)} placeholder={t("embedding.baseUrl.placeholder")} />
                 </label>
                 <label className="settings-field">
                   <span>API Key</span>
-                  <input type="password" value={embeddingKey} onChange={(e) => setEmbeddingKey(e.target.value)} placeholder="留空则复用 LLM API Key" />
+                  <input type="password" value={embeddingKey} onChange={(e) => setEmbeddingKey(e.target.value)} placeholder={t("embedding.apiKey.placeholder")} />
                 </label>
                 <label className="settings-field">
                   <span>Model</span>
@@ -1025,7 +1060,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
             <div className="settings-divider" />
 
             <label className="settings-field">
-              <span>CodeSearch 语义搜索</span>
+              <span>{t("embedding.codeSearch")}</span>
               <label className="inline-check">
                 <input
                   type="checkbox"
@@ -1036,8 +1071,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                 <span>Enable</span>
               </label>
               <span className="field-hint">
-                启用后对项目代码建立向量索引，支持 code_search 工具进行语义搜索。
-                需要先启用上方 Embedding (本地或远程)。
+                {t("embedding.hint.codeSearch")}
               </span>
             </label>
           </div>
@@ -1046,37 +1080,36 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       case "skills":
         return (
           <div className="settings-content-section">
-            <h3>Skills</h3>
+            <h3>{t("skills.title")}</h3>
             <p className="settings-note">
-              设置 Skills 文件夹路径。每个子文件夹应包含一个 Skill.md 文件（YAML frontmatter 定义 name/desc/when）。
-              选择"非关闭"且开关开启时，系统会将 Skill 信息注入大模型上下文中。
+              {t("skills.desc")}
             </p>
             <label className="settings-field">
-              <span>Enable Skills 注入</span>
+              <span>{t("skills.enable")}</span>
               <label className="inline-check">
                 <input type="checkbox" checked={skillsEnabled} onChange={(e) => setSkillsEnabled(e.target.checked)} />
-                <span>开启</span>
+                <span>{t("common.enable")}</span>
               </label>
             </label>
             <label className="settings-field">
-              <span>Skills 文件夹路径</span>
+              <span>{t("skills.folderPath")}</span>
               <div className="folder-path-row">
                 <input
                   type="text"
                   value={skillsFolderPath}
                   onChange={(e) => setSkillsFolderPath(e.target.value)}
-                  placeholder="选择或输入 Skills 所在文件夹路径"
+                  placeholder={t("skills.folderPath.placeholder")}
                 />
                 <button className="browse-btn" onClick={handleBrowse}>
-                  浏览...
+                  {t("common.browse")}
                 </button>
               </div>
             </label>
-            {scanning && <span className="field-hint">扫描中...</span>}
+            {scanning && <span className="field-hint">{t("common.scanning")}</span>}
             {!scanning && skillItems.length > 0 && (
               <div className="skill-list">
                 <div className="skill-list-header">
-                  <span>已扫描到 {skillItems.length} 个 Skill 文件夹</span>
+                  <span>{t("skills.scanned", { n: skillItems.length })}</span>
                 </div>
                 {skillItems.map((item) => (
                   <SkillItemRow
@@ -1088,7 +1121,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
               </div>
             )}
             {!scanning && skillsFolderPath && skillItems.length === 0 && (
-              <span className="field-hint">未找到任何 Skill 文件夹（子目录中需包含 Skill.md）</span>
+              <span className="field-hint">{t("skills.notFound")}</span>
             )}
           </div>
         );
@@ -1096,15 +1129,15 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       case "rules":
         return (
           <div className="settings-content-section">
-            <h3>Rules</h3>
+            <h3>{t("rules.title")}</h3>
             <p className="settings-note">
-              自定义规则会在对话时注入大模型上下文。每条 Rule 可独立控制作用范围（关闭/项目/全局）。
+              {t("rules.desc")}
             </p>
             <label className="settings-field">
-              <span>Enable Rules 注入</span>
+              <span>{t("rules.enable")}</span>
               <label className="inline-check">
                 <input type="checkbox" checked={rulesEnabled} onChange={(e) => setRulesEnabled(e.target.checked)} />
-                <span>开启</span>
+                <span>{t("common.enable")}</span>
               </label>
             </label>
             <div className="rule-list">
@@ -1120,7 +1153,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
               ))}
             </div>
             <button className="model-config-add" onClick={handleAddRule}>
-              + 添加 Rule
+              {t("rules.add")}
             </button>
           </div>
         );
@@ -1128,33 +1161,33 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       case "theme":
         return (
           <div className="settings-content-section">
-            <h3>主题</h3>
-            <p className="settings-note">选择界面配色方案，切换即时生效。</p>
+            <h3>{t("theme.title")}</h3>
+            <p className="settings-note">{t("theme.desc")}</p>
             <div className="theme-options">
               {([
-                { key: "dark", label: "暗黑", desc: "当前默认黑色主题" },
-                { key: "light", label: "白色", desc: "简洁明亮" },
-                { key: "yellow", label: "护眼黄", desc: "暖色调纸张感" },
-                { key: "green", label: "清新绿", desc: "柔绿色护眼" },
-              ] as const).map((t) => (
+                { key: "dark", labelKey: "theme.dark", descKey: "theme.dark.desc" },
+                { key: "light", labelKey: "theme.light", descKey: "theme.light.desc" },
+                { key: "yellow", labelKey: "theme.yellow", descKey: "theme.yellow.desc" },
+                { key: "green", labelKey: "theme.green", descKey: "theme.green.desc" },
+              ] as const).map((th) => (
                 <button
-                  key={t.key}
-                  className={`theme-option${theme === t.key ? " active" : ""}`}
+                  key={th.key}
+                  className={`theme-option${theme === th.key ? " active" : ""}`}
                   onClick={() => {
-                    setTheme(t.key);
-                    document.documentElement.setAttribute("data-theme", t.key);
+                    setTheme(th.key);
+                    document.documentElement.setAttribute("data-theme", th.key);
                     if (projectType !== "info") {
-                      localStorage.setItem("udash_theme", t.key);
+                      localStorage.setItem("udash_theme", th.key);
                     }
                   }}
                 >
-                  <span className="theme-option-swatch" data-theme={t.key} />
-                  <span className="theme-option-label">{t.label}</span>
-                  <span className="theme-option-desc">{t.desc}</span>
+                  <span className="theme-option-swatch" data-theme={th.key} />
+                  <span className="theme-option-label">{t(th.labelKey)}</span>
+                  <span className="theme-option-desc">{t(th.descKey)}</span>
                 </button>
               ))}
             </div>
-            <h3 style={{marginTop: 16}}>编辑器</h3>
+            <h3 style={{marginTop: 16}}>{t("theme.editor")}</h3>
             <label className="inline-check" style={{display:"flex",alignItems:"center",gap:8,cursor:"pointer"}}>
               <input
                 type="checkbox"
@@ -1167,7 +1200,19 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                   window.dispatchEvent(new CustomEvent("udash-minimap-change"));
                 }}
               />
-              <span>滚动条旁显示代码小地图（Minimap）</span>
+              <span>{t("theme.minimap")}</span>
+            </label>
+            <label className="inline-check" style={{display:"flex",alignItems:"center",gap:8,cursor:"pointer", marginTop: 8}}>
+              <input
+                type="checkbox"
+                checked={toolOutputExpanded}
+                onChange={(e) => {
+                  setToolOutputExpanded(e.target.checked);
+                  localStorage.setItem("udash_tool_output_expanded", e.target.checked ? "1" : "0");
+                  window.dispatchEvent(new CustomEvent("udash-setting-change"));
+                }}
+              />
+              <span>{t("theme.toolOutputExpanded")}</span>
             </label>
           </div>
         );
@@ -1175,30 +1220,30 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       case "notification":
         return (
           <div className="settings-content-section">
-            <h3>Agent 完成通知</h3>
+            <h3>{t("notification.title")}</h3>
             <p className="settings-note">
-              当 Agent 任务执行完成时触发。以下选项可自由组合，即时生效。
+              {t("notification.desc")}
             </p>
 
-            {/* 通知层开关 */}
+            {/* Notification layer toggles */}
             <div style={{ marginBottom: 20 }}>
               <label className="inline-check" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", marginBottom: 10 }}>
                 <input type="checkbox" checked={toastEnabled} onChange={(e) => setToastEnabled(e.target.checked)} />
-                <span>应用内弹窗（右下角滑入提示）</span>
+                <span>{t("notification.toast")}</span>
               </label>
               <label className="inline-check" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", marginBottom: 10 }}>
                 <input type="checkbox" checked={systemNotificationEnabled} onChange={(e) => setSystemNotificationEnabled(e.target.checked)} />
-                <span>系统桌面通知（Electron 原生横幅）</span>
+                <span>{t("notification.system")}</span>
               </label>
               <label className="inline-check" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer" }}>
                 <input type="checkbox" checked={soundEnabled} onChange={(e) => setSoundEnabled(e.target.checked)} />
-                <span>声音提示</span>
+                <span>{t("notification.sound")}</span>
               </label>
             </div>
 
-            {/* 声音选择 + 逐项测试 */}
+            {/* Sound selection + test */}
             <div style={{ borderTop: "1px solid var(--border)", paddingTop: 16, marginBottom: 20 }}>
-              <p className="settings-note" style={{ marginBottom: 10, fontWeight: 600 }}>通知声音</p>
+              <p className="settings-note" style={{ marginBottom: 10, fontWeight: 600 }}>{t("notification.soundType")}</p>
               {SOUND_TYPES.map((st) => (
                 <label
                   key={st.id}
@@ -1219,45 +1264,51 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                     checked={soundType === st.id}
                     onChange={() => setSoundType(st.id)}
                   />
-                  <span style={{ minWidth: 50 }}>{st.label}</span>
-                  <span style={{ fontSize: 11, color: "var(--fg-dim)", flex: 1 }}>{st.desc}</span>
+                  <span style={{ minWidth: 50 }}>{t(`notification.sound.${st.id}`)}</span>
+                  <span style={{ fontSize: 11, color: "var(--fg-dim)", flex: 1 }}>{t(`notification.sound.${st.id}.desc`)}</span>
                   <button
                     className="tb-btn"
                     style={{ fontSize: 11, padding: "2px 10px" }}
                     onClick={(e) => { e.preventDefault(); testSound(st.id); }}
                   >
-                    试听
+                    {t("common.test")}
                   </button>
                 </label>
               ))}
             </div>
 
-            {/* 一键测试 */}
+            {/* Test buttons */}
             <div style={{ borderTop: "1px solid var(--border)", paddingTop: 16 }}>
               <p className="settings-note" style={{ marginBottom: 12 }}>
-                测试按钮（忽略开关，直接触发）：
+                {t("notification.test.desc")}
               </p>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button className="tb-btn" onClick={() => testToast()}>测试弹窗</button>
-                <button className="tb-btn" onClick={() => testSystemNotification()}>测试系统通知</button>
-                <button className="tb-btn" onClick={() => testAll()}>测试全部</button>
+                <button className="tb-btn" onClick={() => testToast()}>{t("notification.test.toast")}</button>
+                <button className="tb-btn" onClick={() => testSystemNotification()}>{t("notification.test.system")}</button>
+                <button className="tb-btn" onClick={() => testAll()}>{t("notification.test.all")}</button>
               </div>
             </div>
 
             {/* Vosk 语音识别设置 */}
             <div style={{ borderTop: "1px solid var(--border)", paddingTop: 16, marginTop: 16 }}>
-              <p className="settings-note" style={{ marginBottom: 10, fontWeight: 600 }}>
-                语音识别 (Vosk)
-              </p>
+              <label className="inline-check" style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", marginBottom: 10 }}>
+                <input
+                  type="checkbox"
+                  checked={voskEnabled}
+                  onChange={(e) => setVoskEnabled(e.target.checked)}
+                />
+                <span style={{ fontWeight: 600 }}>{t("vosk.title")}</span>
+              </label>
+              {voskEnabled && (<>
               <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 10 }}>
                 <span style={{
                   display: "inline-block", width: 8, height: 8, borderRadius: "50%",
                   background: voskModelStatus === "found" ? "#22c55e" : voskModelStatus === "checking" ? "#f59e0b" : "#ef4444",
                 }} />
                 <span style={{ fontSize: 12, color: "var(--fg-dim)" }}>
-                  {voskModelStatus === "checking" ? "检测中…" :
-                   voskModelStatus === "found" ? "模型已就绪" :
-                   voskModelStatus === "error" ? voskStatusMsg : "模型未检测到"}
+                  {voskModelStatus === "checking" ? t("vosk.checking") :
+                   voskModelStatus === "found" ? t("vosk.found") :
+                   voskModelStatus === "error" ? voskStatusMsg : t("vosk.notFound")}
                 </span>
                 {voskModelStatus === "found" && (
                   <span style={{ fontSize: 11, color: "var(--fg-dim)", marginLeft: 4, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 200 }}>
@@ -1266,14 +1317,14 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                 )}
               </div>
               <p className="settings-note" style={{ marginBottom: 8 }}>
-                下载 vosk-model-small-cn-0.22（约 42MB）并解压，然后选择模型目录。
+                {t("vosk.downloadHint")}
               </p>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <input
                   type="text"
                   value={voskModelPath}
                   onChange={(e) => setVoskModelPath(e.target.value)}
-                  placeholder="例如 D:\models\vosk-model-small-cn-0.22"
+                  placeholder="vosk-model-small-cn-0.22"
                   style={{
                     flex: 1, padding: "4px 8px", fontSize: 12,
                     background: "var(--bg)", color: "var(--fg)",
@@ -1284,32 +1335,31 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                   const dir = await window.udash.sttOpenModelFolder();
                   if (dir) setVoskModelPath(dir);
                 }}>
-                  浏览…
+                  {t("common.browse")}
                 </button>
                 <button className="tb-btn" style={{ fontSize: 11 }} onClick={async () => {
                   setVoskStatusMsg("");
                   setVoskModelStatus("checking");
                   const r = await window.udash.sttSetModelPath(voskModelPath);
                   if (r.success) {
-                    // 重新检测
                     const check = await window.udash.sttCheckModel();
                     setVoskModelPath(check.modelPath || voskModelPath);
                     setVoskModelStatus(check.available ? "found" : "not-found");
                   } else {
                     setVoskModelStatus("error");
-                    setVoskStatusMsg(r.error || "保存失败");
+                    setVoskStatusMsg(r.error || "Failed");
                   }
                 }}>
-                  应用
+                  {t("common.apply")}
                 </button>
               </div>
               <p style={{ fontSize: 10, color: "var(--fg-dim)", marginTop: 8 }}>
-                下载地址：
+                {t("vosk.downloadUrl")}
                 <a href="https://alphacephei.com/vosk/models" target="_blank" style={{ color: "var(--accent)" }}>
                   alphacephei.com/vosk/models
                 </a>
               </p>
-              {/* 测试识别 */}
+              {/* Test recognition */}
               <div style={{ marginTop: 12, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
                   {voiceTestRecording ? (
@@ -1318,17 +1368,17 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                       style={{ fontSize: 11, background: "#ef4444", color: "#fff" }}
                       onClick={stopTestRecording}
                     >
-                      停止录音
+                      {t("vosk.stopRecording")}
                     </button>
                   ) : voiceTestLoading ? (
-                    <span style={{ fontSize: 11, color: "var(--fg-dim)" }}>识别中…</span>
+                    <span style={{ fontSize: 11, color: "var(--fg-dim)" }}>{t("vosk.recognizing")}</span>
                   ) : (
                     <button className="tb-btn" style={{ fontSize: 11 }} onClick={startTestRecording}>
-                      测试识别
+                      {t("vosk.test")}
                     </button>
                   )}
                   {voiceTestRecording && (
-                    <span style={{ fontSize: 11, color: "#ef4444" }}>录音中…</span>
+                    <span style={{ fontSize: 11, color: "#ef4444" }}>{t("vosk.recording")}</span>
                   )}
                 </div>
                 {voiceTestError && (
@@ -1339,7 +1389,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                       style={{ fontSize: 10, marginLeft: 6 }}
                       onClick={() => setVoiceTestError("")}
                     >
-                      清除
+                       {t("common.clear")}
                     </button>
                   </div>
                 )}
@@ -1349,10 +1399,11 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                     background: "var(--bg)", border: "1px solid var(--border)",
                     borderRadius: 4, marginBottom: 4,
                   }}>
-                    识别结果：{voiceTestResult}
+                    {t("vosk.result", { text: voiceTestResult })}
                   </div>
                 )}
               </div>
+            </>)}
             </div>
           </div>
         );
@@ -1363,15 +1414,338 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       case "rbac":
         return <RBACSettings />;
 
+      case "language":
+        return (
+          <div className="settings-content-section">
+            <h3>{t("language.title")}</h3>
+            <p className="settings-note">{t("language.desc")}</p>
+            <div className="theme-options">
+              {([
+                { key: "zh-CN", labelKey: "language.zh-CN", descKey: "language.zh-CN.desc" },
+                { key: "en-US", labelKey: "language.en-US", descKey: "language.en-US.desc" },
+              ] as const).map((lang) => (
+                <button
+                  key={lang.key}
+                  className={`theme-option${locale === lang.key ? " active" : ""}`}
+                  onClick={() => {
+                    setLocaleState(lang.key);
+                    if (lang.key === "en-US") {
+                      registerPack(enUS);
+                    }
+                    setLocale(lang.key);
+                  }}
+                >
+                  <span className="theme-option-label">{t(lang.labelKey)}</span>
+                  <span className="theme-option-desc">{t(lang.descKey)}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        );
+
+      case "plugins":
+        return <PluginsSettings />;
+
       default:
         return null;
     }
   };
 
+  function PluginsSettings() {
+    const t2 = useT();
+    const [runningPlugins, setRunningPlugins] = useState<Array<{ name: string; description: string; toolCount: number }>>([]);
+    const [mcpServers, setMcpServers] = useState<Array<{ name: string; description: string; command: string; args: string[]; autoStart?: boolean; enabled?: boolean; systemPrompt?: string }>>([]);
+    const [timeoutMs, setTimeoutMs] = useState(900000);
+    const [loading, setLoading] = useState(true);
+    const [status, setStatus] = useState("");
+    const [editingIndex, setEditingIndex] = useState<number | null>(null);
+    const [editForm, setEditForm] = useState<{ name: string; description: string; command: string; args: string; systemPrompt: string; autoStart: boolean; enabled: boolean }>({
+      name: "", description: "", command: "", args: "", systemPrompt: "", autoStart: false, enabled: true,
+    });
+
+    const PLUGIN_COLORS = [
+      "#4A90D9","#E06C75","#56B6C2","#C678DD","#E5C07B",
+      "#98C379","#D19A66","#61AFEF","#7EC8E3","#BE5046",
+      "#5B8DEF","#F78C6C","#82AAFF","#C3E88D","#FF5370",
+      "#89DDFF","#A9B0B7","#F07178","#FFCB6B","#B2CCD6",
+    ];
+
+    const getPluginColor = useCallback((name: string): string => {
+      if (!name) return "#666";
+      let hash = 0;
+      for (let i = 0; i < name.length; i++) { hash = ((hash << 5) - hash) + name.charCodeAt(i); hash |= 0; }
+      return PLUGIN_COLORS[Math.abs(hash) % PLUGIN_COLORS.length];
+    }, []);
+
+    const isPluginRunning = useCallback((name: string): boolean => {
+      return runningPlugins.some(p => p.name === name);
+    }, [runningPlugins]);
+
+    const getPluginToolCount = useCallback((name: string): number => {
+      const plugin = runningPlugins.find(p => p.name === name);
+      return plugin?.toolCount ?? 0;
+    }, [runningPlugins]);
+
+    useEffect(() => {
+      async function load() {
+        try {
+          const [runningRes, timeoutRes, pluginsRes] = await Promise.all([
+            agent.request("mcp/running", {}),
+            agent.request("mcp/timeout/get", {}),
+            agent.request("mcp/plugins", {}),
+          ]);
+          setRunningPlugins((runningRes as any)?.plugins ?? []);
+          setTimeoutMs((timeoutRes as any)?.timeoutMs ?? 900000);
+          setMcpServers((pluginsRes as any)?.plugins ?? []);
+        } catch { /* agent-core not ready */ }
+        setLoading(false);
+      }
+      load();
+    }, []);
+
+    const handleStopPlugin = async (name: string) => {
+      try {
+        await agent.request("mcp/stop", { name });
+        setRunningPlugins((prev) => prev.filter((p) => p.name !== name));
+        setStatus(t2("plugins.status.stopped", { name }));
+      } catch (e: any) {
+        setStatus(t2("plugins.status.stopFailed", { msg: e.message || String(e) }));
+      }
+    };
+
+    const handleTimeoutChange = async (val: string) => {
+      let ms: number;
+      switch (val) {
+        case "0": ms = 0; break;
+        case "300000": ms = 300000; break;
+        case "900000": ms = 900000; break;
+        case "1800000": ms = 1800000; break;
+        case "3600000": ms = 3600000; break;
+        default: ms = 900000;
+      }
+      setTimeoutMs(ms);
+      try { await agent.request("mcp/timeout/set", { timeoutMs: ms }); } catch {}
+    };
+
+    const handleSaveServers = async () => {
+      try {
+        await agent.request("mcp/config/set", { servers: mcpServers });
+        setStatus(t2("plugins.status.saved"));
+      } catch (e: any) {
+        setStatus(t2("plugins.status.saveFailed", { msg: e.message || String(e) }));
+      }
+    };
+
+    const openEdit = (i: number) => {
+      const srv = mcpServers[i];
+      setEditForm({
+        name: srv.name, description: srv.description, command: srv.command,
+        args: srv.args.join(" "), systemPrompt: srv.systemPrompt || "",
+        autoStart: srv.autoStart ?? false, enabled: srv.enabled ?? true,
+      });
+      setEditingIndex(i);
+    };
+
+    const openAdd = () => {
+      setEditForm({ name: "", description: "", command: "", args: "", systemPrompt: "", autoStart: false, enabled: true });
+      setEditingIndex(-1);
+    };
+
+    const saveEdit = () => {
+      const argsArr = editForm.args ? editForm.args.split(/\s+/).filter(Boolean) : [];
+      const plugin = { name: editForm.name, description: editForm.description, command: editForm.command, args: argsArr, autoStart: editForm.autoStart, enabled: editForm.enabled, systemPrompt: editForm.systemPrompt || undefined };
+      if (editingIndex === -1) {
+        setMcpServers((prev) => [...prev, plugin]);
+      } else if (editingIndex !== null) {
+        setMcpServers((prev) => { const next = [...prev]; next[editingIndex] = plugin; return next; });
+      }
+      setEditingIndex(null);
+    };
+
+    const [deleteConfirmIndex, setDeleteConfirmIndex] = useState<number | null>(null);
+    const handleDelete = () => {
+      if (editingIndex === null || editingIndex === -1) return;
+      setDeleteConfirmIndex(editingIndex);
+    };
+
+    const confirmDelete = () => {
+      if (deleteConfirmIndex === null || deleteConfirmIndex === -1) { setDeleteConfirmIndex(null); return; }
+      setMcpServers((prev) => prev.filter((_, idx) => idx !== deleteConfirmIndex));
+      setDeleteConfirmIndex(null);
+      setEditingIndex(null);
+    };
+
+    const cancelDelete = () => setDeleteConfirmIndex(null);
+    const closeEdit = () => setEditingIndex(null);
+
+    if (loading) return <div className="settings-content-section"><span className="field-hint">Loading...</span></div>;
+
+    return (
+      <div className="settings-content-section">
+        <div className="plugins-top-info">
+          <span className="plugins-info-icon">&#x1F9E9;</span>
+          <span className="plugins-info-text">
+            {runningPlugins.length > 0
+              ? t2("plugins.running", { count: runningPlugins.length })
+              : t2("plugins.noRunning")}
+          </span>
+        </div>
+        <div className="plugin-icon-grid">
+          {mcpServers.map((srv, i) => {
+            const running = isPluginRunning(srv.name);
+            const color = getPluginColor(srv.name);
+            const firstLetter = srv.name ? srv.name[0].toUpperCase() : "?";
+            return (
+              <button key={i} className={`plugin-icon-card${running ? " running" : ""}`} onClick={() => openEdit(i)} title={srv.description || srv.name}>
+                <div className="plugin-icon-avatar" style={{ background: color }}>
+                  <span className="plugin-icon-letter">{firstLetter}</span>
+                  {running && <span className="plugin-icon-dot" />}
+                  {running && <span className="plugin-icon-badge">{getPluginToolCount(srv.name)}</span>}
+                </div>
+                <span className="plugin-icon-name">{srv.name || t2("plugins.unnamed")}</span>
+                {srv.description && <span className="plugin-icon-desc">{srv.description}</span>}
+              </button>
+            );
+          })}
+          <button className="plugin-icon-card plugin-icon-add" onClick={openAdd}>
+            <div className="plugin-icon-avatar plugin-icon-add-avatar">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </div>
+            <span className="plugin-icon-name">添加插件</span>
+            <span className="plugin-icon-desc">配置新 MCP 插件</span>
+          </button>
+        </div>
+        <div className="plugins-controls-bar">
+          <div className="plugins-timeout-group">
+            <label className="plugins-timeout-label">空闲超时</label>
+            <select value={String(timeoutMs)} onChange={(e) => handleTimeoutChange(e.target.value)} className="plugins-timeout-select">
+              <option value="300000">{t2("plugins.idle5min")}</option>
+              <option value="900000">{t2("plugins.idle15min")}</option>
+              <option value="1800000">{t2("plugins.idle30min")}</option>
+              <option value="3600000">{t2("plugins.idle1hour")}</option>
+              <option value="0">{t2("plugins.idleNever")}</option>
+            </select>
+          </div>
+          <div className="plugins-action-group">
+            <button className="plugins-save-btn" onClick={handleSaveServers}>{t2("plugins.saveConfig")}</button>
+            <button className="plugins-stop-all-btn" onClick={async () => {
+              for (const p of runningPlugins) { await handleStopPlugin(p.name); }
+            }} title={t2("plugins.stopAll")}>{t2("plugins.stopAll")}</button>
+            {status && <span className="plugins-status-text">{status}</span>}
+          </div>
+        </div>
+        {editingIndex !== null && (
+          <div className="plugin-modal-overlay" onClick={closeEdit}>
+            <div className="plugin-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="plugin-modal-header">
+                <h3 className="plugin-modal-title">
+                  {editingIndex === -1 ? (
+                    <><span className="plugin-modal-title-icon">＋</span> {t2("plugins.addTitle")}</>
+                  ) : (
+                    <><span className="plugin-modal-title-icon">✎</span> {t2("plugins.editTitle")}</>
+                  )}
+                </h3>
+                <button className="plugin-modal-close" onClick={closeEdit}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+              <div className="plugin-modal-body">
+                <div className="plugin-form-row">
+                  <div className="plugin-form-field" style={{ flex: 1 }}>
+                    <label>{t2("plugins.field.name")}</label>
+                    <input type="text" value={editForm.name} onChange={(e) => setEditForm(f => ({...f, name: e.target.value}))} placeholder={t2("plugins.field.namePlaceholder")} autoFocus />
+                    <span className="field-hint">{t2("plugins.field.nameHint")}</span>
+                  </div>
+                  <div className="plugin-form-field" style={{ flexShrink: 0 }}>
+                    <label>{t2("plugins.field.enabled")}</label>
+                    <label className="plugin-switch">
+                      <input type="checkbox" checked={editForm.enabled} onChange={(e) => setEditForm(f => ({...f, enabled: e.target.checked}))} />
+                      <span className="plugin-switch-slider" />
+                    </label>
+                  </div>
+                </div>
+                <div className="plugin-form-field">
+                  <label>{t2("plugins.field.description")}</label>
+                  <input type="text" value={editForm.description} onChange={(e) => setEditForm(f => ({...f, description: e.target.value}))} placeholder={t2("plugins.field.descriptionPlaceholder")} />
+                </div>
+                <div className="plugin-form-row">
+                  <div className="plugin-form-field" style={{ flex: 1 }}>
+                    <label>{t2("plugins.field.command")}</label>
+                    <input type="text" value={editForm.command} onChange={(e) => setEditForm(f => ({...f, command: e.target.value}))} placeholder={t2("plugins.field.commandPlaceholder")} />
+                  </div>
+                  <div className="plugin-form-field" style={{ flex: 2 }}>
+                    <label>{t2("plugins.field.args")}</label>
+                    <input type="text" value={editForm.args} onChange={(e) => setEditForm(f => ({...f, args: e.target.value}))} placeholder={t2("plugins.field.argsPlaceholder")} />
+                  </div>
+                </div>
+                <div className="plugin-form-field">
+                  <label>{t2("plugins.field.autoStart")}</label>
+                  <div className="plugin-form-switch-row">
+                    <label className="plugin-switch">
+                      <input type="checkbox" checked={editForm.autoStart} onChange={(e) => setEditForm(f => ({...f, autoStart: e.target.checked}))} />
+                      <span className="plugin-switch-slider" />
+                    </label>
+                    <span className="field-hint">{t2("plugins.field.autoStartHint")}</span>
+                  </div>
+                </div>
+                <div className="plugin-form-field">
+                  <label>{t2("plugins.field.systemPrompt")}</label>
+                  <textarea value={editForm.systemPrompt} onChange={(e) => setEditForm(f => ({...f, systemPrompt: e.target.value}))} placeholder={t2("plugins.field.systemPromptPlaceholder")} rows={3} />
+                </div>
+              </div>
+              <div className="plugin-modal-footer">
+                <div className="plugin-modal-footer-left">
+                 {editingIndex !== -1 && (
+                   <button className="plugin-btn-delete" onClick={handleDelete}>
+                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                     {t2("plugins.delete")}
+                   </button>
+               )}
+         </div>
+       </div>
+      </div>
+    </div>
+     )}
+     {deleteConfirmIndex !== null && (
+        <div className="plugin-modal-overlay" onClick={cancelDelete}>
+          <div className="plugin-modal plugin-delete-modal" onClick={(e) => e.stopPropagation()}>
+           <div className="plugin-modal-header">
+             <h3 className="plugin-modal-title">
+               <span className="plugin-modal-title-icon" style={{color:"#E06C75"}}>!</span> {t2("plugins.deleteConfirmBtn")}
+             </h3>
+           </div>
+           <div className="plugin-modal-body">
+             <p className="plugin-delete-text">
+               确定要删除插件 <strong>「{mcpServers[deleteConfirmIndex]?.name || "此插件"}」</strong> 吗？
+             </p>
+             <p className="plugin-delete-hint">此操作不可撤销。</p>
+           </div>
+           <div className="plugin-modal-footer">
+             <div className="plugin-modal-footer-left"></div>
+             <div className="plugin-modal-footer-right">
+               <button className="plugin-btn-cancel" onClick={cancelDelete}>{t2("plugins.cancel")}</button>
+               <button className="plugin-btn-delete-confirm" onClick={confirmDelete}>
+                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                   <polyline points="3 6 5 6 21 6"/>
+                   <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                 </svg>
+                  确认删除
+               </button>
+             </div>
+           </div>
+         </div>
+       </div>
+ )}
+      </div>
+    );
+  }
+ 
+ 
+
   // ── Prompt 编辑区 ──
   const renderPromptSection = () => {
     const categories: Array<{ key: PromptCategory | "all"; label: string }> = [
-      { key: "all", label: "全部" },
+      { key: "all", label: t("prompt.category.all") },
       { key: "system", label: "System" },
       { key: "subagent", label: "SubAgent" },
       { key: "plan", label: "Plan" },
@@ -1390,6 +1764,13 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
     // 统计各分类中有自定义值的数量
     const getCustomCount = (cat: PromptCategory) =>
       PROMPT_DEFS.filter((d) => d.category === cat && promptOverrides[d.key]?.customValue !== null).length;
+
+    const getCategoryColor = (cat: PromptCategory) => {
+      const colors: Record<PromptCategory, string> = {
+        system: "#6366f1", subagent: "#8b5cf6", plan: "#06b6d4", tool: "#f59e0b",
+      };
+      return colors[cat] || "var(--accent)";
+    };
 
     const handleStartEdit = (def: PromptDef) => {
       const current = promptOverrides[def.key]?.customValue ?? def.defaultValue;
@@ -1430,11 +1811,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
 
     return (
       <div className="settings-content-section">
-        <h3>Prompt 覆盖</h3>
+        <h3>{t("prompt.title")}</h3>
         <p className="settings-note">
-          查看和自定义注入到大模型的提示词。默认显示的是当前内置值（灰色，不可直接编辑）。
-          点击 [编辑] 按钮后可以修改，修改内容将替代默认提示词注入。
-          点击 [还原默认] 可恢复到内置原始值。
+          {t("prompt.desc")}
         </p>
 
         {/* 分类切换 */}
@@ -1465,7 +1844,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
         {/* 搜索 */}
         <input
           type="text"
-          placeholder="搜索提示词...（名称或 key）"
+          placeholder={t("prompt.search")}
           value={promptFilter}
           onChange={(e) => setPromptFilter(e.target.value)}
           style={{
@@ -1480,170 +1859,135 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
           }}
         />
 
-        {/* 列表 */}
+        {/* 工具卡片网格 */}
         <div style={{ maxHeight: "calc(100vh - 320px)", overflow: "auto" }}>
           {filteredDefs.length === 0 ? (
-            <span className="field-hint">没有匹配的提示词</span>
+            <span className="field-hint">{t("prompt.noMatch")}</span>
           ) : (
-            filteredDefs.map((def) => {
-              const override = promptOverrides[def.key];
-              const isCustom = override?.customValue !== null;
-              const isEditing = promptEditingKey === def.key;
-              const displayText = isCustom ? override!.customValue! : def.defaultValue;
-
-              return (
-                <div
-                  key={def.key}
-                  style={{
-                    marginBottom: 16,
-                    border: isEditing
-                      ? "1px solid var(--accent)"
-                      : isCustom
-                      ? "1px solid var(--accent-subtle)"
-                      : "1px solid var(--border)",
-                    borderRadius: 6,
-                    overflow: "hidden",
-                  }}
-                >
-                  {/* Header */}
-                  <div
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      padding: "6px 10px",
-                      background: "var(--bg-hover)",
-                      borderBottom: "1px solid var(--border)",
-                    }}
+            <div className="plugin-icon-grid">
+              {filteredDefs.map((def) => {
+                const override = promptOverrides[def.key];
+                const isCustom = override?.customValue !== null;
+                return (
+                  <button
+                    key={def.key}
+                    className="plugin-icon-card"
+                    onClick={() => handleStartEdit(def)}
+                    title={def.toolSignature ? `${def.label} ${def.toolSignature}` : def.label}
+                    style={{ borderColor: isCustom ? "var(--accent-subtle)" : undefined }}
                   >
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: "1px 5px",
-                          borderRadius: 3,
-                          background: "var(--accent)",
-                          color: "#fff",
-                          textTransform: "uppercase",
-                        }}
-                      >
-                        {def.category}
+                    <div
+                      className="plugin-icon-avatar"
+                      style={{
+                        background: isCustom ? "var(--accent)" : getCategoryColor(def.category),
+                        borderRadius: 12,
+                      }}
+                    >
+                      <span className="plugin-icon-letter" style={{ fontSize: 18 }}>
+                        {def.label.slice(0, 2).toUpperCase()}
                       </span>
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>{def.label}</span>
-                      {def.toolSignature && (
-                        <span style={{ fontSize: 10, color: "var(--fg-dim)", fontFamily: "monospace" }}>
-                          {def.toolSignature}
-                        </span>
-                      )}
-                      {isCustom && (
-                        <span
-                          style={{
-                            fontSize: 9,
-                            padding: "1px 5px",
-                            borderRadius: 3,
-                            background: "#f59e0b",
-                            color: "#000",
-                          }}
-                        >
-                          已覆盖
-                        </span>
-                      )}
+                      {isCustom && <span className="plugin-icon-dot" style={{ background: "#f59e0b" }} />}
                     </div>
+                    <span className="plugin-icon-name" style={{ fontSize: 10, lineHeight: 1.3 }}>
+                      {def.label}
+                    </span>
+                    {def.toolSignature && (
+                      <span className="plugin-icon-desc" style={{ fontSize: 8, opacity: 0.7 }}>
+                        {def.toolSignature}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
-                    <div style={{ display: "flex", gap: 4 }}>
-                      {isEditing ? (
-                        <>
-                          <button
-                            className="tb-btn"
-                            style={{ fontSize: 11, padding: "2px 8px", background: "var(--accent)", color: "#fff" }}
-                            onClick={handleSaveEdit}
-                          >
-                            保存
-                          </button>
-                          <button
-                            className="tb-btn"
-                            style={{ fontSize: 11, padding: "2px 8px" }}
-                            onClick={handleResetEdit}
-                          >
-                            还原默认
-                          </button>
-                          <button
-                            className="tb-btn"
-                            style={{ fontSize: 11, padding: "2px 8px" }}
-                            onClick={handleCancelEdit}
-                          >
-                            取消
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <button
-                            className="tb-btn"
-                            style={{ fontSize: 11, padding: "2px 8px" }}
-                            onClick={() => handleStartEdit(def)}
-                          >
-                            编辑
-                          </button>
-                          {isCustom && (
-                            <button
-                              className="tb-btn"
-                              style={{ fontSize: 11, padding: "2px 8px", color: "#ef4444" }}
-                              onClick={() => {
-                                setPromptOverrides((prev) => ({
-                                  ...prev,
-                                  [def.key]: { customValue: null },
-                                }));
-                              }}
-                            >
-                              还原默认
-                            </button>
-                          )}
-                        </>
-                      )}
+        {/* 编辑弹窗 */}
+        {promptEditingKey && (() => {
+          const def = PROMPT_DEFS.find((d) => d.key === promptEditingKey)!;
+          const override = promptOverrides[promptEditingKey];
+          const isCustom = override?.customValue !== null;
+          return (
+            <div className="plugin-modal-overlay" onClick={handleCancelEdit}>
+              <div className="plugin-modal" onClick={(e) => e.stopPropagation()}>
+                <div className="plugin-modal-header">
+                  <h3 className="plugin-modal-title">
+                    <span className="plugin-modal-title-icon">✎</span> {t("prompt.edit")}: {def.label}
+                  </h3>
+                  <button className="plugin-modal-close" onClick={handleCancelEdit}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                  </button>
+                </div>
+                <div className="plugin-modal-body">
+                  <div className="plugin-form-row">
+                    <div className="plugin-form-field" style={{ flex: 1 }}>
+                      <label>{t("prompt.tool")}</label>
+                      <input type="text" value={def.label} disabled style={{ opacity: 0.7, cursor: "not-allowed" }} />
+                    </div>
+                    <div className="plugin-form-field" style={{ flexShrink: 0 }}>
+                      <label>{t("prompt.category")}</label>
+                      <input type="text" value={def.category} disabled style={{ opacity: 0.7, cursor: "not-allowed", textTransform: "uppercase", width: 100 }} />
                     </div>
                   </div>
-
-                  {/* Body */}
-                  {isEditing ? (
+                  {def.toolSignature && (
+                    <div className="plugin-form-field">
+                      <label>Signature</label>
+                      <input type="text" value={def.toolSignature} disabled style={{ opacity: 0.7, cursor: "not-allowed", fontFamily: "monospace", fontSize: 11 }} />
+                    </div>
+                  )}
+                  <div className="plugin-form-field">
+                    <label>{t("prompt.defaultValue")}</label>
+                    <textarea
+                      value={def.defaultValue}
+                      disabled
+                      rows={4}
+                      style={{
+                        width: "100%", padding: "6px 8px", fontSize: 11,
+                        fontFamily: "monospace", background: "var(--bg-hover)",
+                        color: "var(--fg-dim)", border: "1px solid var(--border)",
+                        borderRadius: 6, resize: "vertical", opacity: 0.7, cursor: "not-allowed",
+                      }}
+                    />
+                  </div>
+                  <div className="plugin-form-field">
+                    <label>{t("prompt.customValue")}</label>
                     <textarea
                       value={promptEditText}
                       onChange={(e) => setPromptEditText(e.target.value)}
+                      rows={6}
+                      autoFocus
                       style={{
-                        width: "100%",
-                        minHeight: 120,
-                        padding: "8px 10px",
-                        fontSize: 11,
-                        fontFamily: "monospace",
-                        background: "var(--bg)",
-                        color: "var(--fg)",
-                        border: "none",
-                        resize: "vertical",
-                        lineHeight: 1.5,
+                        width: "100%", padding: "8px 10px", fontSize: 11,
+                        fontFamily: "monospace", background: "var(--bg)",
+                        color: "var(--fg)", border: "1px solid var(--border)",
+                        borderRadius: 6, resize: "vertical", lineHeight: 1.5,
                       }}
                     />
-                  ) : (
-                    <div
-                      style={{
-                        padding: "8px 10px",
-                        fontSize: 11,
-                        fontFamily: "monospace",
-                        color: isCustom ? "var(--fg)" : "var(--fg-dim)",
-                        background: isCustom ? "var(--bg)" : "var(--bg-hover)",
-                        whiteSpace: "pre-wrap",
-                        lineHeight: 1.5,
-                        maxHeight: 150,
-                        overflow: "auto",
-                        opacity: isCustom ? 1 : 0.7,
-                      }}
-                    >
-                      {displayText}
-                    </div>
-                  )}
+                  </div>
                 </div>
-              );
-            })
-          )}
-        </div>
+                <div className="plugin-modal-footer">
+                  <div className="plugin-modal-footer-left">
+                    {isCustom && (
+                      <button className="plugin-btn-delete" onClick={handleResetEdit}>
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                        {t("prompt.restore")}
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button className="tb-btn" style={{ fontSize: 12, padding: "6px 14px" }} onClick={handleCancelEdit}>
+                      {t("common.cancel")}
+                    </button>
+                    <button className="tb-btn" style={{ fontSize: 12, padding: "6px 14px", background: "var(--accent)", color: "#fff" }} onClick={handleSaveEdit}>
+                      {t("common.save")}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -1659,7 +2003,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
             className={`settings-nav-item${activeNav === item.key ? " active" : ""}`}
             onClick={() => setActiveNav(item.key)}
           >
-            {item.label}
+            <span className="nav-item-icon">{item.icon}</span><span className="nav-item-label">{item.label}</span>
           </button>
         ))}
         <div className="settings-nav-spacer" />

@@ -6,10 +6,10 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && electron-builder",
+    "build": "cd ../agent-core && npx tsc && cd ../electron-shell && tsc && vite build && electron-builder",
     "preview": "vite preview",
     "electron:dev": "vite build && electron .",
-    "package:win": "electron-builder --win"
+    "package:win": "cd ../agent-core && npx tsc && cd ../electron-shell && tsc && vite build && electron-builder --win"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.6.0",
@@ -46,11 +46,22 @@
     },
     "win": {
       "target": "nsis",
-      "icon": "public/icon.png"
+      "icon": "public/icon-codedash.svg"
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
-    }
+    },
+    "extraResources": [
+      {
+        "from": "../agent-core",
+        "to": "agent-core",
+        "filter": ["dist/**/*", "package.json"]
+      }
+    ],
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*"
+    ]
   }
 }

@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 /**
  * ExploredSection 组件
  *
@@ -45,6 +46,7 @@ function toolSummary(name: string, args: string): string {
 // ---- 统一行条目：Thought ----
 
 function InlineThought({ content, defaultOpen }: { content: string; defaultOpen?: boolean }) {
+  const t = useT();
   const [open, setOpen] = useState(defaultOpen ?? false);
   // 随 defaultOpen 变化同步（流式推进时新 block 默认展开）
   useEffect(() => { setOpen(defaultOpen ?? false); }, [defaultOpen]);
@@ -88,7 +90,7 @@ function InlineToolLine({ call, onOpenDiff, defaultOpen }: { call: ToolCallState
       {open && hasResult && (
         <div className="ei-result">
           {call.result?.diff && onOpenDiff && (
-            <div className="explored-diff-link" onClick={() => onOpenDiff(call.result!.diff!)}>查看差异 →</div>
+            <div className="explored-diff-link" onClick={() => onOpenDiff(call.result!.diff!)}>{t("explored.viewDiff")} →</div>
           )}
           {call.result && !call.result.diff && (call.result.output || call.result.error) && (
             <pre className="explored-result-text">{(call.result.output || call.result.error || "").slice(0, 500)}</pre>

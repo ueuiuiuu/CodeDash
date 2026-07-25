@@ -1,4 +1,5 @@
-/**
+import { useT } from "../i18n";
+﻿/**
  * GitPanel — Git 变更面板 (仿 IDEA Changes 视图)
  *
  * 布局:
@@ -60,6 +61,7 @@ type SelectedFileInfo = {
 };
 
 export default function GitPanel({ rootPath, onClose }: Props) {
+  const t = useT();
   const [status, setStatus] = useState(gitStore.state.status);
   const [diff, setDiff] = useState<GitFileDiff | null>(null);
   const [selectedFile, setSelectedFile] = useState<SelectedFileInfo | null>(null);
@@ -421,9 +423,10 @@ export default function GitPanel({ rootPath, onClose }: Props) {
     }
 
     return {
-      filePath: selectedFile.path,
-      oldContent: "",
-      newContent: lines.join("\n"),
+      file_path: selectedFile.path,
+      line_start: diff.hunks.length > 0 ? diff.hunks[0].oldStart : 0,
+      old_lines: [],
+      new_lines: lines,
     };
   }, [diff, selectedFile]);
 

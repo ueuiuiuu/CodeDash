@@ -271,8 +271,8 @@ Important: The plan file is the single source of truth. Always re-read it if you
     key: "tool.WriteFile",
     category: "tool",
     label: "WriteFile",
-    toolSignature: "WriteFile(file_path, content)",
-    defaultValue: "Write content to a file. Creates parent directories if needed. Overwrites existing files. Use absolute paths.\n\nWHEN TO USE:\n- Creating a NEW file (preferred over EditFile)\n- Replacing an entire file's content (e.g., generated output, scaffolded templates)\n- Writing binary or large blocks of content\n\nWHEN NOT TO USE:\n- For SMALL changes to existing files, use EditFile instead — it's more precise and less error-prone\n- EditFile preserves the rest of the file; WriteFile overwrites everything",
+    toolSignature: "WriteFile(file_path, content, append?)",
+    defaultValue: "Write content to a file. Creates parent directories if needed.\n\nMODES:\n- Default: overwrites entire file with new content\n- append=true: appends content to end of file (for chunked large writes)\n\nSTRATEGY FOR LARGE FILES:\n1. WriteFile(path, '<html>...') — skeleton first\n2. WriteFile(path, 'section...', append=true) — append chunks\n3. Repeat step 2 for each section\n\nFor small changes to existing files, use EditFile instead.",
   },
   {
     key: "tool.CreateFile",
@@ -287,6 +287,13 @@ Important: The plan file is the single source of truth. Always re-read it if you
     label: "EditFile",
     toolSignature: "EditFile(file_path, old_string, new_string, replace_all?, append_line?, line_number?)",
     defaultValue: "Make targeted edits to a file by replacing an exact string match. This is your PREFERRED tool for modifying existing files — more precise and safer than WriteFile.\n\nKEY FEATURES:\n- Automatically adapts CRLF/LF line endings (don't worry about Windows vs Unix)\n- replace_all: true — replaces ALL occurrences of old_string\n- append_line: true — appends new_string as a new line at end (old_string ignored)\n- line_number (1-indexed) — replace a specific line (old_string is optional cross-check)\n\nSTRATEGY:\n- ALWAYS ReadFile the file first to get the EXACT current content for old_string\n- Match unique context: include surrounding lines in old_string to ensure only the right occurrence is replaced\n- After editing, use ReadFile to verify the change was applied correctly\n- If replacement fails with 'string not found': re-read the file (content may have changed) and retry with the fresh content\n- For indentation-sensitive languages (Python, etc.), preserve exact whitespace in both old_string and new_string\n- Prefer multiple small EditFile calls over one large rewrite — easier to recover if something goes wrong",
+  },
+  {
+    key: "tool.EditLine",
+    category: "tool",
+    label: "EditLine",
+    toolSignature: "EditLine(file_path, new_string, append_line?, line_number?)",
+    defaultValue: "Edit a file by line number or append a new line. Use this for simple line operations where you know the exact line number.\n\nMODES:\n- Append: append_line=true → adds new_string as a new line at end of file\n- Replace by line: line_number=N → replaces the Nth line with new_string\n\nWhen to use: adding imports, changing a single known line, appending to config files. For contextual text replacement, use EditFile instead.",
   },
   {
     key: "tool.Grep",

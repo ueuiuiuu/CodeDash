@@ -22,6 +22,18 @@ export class ToolRegistry {
     for (const t of tools) this.register(t);
   }
 
+  /** 注销一个工具 */
+  unregister(name: string): void {
+    this.#tools.delete(name);
+  }
+
+  /** 按前缀批量注销工具 */
+  unregisterByPrefix(prefix: string): void {
+    for (const key of this.#tools.keys()) {
+      if (key.startsWith(prefix)) this.#tools.delete(key);
+    }
+  }
+
   /** 按名获取工具 */
   get(name: string): ToolDef | undefined {
     return this.#tools.get(name);

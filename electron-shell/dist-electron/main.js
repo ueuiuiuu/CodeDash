@@ -63,11 +63,20 @@ class AgentBridge extends node_events.EventEmitter {
     __privateAdd(this, _nextId, 1);
     __privateAdd(this, _bufferedLine, "");
     __privateAdd(this, _hostHandlers, /* @__PURE__ */ new Map());
-    __privateSet(this, _proc, node_child_process.spawn("npx", ["tsx", agentEntry], {
-      cwd: path.join(agentEntry, "..", ".."),
-      stdio: ["pipe", "pipe", "pipe"],
-      shell: true
-    }));
+    const isPackaged = !agentEntry.includes("src") && agentEntry.endsWith(".js");
+    if (isPackaged) {
+      __privateSet(this, _proc, node_child_process.spawn("node", [agentEntry], {
+        cwd: path.dirname(agentEntry),
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: true
+      }));
+    } else {
+      __privateSet(this, _proc, node_child_process.spawn("npx", ["tsx", agentEntry], {
+        cwd: path.join(agentEntry, "..", ".."),
+        stdio: ["pipe", "pipe", "pipe"],
+        shell: true
+      }));
+    }
     __privateSet(this, _pid, __privateGet(this, _proc).pid ?? null);
     (_a2 = __privateGet(this, _proc).stdout) == null ? void 0 : _a2.on("data", (chunk) => {
       __privateMethod(this, _AgentBridge_instances, handleStdout_fn).call(this, chunk.toString());
@@ -6092,7 +6101,6 @@ class GitService {
         message: message || "",
         author: author || "",
         date: date || "",
-        // @ts-expect-error 额外字段用于图渲染
         parents
       };
     });
@@ -6103,7 +6111,7 @@ class GitService {
     if (!this.git) throw new Error("Not a git repository");
     try {
       const result = await this.git.merge([branchName]);
-      return result.summary || "merged";
+      return String(result.summary || "merged");
     } catch (err) {
       const msg = ((_a2 = err == null ? void 0 : err.git) == null ? void 0 : _a2.conflicts) ? `Merge conflict in: ${err.git.conflicts.map((c2) => c2.file).join(", ")}` : err.message || "Merge failed";
       throw new Error(msg);
@@ -7210,6 +7218,7 @@ function createWindow() {
     minHeight: 600,
     frame: false,
     title: "CodeDash",
+    icon: path.join(__dirname, "..", "public", "icon-codedash.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -7222,7 +7231,7 @@ function createWindow() {
     }
     return { action: "deny" };
   });
-  const agentPath = path.join(__dirname, "..", "..", "agent-core", "src", "index.ts");
+  const agentPath = electron.app.isPackaged ? path.join(process.resourcesPath, "agent-core", "dist", "index.js") : path.join(__dirname, "..", "..", "agent-core", "src", "index.ts");
   agentBridge = new AgentBridge(agentPath);
   registerHostHandlers(agentBridge);
   registerGitHandlers();

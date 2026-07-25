@@ -1366,6 +1366,7 @@ function createWindow() {
     minHeight: 600,
     frame: false,
     title: "CodeDash",
+    icon: path.join(__dirname, "..", "public", "icon-codedash.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -1382,7 +1383,9 @@ function createWindow() {
   });
 
   // 启动 agent-core
-  const agentPath = path.join(__dirname, "..", "..", "agent-core", "src", "index.ts");
+  const agentPath = app.isPackaged
+    ? path.join(process.resourcesPath, "agent-core", "dist", "index.js")
+    : path.join(__dirname, "..", "..", "agent-core", "src", "index.ts");
   agentBridge = new AgentBridge(agentPath);
 
   // 注册主机端文件 I/O 处理器

@@ -13,6 +13,7 @@ import { initHostBridge } from "./ipc/host-bridge.js";
 import { MainAgent, type StreamSender } from "./orchestrator/main-agent.js";
 import { readFileTool } from "./tools/builtins/read-file.js";
 import { editFileTool } from "./tools/builtins/edit-file.js";
+import { editLineTool } from "./tools/builtins/edit-line.js";
 import { grepTool } from "./tools/builtins/grep.js";
 import { globTool } from "./tools/builtins/glob.js";
 import { createFileTool } from "./tools/builtins/write-file.js";
@@ -59,6 +60,7 @@ import type { AutomationTask } from "./automation/types.js";
 import type { Schedule, ChainTaskDraft } from "./automation/types.js";
 import { loadMeta, deleteIndex } from "./code-search/model-lock.js";
 import type { PlanFile } from "./plan/types.js";
+import { McpManager } from "./mcp/index.js";
 
 // --- 启动时加载持久化配置 ---
 loadConfig();
@@ -67,10 +69,17 @@ loadConfig();
 const server = new JsonRpcServer();
 const agent = new MainAgent();
 
+// MCP 插件管理
+const mcpManager = new McpManager(agent.getRegistry());
+mcpManager.loadConfig(config.mcp.servers);
+// 设置持久化回调
+mcpManager.onSaveConfig = () => saveConfig();
+
 // 注册内置工具
 agent.registerTools([
   readFileTool,
   editFileTool,
+  editLineTool,
   grepTool,
   globTool,
   createFileTool,
@@ -122,6 +131,80 @@ server.on("health", async () => ({ status: "ok", version: "0.1.0" }));
 // config/get
 server.on("config/get", async () => config);
 
+// ============================================================
+// MCP 插件 RPC
+// ============================================================
+
+// mcp/list — 返回 @ 菜单可用插件列表
+server.on("mcp/list", async () => {
+  return { plugins: mcpManager.getPluginInfo() };
+});
+
+// mcp/plugins — 返回插件完整信息（含 enable 状态）
+server.on("mcp/plugins", async () => {
+  return { plugins: config.mcp.servers };
+});
+
+// mcp/config/set — 保存 MCP 插件配置
+server.on("mcp/config/set", async (params) => {
+  const p = params as { servers: any[] } | null;
+  if (!p?.servers) return { error: "servers required" };
+  config.mcp.servers = p.servers as typeof config.mcp.servers;
+  mcpManager.loadConfig(config.mcp.servers);
+  saveConfig(); // 持久化到磁盘
+  return { success: true };
+});
+
+// mcp/status — 返回插件运行状态
+server.on("mcp/status", async () => {
+  return { statuses: mcpManager.getStatuses() };
+});
+
+// mcp/start — 启动指定插件并注册工具
+server.on("mcp/start", async (params) => {
+  const p = params as { name: string } | null;
+  if (!p?.name) return { error: "name is required" };
+  try {
+    const result = await mcpManager.startPlugin(p.name);
+    return { success: true, tools: result.tools, systemPrompt: result.systemPrompt };
+  } catch (e: any) {
+    return { success: false, error: e.message };
+  }
+});
+
+// mcp/stop — 停止指定插件
+server.on("mcp/stop", async (params) => {
+  const p = params as { name: string } | null;
+  if (!p?.name) return { error: "name is required" };
+  await mcpManager.stopPlugin(p.name);
+  return { success: true };
+});
+
+// mcp/running — 获取当前正在运行的插件列表
+server.on("mcp/running", async () => {
+  return { plugins: mcpManager.getRunningPlugins() };
+});
+
+// mcp/timeout/set — 设置空闲超时（毫秒）, 0 = 永不过期
+server.on("mcp/timeout/set", async (params) => {
+  const p = params as { timeoutMs: number } | null;
+  if (p?.timeoutMs !== undefined) {
+    mcpManager.setTimeoutMs(p.timeoutMs);
+  }
+  return { timeoutMs: mcpManager.getTimeoutMs() };
+});
+
+// mcp/timeout/get — 获取当前空闲超时
+server.on("mcp/timeout/get", async () => {
+  return { timeoutMs: mcpManager.getTimeoutMs() };
+});
+
+// mcp/admin/enabled — 获取插件管理状态（检查配置中的 enabled 字段）
+server.on("mcp/admin/enabled", async () => {
+  const cfg = config.mcp.servers.find((s) => s.name === "mcp-admin");
+  return { enabled: cfg?.enabled !== false };
+});
+
 // session/create — 创建新会话
 server.on("session/create", async (params) => {
   const p = params as { workspaceRoot?: string; compressionMode?: "async" | "sync" | "manual" } | null;
@@ -161,12 +244,19 @@ server.on("session/delete", async (params) => {
   return { deleted: ok };
 });
 
+// session/active — 查询指定 session 是否正在处理 turn
+server.on("session/active", async (params) => {
+  const p = params as { sessionId: string } | null;
+  if (!p?.sessionId) return { active: agent.isActive };
+  return { active: agent.isSessionActive(p.sessionId) };
+});
+
 // session/history — 获取会话历史消息
 server.on("session/history", async (params) => {
   const p = params as { sessionId: string } | null;
   if (!p?.sessionId) return { error: "sessionId required" };
-  const history = agent.getSessionHistory(p.sessionId);
-  return { history };
+  const result = agent.getSessionHistory(p.sessionId);
+  return { history: result.history, ctxTokens: result.ctxTokens };
 });
 
 // session/fork — Fork 会话到指定 turn，创建新分支
@@ -238,18 +328,59 @@ server.on("agent/chat", async (params) => {
     config.tools.workspaceRoot = p.workspaceRoot;
   }
 
+  const sid = p.sessionId ?? "default";
   const send: StreamSender = (event) => {
-    server.notify("agent/stream", event);
+    server.notify("agent/stream", { ...event, _sid: sid });
   };
+
+  // 启动 autoStart 插件
+  for (const cfg of mcpManager.configs) {
+    if (cfg.autoStart && cfg.enabled !== false) {
+      try {
+        await mcpManager.startPlugin(cfg.name);
+      } catch { /* silently skip */ }
+    }
+  }
+
+  // 解析 @mentions，启动对应 MCP 插件
+  const mentionedPlugins: string[] = [];
+  let processedMessage = p.message;
+  const mentionRegex = /@([\w-]+)/g;
+  let match;
+  while ((match = mentionRegex.exec(p.message)) !== null) {
+    const pluginName = match[1];
+    if (mcpManager.getPluginNames().includes(pluginName) && !mentionedPlugins.includes(pluginName)) {
+      mentionedPlugins.push(pluginName);
+    }
+  }
+
+  // 启动被 @ 的插件
+  const activePluginPrompts: string[] = [];
+  for (const name of mentionedPlugins) {
+    try {
+      const result = await mcpManager.startPlugin(name);
+      if (result.systemPrompt) activePluginPrompts.push(result.systemPrompt);
+      // 通知前端插件已启动
+      server.notify("agent/stream", { type: "mcp_started", plugin: name, tools: result.tools });
+    } catch (e: any) {
+      server.notify("agent/stream", { type: "error", message: `Failed to start MCP plugin "${name}": ${e.message}` });
+    }
+  }
+
+  // 如果有启动的插件，将插件描述注入 systemPrompt
+  let systemPrompt: string | undefined;
+  if (activePluginPrompts.length > 0) {
+    systemPrompt = `\n## 已激活的 MCP 插件\n以下 MCP 插件已通过 @mention 激活，它们的工具可供你使用：\n${activePluginPrompts.map((p) => `- ${p}`).join("\n")}\n`;
+  }
 
   try {
     // 使用带队列语义的 chat()：若当前有活跃 turn 则自动入队等待
     const turn = await agent.chat(
-      p.message,
+      processedMessage,
       send,
       p.sessionId,
       workspaceRoot,
-      undefined, // systemPrompt
+      systemPrompt,
       p.mode,    // mode: "agent" | "plan"
       p.allowedTools, // RBAC tool filter
     );
@@ -288,8 +419,12 @@ server.on("chat/queue", async () => {
   return { items };
 });
 
-// chat/active — 查询是否正在处理 turn
-server.on("chat/active", async () => {
+// chat/active — 查询是否正在处理 turn（可选指定 sessionId）
+server.on("chat/active", async (params) => {
+  const p = params as { sessionId?: string } | null;
+  if (p?.sessionId) {
+    return { active: agent.isSessionActive(p.sessionId) };
+  }
   return { active: agent.isActive };
 });
 

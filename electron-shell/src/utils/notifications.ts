@@ -211,13 +211,14 @@ export type PopupNotification = {
   title: string;
   body: string;
   id: number;
+  level?: "info" | "success" | "error";
 };
 
 const POPUP_EVENT = "udash:notification-popup";
 
-function showPopup(title: string, body: string): void {
+function showPopup(title: string, body: string, level?: PopupNotification["level"]): void {
   const ev = new CustomEvent<PopupNotification>(POPUP_EVENT, {
-    detail: { title, body, id: Date.now() },
+    detail: { title, body, id: Date.now(), level },
   });
   document.dispatchEvent(ev);
 }
@@ -249,15 +250,15 @@ export function notifyTaskComplete(): void {
   const s = getSettings();
 
   if (s.soundEnabled) playSound(s.soundType);
-  if (s.toastEnabled) showPopup("UDash", "Agent 任务已完成");
+  if (s.toastEnabled) showPopup("UDash", "Agent 任务已完成", "success");
   if (s.systemNotificationEnabled) showSystemNotification("UDash", "Agent 任务已完成");
 }
 
 /** 通用通知（供外部调用） */
-export function notify(title: string, body: string): void {
+export function notify(title: string, body: string, level?: PopupNotification["level"]): void {
   const s = getSettings();
   if (s.soundEnabled) playSound(s.soundType);
-  if (s.toastEnabled) showPopup(title, body);
+  if (s.toastEnabled) showPopup(title, body, level);
   if (s.systemNotificationEnabled) showSystemNotification(title, body);
 }
 

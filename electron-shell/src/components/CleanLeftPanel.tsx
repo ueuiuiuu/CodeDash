@@ -1,11 +1,8 @@
+import { useT } from "../i18n";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import {
-  getRecentProjects,
-  removeRecentProject,
-  type RecentProject,
-} from "../store/projects";
 import { agent } from "../store/agent";
 import ProjectTypeBadge from "./ProjectTypeBadge";
+import { getRecentProjects, removeRecentProject } from "../store/projects";
 
 type SessionItem = {
   id: string;
@@ -63,6 +60,7 @@ export default function CleanLeftPanel({
 }: Props) {
   const [projects, setProjects] = useState<RecentProject[]>([]);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const t = useT();
   const [loading, setLoading] = useState(false);
   const [pinned, setPinned] = useState<Set<string>>(new Set());
 
@@ -77,13 +75,13 @@ export default function CleanLeftPanel({
 
   // 有链任务的会话（自动化触发的待执行会话）
   const [chainPendingSet, setChainPendingSet] = useState<Set<string>>(new Set());
+  // 正在运行的会话（用于转圈指示器）
+  const [activeSessionIds, setActiveSessionIds] = useState<Set<string>>(new Set());
 
-  // 分割线拖拽
   const [dividerY, setDividerY] = useState(50); // 百分比, 上方项目区高度
   const dividerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
 
-  // 会话列表滚动容器 ref —— 在 loadSessions 刷新数据时保持滚动位置
   const sessionListRef = useRef<HTMLDivElement>(null);
   const sessionScrollTopRef = useRef(0);
 
@@ -91,6 +89,21 @@ export default function CleanLeftPanel({
   useEffect(() => {
     setProjects(getRecentProjects());
   }, [workspaceRoot]);
+
+  // 轮询活跃 session 状态（用于转圈指示器）
+  useEffect(() => {
+    const interval = setInterval(async () => {
+      try {
+        const active = new Set<string>();
+        for (const s of sessions) {
+          const r = await agent.request("session/active", { sessionId: s.id }) as any;
+          if (r?.active) active.add(s.id);
+        }
+        setActiveSessionIds(active);
+      } catch {}
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [sessions]);
 
   // 加载会话列表（保持滚动位置）
   const loadSessions = useCallback(async () => {
@@ -202,9 +215,17 @@ export default function CleanLeftPanel({
     setMenuId(null);
     try {
       await agent.deleteSession(sessionId);
-      if (sessionId === currentSessionId && sessions.length > 1) {
-        const remaining = sessions.filter((s) => s.id !== sessionId);
-        onSelectSession(remaining[0].id);
+      const remaining = sessions.filter((s) => s.id !== sessionId);
+      if (sessionId === currentSessionId) {
+        if (remaining.length > 0) {
+          // 前端切换 + 后端同步切换
+          onSelectSession(remaining[0].id);
+          agent.switchSession(remaining[0].id).catch(() => {});
+        } else {
+          // 所有会话都删完了，自动创建新会话
+          await handleCreateSession();
+          return;
+        }
       }
       await loadSessions();
     } catch (e) {
@@ -323,8 +344,8 @@ export default function CleanLeftPanel({
 
   const handleOpenProject = useCallback(async (e: React.MouseEvent, p: RecentProject) => {
     e.stopPropagation();
-    if (p.path === workspaceRoot) return; // 已经是当前项目
-    try {
+      if (p.path === workspaceRoot) return; // 已经是当前项目
+      try {
       await onOpenProject(p.path);
     } catch (err) {
       console.error("打开项目失败:", err);
@@ -333,7 +354,7 @@ export default function CleanLeftPanel({
 
   return (
     <div className="clean-left-panel">
-      {/* 自动化错误提示 */}
+      {/* 自动化错误提示*/}
       {autoError && (
         <div
           style={{
@@ -372,19 +393,15 @@ export default function CleanLeftPanel({
           disabled={loading}
         >
           <span className="clean-nav-icon">+</span>
-          <span>{loading ? "创建中..." : "新对话"}</span>
+          <span>{loading ? t("clean.creating") : t("clean.newChat")}</span>
         </button>
         <button className="clean-nav-btn" onClick={onSkills}>
           <span className="clean-nav-icon">⚡</span>
-          <span>技能</span>
+          <span>{t("clean.skills")}</span>
         </button>
         <button className="clean-nav-btn" onClick={onAutomation}>
           <span className="clean-nav-icon">⏱</span>
-          <span>自动化</span>
-        </button>
-        <button className="clean-nav-btn" onClick={() => {}}>
-          <span className="clean-nav-icon">📁</span>
-          <span>项目</span>
+          <span>{t("clean.automation")}</span>
         </button>
       </div>
 
@@ -393,10 +410,10 @@ export default function CleanLeftPanel({
         className="clean-left-projects"
         style={{ height: `${dividerY}%`, minHeight: 0 }}
       >
-        <div className="clean-section-label">项目</div>
+        <div className="clean-section-label">{t("clean.projects")}</div>
         <div className="clean-project-list">
           {projects.length === 0 ? (
-            <div className="clean-empty-hint">暂无最近项目</div>
+            <div className="clean-empty-hint">{t("clean.noRecentProjects")}</div>
           ) : (
             projects.map((p) => (
               <div
@@ -440,10 +457,10 @@ export default function CleanLeftPanel({
         className="clean-left-sessions"
         style={{ height: `${100 - dividerY}%`, minHeight: 0 }}
       >
-        <div className="clean-section-label">会话</div>
+        <div className="clean-section-label">{t("clean.sessions")}</div>
         <div className="clean-session-list" ref={sessionListRef}>
           {sortedSessions.length === 0 ? (
-            <div className="clean-empty-hint">暂无会话</div>
+            <div className="clean-empty-hint">{t("clean.noSessions")}</div>
           ) : (
             sortedSessions.map((s) => (
               <div
@@ -453,18 +470,25 @@ export default function CleanLeftPanel({
                   borderColor: s.id === currentSessionId ? "var(--accent)" : "transparent",
                   background: s.id === currentSessionId ? "var(--accent-alpha)" : "transparent",
                 }}
-                onClick={() => {
-                  if (s.id !== currentSessionId) onSelectSession(s.id);
-                }}
+               onClick={() => {
+                 console.log("[CLP] session onClick", { id: s.id, currentSessionId, title: s.title });
+                 if (s.id !== currentSessionId) onSelectSession(s.id);
+                 if (s.id !== currentSessionId) agent.switchSession(s.id).catch(() => {});
+               }}
               >
                 <span
-                  className={`clean-session-dot${chainPendingSet.has(s.id) ? " chain-pending" : ""}`}
+                  className={`clean-session-dot${chainPendingSet.has(s.id) ? " chain-pending" : ""}${activeSessionIds.has(s.id) ? " active-spin" : ""}`}
                   style={{
-                    background: chainPendingSet.has(s.id)
-                      ? "#4080ff"
-                      : s.id === currentSessionId
-                        ? "var(--accent)"
-                        : "var(--fg-dim)",
+                    background: activeSessionIds.has(s.id)
+                      ? "transparent"
+                      : chainPendingSet.has(s.id)
+                        ? "#4080ff"
+                        : s.id === currentSessionId
+                          ? "var(--accent)"
+                          : "var(--fg-dim)",
+                    borderColor: activeSessionIds.has(s.id)
+                      ? "var(--accent)"
+                      : "transparent",
                   }}
                 />
                 <div className="clean-session-info">
@@ -498,7 +522,7 @@ export default function CleanLeftPanel({
                     <>
                       <div className="clean-session-title">
                         {pinned.has(s.id) && (
-                          <span className="clean-session-pin" title="已置顶">📌</span>
+                          <span className="clean-session-pin" title={t("clean.pinned")}>📌</span>
                         )}
                         {s.title || "Untitled"}
                       </div>
@@ -545,8 +569,7 @@ export default function CleanLeftPanel({
                         onClick={(e) => { e.stopPropagation(); startRename(s); }}
                         className="clean-session-menu-item"
                       >
-                        重命名
-                      </button>
+                        重命名                      </button>
                     </div>
                   )}
                 </div>
@@ -572,7 +595,7 @@ export default function CleanLeftPanel({
       <div className="clean-left-footer">
         <button className="clean-nav-btn" onClick={onSettings}>
           <span className="clean-nav-icon">⚙</span>
-          <span>设置</span>
+          <span>{t("clean.settings")}</span>
         </button>
       </div>
     </div>

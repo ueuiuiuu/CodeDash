@@ -32,6 +32,18 @@ type PersistedConfig = {
     scope: "off" | "project" | "global";
     workspaceRoot?: string;
   }>;
+  mcpServers?: Array<{
+    name: string;
+    description: string;
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+    autoStart?: boolean;
+    enabled?: boolean;
+    systemPrompt?: string;
+  }>;
+  contextMaxTokens?: number;
+  contextHotWindowTurns?: number;
 };
 
 /** 从磁盘加载 Skills/Rules 配置 */
@@ -45,8 +57,31 @@ export function loadConfig(): void {
     if (saved.skillItems !== undefined && Array.isArray(saved.skillItems)) config.skills.items = saved.skillItems;
     if (saved.rulesEnabled !== undefined) config.rules.enabled = saved.rulesEnabled;
     if (saved.ruleItems !== undefined && Array.isArray(saved.ruleItems)) config.rules.items = saved.ruleItems;
+    if (saved.mcpServers !== undefined && Array.isArray(saved.mcpServers)) config.mcp.servers = saved.mcpServers;
+    if (saved.contextMaxTokens !== undefined) config.context.maxTokens = saved.contextMaxTokens;
+    if (saved.contextHotWindowTurns !== undefined) config.context.hotWindowTurns = saved.contextHotWindowTurns;
   } catch {
     // 文件损坏或不存在，使用默认值
+  }
+  // 确保 mcp-admin 始终存在（可被用户禁用，但不可被删除）
+  ensureAdminPlugin();
+}
+
+/** 确保 mcp-admin 插件始终在配置列表中 */
+function ensureAdminPlugin(): void {
+  const exists = config.mcp.servers.some((s) => s.name === "mcp-admin");
+  if (!exists) {
+    config.mcp.servers.unshift({
+      name: "mcp-admin",
+      description: "管理 MCP 插件配置（增删改查）",
+      command: "",
+      args: [],
+      autoStart: false,
+      enabled: true,
+      systemPrompt: "插件管理工具（mcp-admin），支持列出/添加/更新/删除 MCP 插件配置。使用 mcp_admin_list_servers 查看现有配置，mcp_admin_add_server 添加新插件，mcp_admin_update_server 更新配置，mcp_admin_remove_server 删除插件。",
+    });
+    // 回写磁盘，使持久化配置保持同步
+    saveConfig();
   }
 }
 
@@ -62,6 +97,9 @@ export function saveConfig(): void {
       skillItems: config.skills.items,
       rulesEnabled: config.rules.enabled,
       ruleItems: config.rules.items,
+      mcpServers: config.mcp.servers,
+      contextMaxTokens: config.context.maxTokens,
+      contextHotWindowTurns: config.context.hotWindowTurns,
     };
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(data, null, 2), "utf-8");
   } catch {
@@ -224,6 +262,30 @@ export const config = {
 
   // 提示词覆盖 (前端 Settings → Prompt 面板设置)
   promptOverrides: {} as Record<string, { customValue: string | null }>,
+
+  // MCP 插件
+  mcp: {
+    servers: [
+      {
+        name: "mcp-admin",
+        description: "管理 MCP 插件配置（增删改查）",
+        command: "",  // 内置插件，无需外部进程
+        args: [],
+        autoStart: false,
+        enabled: true,
+        systemPrompt: "插件管理工具（mcp-admin），支持列出/添加/更新/删除 MCP 插件配置。使用 mcp_admin_list_servers 查看现有配置，mcp_admin_add_server 添加新插件，mcp_admin_update_server 更新配置，mcp_admin_remove_server 删除插件。",
+      },
+    ] as Array<{
+      name: string;
+      description: string;
+      command: string;
+      args: string[];
+      env?: Record<string, string>;
+      autoStart?: boolean;
+      enabled?: boolean;
+      systemPrompt?: string;
+    }>,
+  },
 };
 
 /** 判断是否启用了任何 embedding 后端（本地模型 或 远程 API） */

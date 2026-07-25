@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 /**
  * Plan 消息卡片组件
  *
@@ -9,16 +10,17 @@
  *   - 依赖信息
  *   - 进度条
  *   - "执行计划"按钮
+ *   - 步骤呼吸灯动画（in_progress / activeStepIndex）
  */
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 
 // ---- Plan 解析类型 ----
 
 export type PlanStep = {
   index: number;
   description: string;
-  status: "pending" | "done" | "failed";
+  status: "pending" | "done" | "failed" | "in_progress";
   deps: string[];
   risk: "low" | "medium" | "high";
 };
@@ -124,16 +126,19 @@ export function hasPlanStructure(content: string): boolean {
 // ---- 风险颜色映射 ----
 
 const RISK_COLORS: Record<string, { bg: string; text: string }> = {
-  low: { bg: "#e8f5e9", text: "#2e7d32" },
-  medium: { bg: "#fff3e0", text: "#e65100" },
-  high: { bg: "#ffebee", text: "#c62828" },
+  low: { bg: "rgba(76,175,80,0.10)", text: "#4caf50" },
+  medium: { bg: "rgba(255,152,0,0.10)", text: "#ff9800" },
+  high: { bg: "rgba(244,67,54,0.10)", text: "#f44336" },
 };
 
-const RISK_LABELS: Record<string, string> = {
-  low: "低",
-  medium: "中",
-  high: "高",
-};
+function getRiskLabel(risk: string): string {
+  switch (risk) {
+    case "low": return t("plan.risk.low");
+    case "medium": return t("plan.risk.medium");
+    case "high": return t("plan.risk.high");
+    default: return risk;
+  }
+}
 
 // ---- 组件 Props ----
 
@@ -141,11 +146,31 @@ type Props = {
   plan: PlanData;
   onExecute?: (plan: PlanData) => void;
   executing?: boolean;
+  /** Remote-computed active step index (1-based). When set, that step shows a pulse glow. */
+  activeStepIndex?: number | null;
   explorationCollapsed?: boolean;
   onToggleExploration?: () => void;
 };
 
-export default function PlanMessageCard({ plan, onExecute, executing, explorationCollapsed, onToggleExploration }: Props) {
+function getStepIcon(step: PlanStep, isActive: boolean): string {
+  if (step.status === "done") return "✓";
+  if (step.status === "failed") return "✗";
+  if (isActive) return "⟳";
+  return "○";
+}
+
+function getStepStatusClass(step: PlanStep, isActive: boolean): string {
+  if (step.status === "done") return " done";
+  if (step.status === "failed") return " failed";
+  if (isActive) return " in-progress";
+  return "";
+}
+
+export default function PlanMessageCard({
+  plan, onExecute, executing, activeStepIndex,
+  explorationCollapsed, onToggleExploration,
+}: Props) {
+  const t = useT();
   const [expandedSteps, setExpandedSteps] = useState<Set<number>>(new Set());
 
   const total = plan.steps.length;
@@ -163,53 +188,42 @@ export default function PlanMessageCard({ plan, onExecute, executing, exploratio
   };
 
   const statusLabel = () => {
-    if (plan.status === "completed") return "已完成";
+    if (plan.status === "completed") return t("plan.completed");
     if (plan.status === "failed") return `${failed} 步失败`;
     if (plan.status === "executing") return `执行中 (${completed}/${total})`;
     return `${total} 个步骤`;
   };
 
   return (
-    <div className="plan-card">
+    <div className={`plan-card${plan.status === "executing" ? " plan-card--executing" : ""}`}>
+      {/* PLAN 标签 */}
+      <div className={`plan-card-badge plan-card-badge--${plan.status}`}>
+        <span className="plan-card-badge-text">PLAN</span>
+        <span className="plan-card-badge-status">{statusLabel()}</span>
+      </div>
+
       {/* 思考过程收折栏 */}
       {onToggleExploration && (
         <div className="plan-exploration-header" onClick={onToggleExploration}>
           <span className="plan-exploration-toggle">{explorationCollapsed ? "▸" : "▾"}</span>
-          <span className="plan-exploration-label">思考过程</span>
+          <span className="plan-exploration-label">{t("plan.thoughtProcess")}</span>
         </div>
       )}
 
       {/* 标题栏 */}
       <div className="plan-card-header">
         <div className="plan-card-title-row">
-          <span className="plan-card-icon">{plan.status === "completed" ? "✅" : plan.status === "executing" ? "🔄" : "📋"}</span>
           <span className="plan-card-title">{plan.title}</span>
-        </div>
-        <div className="plan-card-status">
-          {plan.status === "executing" && (
-            <span className="plan-status-badge executing">{statusLabel()}</span>
-          )}
-          {plan.status === "completed" && (
-            <span className="plan-status-badge completed">{statusLabel()}</span>
-          )}
-          {plan.status === "failed" && (
-            <span className="plan-status-badge failed">{statusLabel()}</span>
-          )}
-          {plan.status === "draft" && (
-            <span className="plan-status-badge draft">{statusLabel()}</span>
-          )}
         </div>
       </div>
 
-      {/* 进度条 (仅执行中/完成后显示) */}
-      {(plan.status === "executing" || plan.status === "completed") && (
-        <div className="plan-progress-bar">
-          <div
-            className="plan-progress-fill"
-            style={{ width: `${progress}%` }}
-          />
-        </div>
-      )}
+      {/* 进度条 — 始终显示 */}
+      <div className={`plan-progress-bar${plan.status === "draft" ? " plan-progress-bar--dim" : ""}`}>
+        <div
+          className={`plan-progress-fill${plan.status === "executing" ? " plan-progress-fill--animated" : ""}`}
+          style={{ width: `${progress}%` }}
+        />
+      </div>
 
       {/* 目标描述 */}
       {plan.objective && (
@@ -223,24 +237,25 @@ export default function PlanMessageCard({ plan, onExecute, executing, exploratio
         {plan.steps.map((step) => {
           const isExpanded = expandedSteps.has(step.index);
           const riskColor = RISK_COLORS[step.risk] ?? RISK_COLORS.low;
+          const isActive = activeStepIndex === step.index || step.status === "in_progress";
 
           return (
             <div
               key={step.index}
-              className={`plan-step ${step.status}`}
+              className={`plan-step${getStepStatusClass(step, isActive)}${isActive ? " plan-step--active" : ""}`}
             >
               <div
                 className="plan-step-header"
                 onClick={() => toggleStep(step.index)}
               >
                 {/* 状态图标 */}
-                <span className="plan-step-check">
-                  {step.status === "done" ? "☑" : step.status === "failed" ? "☒" : "☐"}
+                <span className={`plan-step-index${getStepStatusClass(step, isActive)}${isActive ? " plan-step-index--pulse" : ""}`}>
+                  {step.status === "done" ? "✓" : step.status === "failed" ? "✗" : isActive ? "⟳" : step.index}
                 </span>
 
                 {/* 步骤描述 */}
                 <span
-                  className={`plan-step-desc ${step.status === "done" ? "done-text" : ""}`}
+                  className={`plan-step-desc${step.status === "done" ? " done-text" : ""}${isActive ? " step-text--active" : ""}`}
                 >
                   {step.description}
                 </span>
@@ -253,7 +268,7 @@ export default function PlanMessageCard({ plan, onExecute, executing, exploratio
                     color: riskColor.text,
                   }}
                 >
-                  {RISK_LABELS[step.risk]}
+                  {getRiskLabel(step.risk)}
                 </span>
 
                 {/* 展开箭头 */}
@@ -265,7 +280,7 @@ export default function PlanMessageCard({ plan, onExecute, executing, exploratio
               {/* 展开的依赖详情 */}
               {isExpanded && step.deps.length > 0 && (
                 <div className="plan-step-deps">
-                  <span className="deps-label">依赖：</span>
+                  <span className="deps-label">{t("plan.dependencies")}</span>
                   {step.deps.map((d, i) => (
                     <span key={i} className="deps-item">{d}</span>
                   ))}
@@ -284,21 +299,32 @@ export default function PlanMessageCard({ plan, onExecute, executing, exploratio
             onClick={() => onExecute?.(plan)}
             disabled={executing}
           >
-            {executing ? "执行中..." : "▶ 执行计划"}
+            {executing ? (
+              <span className="plan-btn-loading">
+                <span className="plan-btn-spinner" /> 执行中...
+              </span>
+            ) : (
+              <>
+                <svg className="plan-btn-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <polygon points="5,3 19,12 5,21 5,3" />
+                </svg>
+                执行计划
+              </>
+            )}
           </button>
         </div>
       )}
 
       {/* 完成提示 */}
       {plan.status === "completed" && (
-        <div className="plan-complete-hint">
-          全部步骤已完成
+        <div className="plan-card-footer plan-card-footer--success">
+          <span>✓</span> {t("plan.allCompleted")}
         </div>
       )}
 
       {plan.status === "failed" && (
-        <div className="plan-failed-hint">
-          部分步骤失败，请查看详情并手动处理
+        <div className="plan-card-footer plan-card-footer--error">
+          <span>✗</span> {t("plan.someFailed")}
         </div>
       )}
     </div>

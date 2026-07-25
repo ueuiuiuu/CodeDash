@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 /**
  * ToolCallGroup 组件
  *
@@ -121,7 +122,9 @@ function hasResult(call: ToolCallState): boolean {
 }
 
 export default function ToolCallGroup({ blocks, onOpenDiff }: Props) {
-  const [groupOpen, setGroupOpen] = useState(false);
+  const defaultExpanded = localStorage.getItem("udash_tool_output_expanded") !== "0";
+  const t = useT();
+  const [groupOpen, setGroupOpen] = useState(defaultExpanded);
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
 
   const tools = blocks.filter((b): b is { type: "tool"; call: ToolCallState } => b.type === "tool");
@@ -143,7 +146,7 @@ export default function ToolCallGroup({ blocks, onOpenDiff }: Props) {
     <div className="tool-group">
       <div className="tg-header" onClick={() => setGroupOpen(!groupOpen)}>
         <span className="tg-toggle">{groupOpen ? "▾" : "▸"}</span>
-        <span className="tg-label">{tools.length} 个工具调用</span>
+        <span className="tg-label">{t("toolcall.count", { n: tools.length })}</span>
         <span className="tg-badge">
           {completed}/{tools.length}
         </span>

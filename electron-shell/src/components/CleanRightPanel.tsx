@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import { useState, useCallback, useEffect, useRef } from "react";
 import BrowserPanel from "./BrowserPanel";
 import MarkdownView from "./MarkdownView";
@@ -38,6 +39,7 @@ export default function CleanRightPanel({
   onSelectFile,
   onRefreshTree,
 }: Props) {
+  const t = useT();
   const [activeTab, setActiveTab] = useState<RightTab>("files");
   // 当 viewFile 更新时，如果是可预览类型自动切到 preview
   const lastViewFileRef = useRef<FileViewState>(null);
@@ -154,7 +156,7 @@ function PreviewTab({ viewFile }: { viewFile: FileViewState }) {
       <div className="clean-file-empty">
         <div className="clean-file-empty-icon">⚠️</div>
         <div className="clean-file-empty-text">
-          当前文件不支持预览
+          {t("preview.notSupported")}
         </div>
         <div className="clean-file-empty-sub">
           仅支持 .html 和 .md 文件
@@ -374,7 +376,7 @@ function SchedulerPanel({ workspaceRoot }: { workspaceRoot: string }) {
               <div style={{ fontSize: 11, fontWeight: 500, color: "var(--fg-bright)", marginBottom: 2 }}>
                 {t.name}
                 {sid && (
-                  <span style={{ fontSize: 9, color: "#4080ff", marginLeft: 6 }}>● 执行中</span>
+                  <span style={{ fontSize: 9, color: "#4080ff", marginLeft: 6 }}>{t("cleanRight.executing")}</span>
                 )}
               </div>
               <div style={{ fontSize: 9, color: "var(--fg-dim)", marginBottom: 2 }}>

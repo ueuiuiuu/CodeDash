@@ -93,8 +93,8 @@ export class ContextManager {
       messages.push({ role: "system", content: systemPrompt });
     }
 
-    // 2. Recall 注入
-    if (recallResults.length > 0) {
+    // 2. Recall 注入 (仅 async 模式；sync/manual 用纯追加保证 DeepSeek 缓存命中)
+    if (recallResults.length > 0 && this.#compressionMode === "async") {
       const recallText = recallResults
         .map(
           (r) =>
@@ -107,10 +107,12 @@ export class ContextManager {
       });
     }
 
-    // 2.5 对话时间线
-    const timeline = this.#buildTimeline(allTurns);
-    if (timeline) {
-      messages.push({ role: "system", content: timeline });
+    // 2.5 对话时间线 (仅 async 模式；sync/manual 用纯追加保证缓存命中)
+    if (this.#compressionMode === "async") {
+      const timeline = this.#buildTimeline(allTurns);
+      if (timeline) {
+        messages.push({ role: "system", content: timeline });
+      }
     }
 
     // 3. 分层上下文 (异步模式) 或 跳过 (同步/窗口模式)

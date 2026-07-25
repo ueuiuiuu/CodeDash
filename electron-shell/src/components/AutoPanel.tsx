@@ -1,3 +1,4 @@
+import { useT } from "../i18n";
 import { useState, useEffect, useCallback } from "react";
 import { agent } from "../store/agent";
 
@@ -80,6 +81,7 @@ function fmtNextRun(iso: string | null): string {
 // ============ 组件 ============
 
 export default function AutoPanel({ workspaceRoot, currentSessionId, onClose }: Props) {
+  const t = useT();
   const [tasks, setTasks] = useState<AutomationTask[]>([]);
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState<AutomationTask | null>(null);
@@ -478,10 +480,10 @@ export default function AutoPanel({ workspaceRoot, currentSessionId, onClose }: 
                   fontFamily: "inherit",
                 }}
               >
-                <option value="once">单次执行</option>
-                <option value="daily">每天</option>
-                <option value="weekly">每周</option>
-                <option value="interval">间隔执行</option>
+                <option value="once">{t("auto.scheduleOnce")}</option>
+                <option value="daily">{t("auto.scheduleDaily")}</option>
+                <option value="weekly">{t("auto.scheduleWeekly")}</option>
+                <option value="interval">{t("auto.scheduleInterval")}</option>
               </select>
             </div>
 
@@ -775,8 +777,8 @@ export default function AutoPanel({ workspaceRoot, currentSessionId, onClose }: 
                   fontFamily: "inherit",
                 }}
               >
-                <option value="new">每次新建会话</option>
-                <option value="bind">绑定已有会话</option>
+                <option value="new">{t("auto.newSession")}</option>
+                <option value="bind">{t("auto.bindSession")}</option>
               </select>
               {formSessionMode === "bind" && (
                 <select
@@ -794,7 +796,7 @@ export default function AutoPanel({ workspaceRoot, currentSessionId, onClose }: 
                     fontFamily: "inherit",
                   }}
                 >
-                  <option value="">-- 选择会话 --</option>
+                  <option value="">{t("auto.selectSession")}</option>
                   {availableSessions.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.title || s.id.slice(0, 8)}
@@ -836,9 +838,9 @@ export default function AutoPanel({ workspaceRoot, currentSessionId, onClose }: 
                       fontFamily: "inherit",
                     }}
                   >
-                    <option value="async">异步压缩</option>
-                    <option value="sync">同步压缩</option>
-                    <option value="manual">手动模式 (滑动窗口+compact)</option>
+                    <option value="async">{t("auto.compressionAsync")}</option>
+                    <option value="sync">{t("auto.compressionSync")}</option>
+                    <option value="manual">{t("auto.compressionManual")}</option>
                   </select>
                 </>
               )}
@@ -858,8 +860,8 @@ export default function AutoPanel({ workspaceRoot, currentSessionId, onClose }: 
                 style={{ width: "100%", accentColor: "var(--accent)" }}
               />
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 9, color: "var(--fg-dim)" }}>
-                <span>5s (快)</span>
-                <span>120s (慢)</span>
+                <span>{t("auto.fast")}</span>
+                <span>{t("auto.slow")}</span>
               </div>
             </div>
 

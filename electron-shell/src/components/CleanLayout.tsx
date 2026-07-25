@@ -1,14 +1,16 @@
-import { type ReactNode } from "react";
+import { useT } from "../i18n";
+﻿import { type ReactNode } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import CleanLeftPanel from "./CleanLeftPanel";
 import CleanRightPanel from "./CleanRightPanel";
 import ChatPanel from "./ChatPanel";
 import SettingsPanel from "./SettingsPanel";
 import AutoPanel from "./AutoPanel";
+import SessionPanel from "./SessionPanel";
 import { ErrorBoundary } from "./ErrorBoundary";
 import type { ToolDiff } from "../store/agent";
 
-type CleanCenterView = "chat" | "settings" | "skills" | "automation";
+type CleanCenterView = "chat" | "settings" | "skills" | "automation" | "plugins";
 
 type FileViewState = {
   path: string;
@@ -56,8 +58,8 @@ type Props = {
   onExitProject: () => void;
   onToggleFileMenu: () => void;
   onToggleSessions: () => void;
-  onToggleRecentProjects: () => void;
   onToggleSettings: () => void;
+  onToggleRecentProjects: () => void;
   onCreateProject: () => void;
   onWindowMinimize: () => void;
   onWindowMaximize: () => void;
@@ -65,6 +67,7 @@ type Props = {
 };
 
 export default function CleanLayout(props: Props) {
+  const t = useT();
   const {
     workspaceRoot,
     currentSessionId,
@@ -73,6 +76,7 @@ export default function CleanLayout(props: Props) {
     codeIndexStatus,
     windowMaximized,
     isActive,
+    sessionPanelOpen,
     fileMenuOpen,
     centerView,
     rightOpen,
@@ -99,6 +103,7 @@ export default function CleanLayout(props: Props) {
     onClearAutoSend,
     onOpenFolder,
     onExitProject,
+    onToggleSessions,
     onToggleFileMenu,
     onToggleRecentProjects,
     onToggleSettings,
@@ -113,7 +118,7 @@ export default function CleanLayout(props: Props) {
       <div className="app">
         {/* 顶栏 */}
         <div className="toolbar">
-          <span className="toolbar-title">CodeDash</span>
+          <img className="toolbar-logo" src="/icon-codedash.svg" alt="CodeDash" />
           <span className="toolbar-status">Agent: {agentStatus}</span>
           {workspaceRoot && (
             <span className="toolbar-path">
@@ -217,7 +222,7 @@ export default function CleanLayout(props: Props) {
                       cursor: "pointer", fontFamily: "inherit",
                     }}
                   >
-                    退出
+                    {t("filemenu.quit")}
                   </button>
                 </div>
               )}
@@ -281,7 +286,7 @@ export default function CleanLayout(props: Props) {
 
             {/* 中栏: 聊天 / 设置 */}
             <Panel defaultSize={rightOpen ? 48 : 80} minSize={30}>
-              {centerView === "settings" || centerView === "skills" ? (
+              {centerView === "settings" || centerView === "skills" || centerView === "plugins" ? (
                 <ErrorBoundary><SettingsPanel onClose={onCloseSettings} /></ErrorBoundary>
               ) : centerView === "automation" ? (
                 <ErrorBoundary><AutoPanel workspaceRoot={workspaceRoot} currentSessionId={currentSessionId} onClose={onCloseAutomation} /></ErrorBoundary>
@@ -326,6 +331,41 @@ export default function CleanLayout(props: Props) {
           </PanelGroup>
         </div>
       </div>
+    {sessionPanelOpen && (<>
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 999,
+          background: "rgba(0,0,0,0.3)",
+        }}
+        onClick={onToggleSettings}
+      />
+      <div
+        style={{
+          position: "fixed",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          width: 320,
+          zIndex: 1000,
+          background: "var(--bg)",
+          borderLeft: "1px solid var(--border)",
+          boxShadow: "-4px 0 12px rgba(0,0,0,0.2)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        <SessionPanel
+          onClose={onToggleSessions}
+          currentSessionId={currentSessionId}
+          onSelectSession={onSelectSession}
+          workspaceRoot={workspaceRoot}
+          isActive={isActive}
+        />
+      </div>
+    </>)}
     </ErrorBoundary>
   );
 }

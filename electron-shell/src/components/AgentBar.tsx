@@ -51,11 +51,11 @@ export default function AgentBar({ onClose, currentSessionId, onSelectSession, w
     e.stopPropagation();
     try {
       await agent.deleteSession(sessionId);
-      // 如果删除的是当前会话，切换到第一个可用会话
       if (sessionId === currentSessionId) {
         const remaining = sessions.filter((s) => s.id !== sessionId);
         if (remaining.length > 0) {
           onSelectSession(remaining[0].id);
+          agent.switchSession(remaining[0].id).catch(() => {});
         }
       }
       await loadSessions();

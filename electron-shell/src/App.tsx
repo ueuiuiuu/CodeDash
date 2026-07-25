@@ -30,6 +30,9 @@ import CreateProjectDialog from "./components/CreateProjectDialog";
 import CleanLayout from "./components/CleanLayout";
 import NotificationToast from "./components/NotificationToast";
 import BrowserOverlay from "./components/BrowserOverlay";
+import { initLocale, registerPack, t, useT } from "./i18n";
+import zhCN from "./i18n/zh-CN";
+import enUS from "./i18n/en-US";
 
 const STORAGE_KEY = "udash_settings";
 
@@ -83,6 +86,13 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", theme);
   }, []);
 
+  // 启动时初始化 i18n 语言（预先注册所有语言包，保证 initLocale 能找到）
+  useEffect(() => {
+    registerPack(zhCN);
+    registerPack(enUS);
+    initLocale();
+  }, []);
+
   useEffect(() => {
     agent.health()
       .then((r) => setAgentStatus(r.status))
@@ -100,6 +110,14 @@ export default function App() {
       })
       .catch(() => {});
   }, []);
+
+  // 持久化当前活跃会话，下次打开同项目时自动恢复
+  useEffect(() => {
+    if (currentSessionId !== "default" && workspaceRoot) {
+      const lastKey = "udash_last_session_" + workspaceRoot.replace(/[\\/]/g, "_");
+      localStorage.setItem(lastKey, currentSessionId);
+    }
+  }, [currentSessionId, workspaceRoot]);
 
   // 监听 agent 活跃状态
   useEffect(() => {
@@ -254,12 +272,16 @@ export default function App() {
       // 自动打开 Git 仓库
       gitStore.open(folderPath).catch(() => {});
 
-      // 切换到该项目的会话（有则选第一个，无则创建新会话）
+      // 切换到该项目的会话（优先上次活跃的，否则选第一个，无则创建新会话）
       try {
         const result = await agent.listSessions(folderPath);
         const projectSessions = result.sessions ?? [];
         if (projectSessions.length > 0) {
-          setCurrentSessionId(projectSessions[0].id);
+          // 优先读取上次活跃的会话
+          const lastKey = "udash_last_session_" + folderPath.replace(/[\\/]/g, "_");
+          const lastId = localStorage.getItem(lastKey);
+          const found = lastId && projectSessions.find((s: any) => s.id === lastId);
+          setCurrentSessionId(found ? found.id : projectSessions[0].id);
         } else {
           const created = await agent.createSession(folderPath);
           if (created?.sessionId) setCurrentSessionId(created.sessionId);
@@ -429,7 +451,7 @@ export default function App() {
         onSelectSession={setCurrentSessionId}
         onOpenProject={handleOpenProject}
         onNewChat={() => setCleanCenterView("chat")}
-        onSkills={() => setCleanCenterView("skills")}
+        onSkills={() => setCleanCenterView("plugins")}
         onAutomation={() => setCleanCenterView("automation")}
         onCloseAutomation={() => setCleanCenterView("chat")}
         onSettings={() => setCleanCenterView("settings")}
@@ -460,6 +482,7 @@ export default function App() {
         onWindowMaximize={() => window.udash.windowMaximize()}
         onWindowClose={() => window.udash.windowClose()}
       />
+    <NotificationToast />
     <BrowserOverlay />
     </>
   );
@@ -478,7 +501,7 @@ export default function App() {
       )}
       {/* 顶栏 */}
       <div className="toolbar">
-        <span className="toolbar-title">CodeDash</span>
+        <img className="toolbar-logo" src="/icon-codedash.svg" alt="CodeDash" />
         <span className="toolbar-status">Agent: {agentStatus}</span>
         {workspaceRoot && (
           <span className="toolbar-path">
@@ -547,7 +570,7 @@ export default function App() {
                     cursor: "pointer", fontFamily: "inherit",
                   }}
                 >
-                  最近的项目
+                  {t("filemenu.recentProjects")}
                 </button>
                 <button
                   onClick={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
@@ -559,7 +582,7 @@ export default function App() {
                     cursor: "pointer", fontFamily: "inherit",
                   }}
                 >
-                  新建项目
+                  {t("filemenu.newProject")}
                 </button>
                 <button
                   onClick={() => { setFileMenuOpen(false); handleOpenFolder(); }}
@@ -571,7 +594,7 @@ export default function App() {
                     cursor: "pointer", fontFamily: "inherit",
                   }}
                 >
-                  打开项目
+                  {t("filemenu.openProject")}
                 </button>
                 <button
                   onClick={() => {
@@ -588,7 +611,7 @@ export default function App() {
                     cursor: "pointer", fontFamily: "inherit",
                   }}
                 >
-                  退出
+                  {t("filemenu.quit")}
                 </button>
               </div>
             )}
@@ -613,17 +636,6 @@ export default function App() {
             title="在外部终端打开当前项目"
           >
             Terminal
-          </button>
-          <button
-            className={`tb-btn ${browserFollow ? "active" : ""}`}
-            onClick={() => {
-              const next = !browserFollow;
-              localStorage.setItem("udash_browser_follow", next ? "on" : "off");
-              setBrowserFollow(next);
-            }}
-            title={browserFollow ? "浏览器跟随已开启：Agent 使用浏览器时自动打开标签页" : "浏览器跟随已关闭：点击开启"}
-          >
-            🌐
           </button>
           <button
             className={`tb-btn ${sessionPanelOpen ? "active" : ""}`}
@@ -673,6 +685,12 @@ export default function App() {
               onSelect={handleFileSelect}
               onRefresh={handleRefreshTree}
               onProjectSwitch={handleOpenProject}
+              browserFollow={browserFollow}
+              onToggleBrowserFollow={() => {
+                const next = !browserFollow;
+                localStorage.setItem("udash_browser_follow", next ? "on" : "off");
+                setBrowserFollow(next);
+              }}
             />
           </Panel>
           <PanelResizeHandle className="resize-handle" />
@@ -685,14 +703,6 @@ export default function App() {
               <GitPanel
                 rootPath={workspaceRoot}
                 onClose={() => setGitPanelOpen(false)}
-              />
-            ) : sessionPanelOpen ? (
-              <SessionPanel
-                onClose={() => setSessionPanelOpen(false)}
-                currentSessionId={currentSessionId}
-                onSelectSession={setCurrentSessionId}
-                workspaceRoot={workspaceRoot}
-                isActive={isActive}
               />
             ) : settingsOpen ? (
               <SettingsPanel onClose={() => setSettingsOpen(false)} projectType={projectType} />
@@ -744,6 +754,41 @@ export default function App() {
         </PanelGroup>
       </div>
     </div>
+    {sessionPanelOpen && (<>
+      <div
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 999,
+          background: "rgba(0,0,0,0.3)",
+        }}
+        onClick={() => setSessionPanelOpen(false)}
+      />
+      <div
+        style={{
+          position: "fixed",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          width: 320,
+          zIndex: 1000,
+          background: "var(--bg)",
+          borderLeft: "1px solid var(--border)",
+          boxShadow: "-4px 0 12px rgba(0,0,0,0.2)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        <SessionPanel
+          onClose={() => setSessionPanelOpen(false)}
+          currentSessionId={currentSessionId}
+          onSelectSession={setCurrentSessionId}
+          workspaceRoot={workspaceRoot}
+          isActive={isActive}
+        />
+      </div>
+    </>)}
     <NotificationToast />
     <BrowserOverlay />
     </ErrorBoundary>

@@ -16,14 +16,15 @@ import {
   applyModelConfig,
   type ModelConfig,
 } from "../store/agent";
+import { useT } from "../i18n";
 import MarkdownView from "./MarkdownView";
 import FileChangeBar, { type FileChangeItem } from "./FileChangeBar";
 import { hasPlanStructure } from "./PlanMessageCard";
-import ChatOverviewBar, { ChatOverviewPreview } from "./ChatOverviewBar";
-import PlanTodos from "./PlanTodos";
+import ChatOverviewBar from "./ChatOverviewBar";
 import ChainPanel from "./ChainPanel";
 import ExploreCard from "./ExploreCard";
 import PreviewPanel from "./PreviewPanel";
+import PlanTodos from "./PlanTodos";
 import { editorStore } from "../store/editor";
 import { notifyTaskComplete } from "../utils/notifications";
 import { rbacStore } from "../store/rbac";
@@ -52,20 +53,21 @@ type Props = {
   browserFollow?: boolean;
 };
 
-// ---- 工具名称 → 中文短标签 ----
+// ---- 工具名称 → 标签 ----
 
-const TOOL_LABELS: Record<string, string> = {
-  Bash: "执行命令",
-  ReadFile: "读取文件",
-  EditFile: "编辑文件",
-  WriteFile: "写入文件",
-  Glob: "搜索文件",
-  Grep: "搜索内容",
-  WebFetch: "抓取网页",
+const TOOL_LABEL_KEYS: Record<string, string> = {
+  Bash: "chat.tool.Bash",
+  ReadFile: "chat.tool.ReadFile",
+  EditFile: "chat.tool.EditFile",
+  WriteFile: "chat.tool.WriteFile",
+  Glob: "chat.tool.Glob",
+  Grep: "chat.tool.Grep",
+  WebFetch: "chat.tool.WebFetch",
 };
 
-function toolLabel(name: string): string {
-  return TOOL_LABELS[name] ?? name;
+function toolLabel(name: string, t: ReturnType<typeof useT>): string {
+  const key = TOOL_LABEL_KEYS[name];
+  return key ? t(key) : name;
 }
 
 /** 从 tool arguments 中提取一句话描述 */
@@ -140,9 +142,12 @@ function DiffView({ diff }: { diff: ToolDiff }) {
 
 // ---- 子组件：工具行（结果内联展示） ----
 // pending/running: 仅显示状态行
-// completed/error: 结果直接内联展示（默认展开，可点击收起）
+// completed/error: 结果直接内联展示（可通过 Settings 控制默认展开/收起）
 function ToolCallLine({ tc }: { tc: ToolCallState }) {
-  const [collapsed, setCollapsed] = useState(false);
+  const t = useT();
+  const [collapsed, setCollapsed] = useState(() => {
+    return localStorage.getItem("udash_tool_output_expanded") === "0";
+  });
   const done = tc.status === "completed" || tc.status === "error";
 
   const icon =
@@ -164,7 +169,7 @@ function ToolCallLine({ tc }: { tc: ToolCallState }) {
         onClick={() => done && setCollapsed(!collapsed)}
       >
         <span className="tl-icon">{icon}</span>
-        <span className="tl-name">{toolLabel(tc.name)}</span>
+        <span className="tl-name">{toolLabel(tc.name, t)}</span>
         {summary && <span className="tl-arg">{summary}</span>}
         {done && <span className="tl-toggle">{collapsed ? "▸" : "▾"}</span>}
       </div>
@@ -229,15 +234,16 @@ function ThoughtBlock({ content, isLatest }: { content: string; isLatest: boolea
 // ---- 子组件：流式状态指示器 ----
 
 function StreamIndicator({ state }: { state: StreamState }) {
+  const t = useT();
   if (state.done || state.error) return null;
 
-  // 工具执行中 / 规划中始终显示指示器，即使已有文本输出
+  // Show indicator during active phases even when text output exists
   const isActivePhase = state.status === "executing" || state.status === "planning";
   const hasText = state.blocks.some((b) => b.type === "text" && b.content);
   if (hasText && !isActivePhase) return null;
 
   let hint: string;
-  if (state.status === "recalling") hint = "正在检索记忆...";
+  if (state.status === "recalling") hint = t("chat.recalling");
   else if (state.status === "awaiting_approval") hint = "Awaiting approval...";
   else if (state.status === "executing") hint = "Executing...";
   else if (state.status === "planning") hint = "Planning next moves...";
@@ -264,14 +270,15 @@ function ApprovalCard({
   onReject: () => void;
   approving: boolean;
 }) {
+  const t = useT();
   return (
     <div className="approval-card">
       <div className="approval-header">
         <span className="approval-icon">&#9888;</span>
-        <span>批准工具执行</span>
+        <span>{t("chat.approveTools")}</span>
       </div>
       <div className="approval-tool-name">
-        {toolLabel(pending.toolName)}
+        {toolLabel(pending.toolName, t)}
       </div>
       <div className="approval-args">
         {toolSummary(pending.toolName, pending.arguments)}
@@ -297,10 +304,29 @@ function ApprovalCard({
 }
 
 export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow }: Props) {
+  const t = useT();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  // per-session 消息缓存：切换 session 时保留运行中 session 的 UI 状态
+  const sessionMessagesCache = useRef<Map<string, { messages: ChatMessage[]; stream: StreamState | null; sending: boolean; ctxUsage: { currentTokens: number; maxTokens: number } | null }>>(new Map());
+  const streamRef = useRef<StreamState | null>(null);
+  const sendingRef = useRef(false);
+  const ctxMaxTokensRef = useRef(128000); // 初始化时从 config/get 获取，默认 128k
+  useEffect(() => { agent.getConfig().then((c: any) => { if (c?.context?.maxTokens) ctxMaxTokensRef.current = c.context.maxTokens; }).catch(() => {}); }, []);
+  // 追踪上一次的 sessionId，用于切换时保存旧 session 的消息
+  const prevSessionIdRef = useRef<string | undefined>(currentSessionId);
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [isActive, setIsActive] = useState(false);
+  // 只有当前 session 活跃时才触发 chooseMode，不受其他 session 影响
+  const currentSessionActive = useMemo(() => {
+    return currentSessionId ? agent.isSessionActiveSync(currentSessionId) : false;
+  }, [currentSessionId, isActive]);
+
+  // 追踪当前显示的 sessionId，用于流回调中过滤非当前 session 的事件
+  const displayedSessionIdRef = useRef(currentSessionId);
+  useEffect(() => {
+    displayedSessionIdRef.current = currentSessionId;
+  }, [currentSessionId]);
 
   // —— 语音录制（流式） ——
   const [voiceRecording, setVoiceRecording] = useState(false);
@@ -320,6 +346,77 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const [indexingPhase, setIndexingPhase] = useState<string>("");
   const [agentMode, setAgentMode] = useState<"agent" | "plan" | "chain">("agent");
   // 记录实际用于执行 plan 的模式，区分用户手动切换 vs 内部执行
+
+  // —— @mention 插件弹出 ——
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionPlugins, setMentionPlugins] = useState<Array<{ name: string; description: string }>>([]);
+  const [mentionFilter, setMentionFilter] = useState("");
+  const [mentionPos, setMentionPos] = useState({ x: 0, y: 0 });
+  const mentionTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // 加载 MCP 插件列表
+  const loadMentionPlugins = useCallback(async () => {
+    try {
+      const result = await agent.request("mcp/list", {}) as any;
+      if (result?.plugins) setMentionPlugins(result.plugins);
+    } catch { /* agent-core not ready */ }
+  }, []);
+
+  // 处理 @mention 选择
+  const handleMentionSelect = useCallback((pluginName: string) => {
+    const textarea = mentionTextareaRef.current;
+    if (!textarea) return;
+    const cursorPos = textarea.selectionStart;
+    // 找到光标前最后一个 @
+    const textBefore = input.substring(0, cursorPos);
+    const atIdx = textBefore.lastIndexOf("@");
+    if (atIdx >= 0) {
+      const beforeAt = input.substring(0, atIdx);
+      const afterAt = input.substring(cursorPos);
+      const newInput = beforeAt + "@" + pluginName + " " + afterAt;
+      setInput(newInput);
+    }
+    setMentionOpen(false);
+    textarea.focus();
+  }, [input]);
+
+  // 输入变化处理（检测 @mention）
+  const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInput(val);
+    mentionTextareaRef.current = e.target;
+
+    // 检测是否刚输入了 @
+    const cursorPos = e.target.selectionStart;
+    const textBefore = val.substring(0, cursorPos);
+    const atIdx = textBefore.lastIndexOf("@");
+    if (atIdx >= 0) {
+      // @ 后面的字符（可能是过滤词）
+      const afterAt = textBefore.substring(atIdx + 1);
+      // 如果 @ 后面包含空格，说明在输入普通文本，关闭弹出
+      if (afterAt.includes(" ")) {
+        setMentionOpen(false);
+        return;
+      }
+      setMentionFilter(afterAt);
+      // 计算弹出位置（大致在 @ 字符附近）
+      const rect = e.target.getBoundingClientRect();
+      const lineHeight = 18;
+      const lines = textBefore.substring(0, atIdx).split("\n");
+      const col = atIdx - textBefore.lastIndexOf("\n") - 1;
+      setMentionPos({
+        x: Math.min(col * 8, rect.width - 200),
+        y: rect.height - 20,
+      });
+      // 加载插件列表并显示弹出
+      if (!mentionOpen) {
+        loadMentionPlugins();
+      }
+      setMentionOpen(true);
+    } else {
+      setMentionOpen(false);
+    }
+  }, [mentionOpen, loadMentionPlugins]);
   const executingPlanRef = useRef(false);
   // 流输出节流 ref，降低 chain 执行时的消息渲染频率
   const _streamThrottleRef = useRef(0);
@@ -392,32 +489,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const chatMessagesRef = useRef<HTMLDivElement>(null);
   const [currentOverviewIdx, setCurrentOverviewIdx] = useState<number | null>(null);
   /** 鼠标在 bar 或预览面板上都算 hover，避免闪烁 */
-  const overviewHoverCountRef = useRef(0);
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [previewMounted, setPreviewMounted] = useState(false);
-  // 预览面板展开/收起动画延时，保持 mounted 以播放退场动画
-  useEffect(() => {
-    if (previewOpen) {
-      setPreviewMounted(true);
-    } else {
-      const t = setTimeout(() => setPreviewMounted(false), 200);
-      return () => clearTimeout(t);
-    }
-  }, [previewOpen]);
   /** 预存的每个概览项在 .chat-messages 中的 scrollTop 值 */
   const overviewScrollTops = useRef<number[]>([]);
 
-  const handleOverviewHoverIn = useCallback(() => {
-    overviewHoverCountRef.current++;
-    setPreviewOpen(true);
-  }, []);
-  const handleOverviewHoverOut = useCallback(() => {
-    overviewHoverCountRef.current--;
-    if (overviewHoverCountRef.current <= 0) {
-      overviewHoverCountRef.current = 0;
-      setPreviewOpen(false);
-    }
-  }, []);
   /** 用户手动跳转后禁用自动滚底，直到滚回底部或发新消息才恢复 */
   const autoScrollPausedRef = useRef(false);
   /** 手动跳转后短时间内不触发"滚回底部"检测，防止 smooth 动画第一帧误判 */
@@ -428,6 +502,8 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const messagesRef = useRef(messages);
   const agentModeRef = useRef(agentMode);
   useEffect(() => { messagesRef.current = messages; });
+  useEffect(() => { streamRef.current = currentStream; });
+  useEffect(() => { sendingRef.current = sending; });
   useEffect(() => { agentModeRef.current = agentMode; }, [agentMode]);
   useEffect(() => {
     onRefreshTreeRef.current = onRefreshTree;
@@ -476,8 +552,8 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         planMsgIndexRef.current = msgs.length - 2;
         todoAnchorIdx.current = msgs.length - 2;
         setPlanData({ title: event.plan.title, status: event.plan.status });
-        // 从 Plan 步骤自动初始化 todos
         const steps = event.plan.steps;
+        // 从 Plan 步骤自动初始化 todos
         if (steps && steps.length > 0) {
           setTodos(steps.map((s: any, i: number) => ({
             id: `step-${i + 1}`,
@@ -493,8 +569,6 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       if (agentModeRef.current !== "plan" && agentModeRef.current !== "chain" && !executingPlanRef.current) return;
       if (event.plan) {
         setPlanData({ title: event.plan.title, status: event.plan.status });
-        // 同步更新 todos（当 plan.md 被 EditFile 更新时触发）
-        // 注意：仅当 todo 尚未有更细粒度的状态时才覆盖
         const steps = event.plan.steps;
         if (steps && steps.length > 0) {
           setTodos((prevTodos) => {
@@ -569,18 +643,48 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     return () => { u4(); u5(); u6(); u7(); u8(); u9(); u10(); };
   }, []);
 
-  useEffect(() => {
-    setMessages([]);
-    setCurrentStream(null);
-    setSending(false);
-    setApproving(false);
-    setTodos([]);
-    setPlanData(null);
-    setExpandedUserMsgs(new Set());
-    setPushedUserMsgs(new Set());
-    setStickyClipBottoms(new Map());
-    // 重新读取 render window size（可能被 Settings 更新了），同步到 loadedCount
-    let windowSize = 8;
+ useEffect(() => {
+   // 切换前：保存当前 session 的消息到内存缓存
+   const prevId = prevSessionIdRef.current;
+   if (prevId && messagesRef.current.length > 0) {
+     sessionMessagesCache.current.set(prevId, {
+       messages: messagesRef.current,
+       stream: streamRef.current,
+       sending: sendingRef.current,
+       ctxUsage,
+     });
+   }
+   prevSessionIdRef.current = currentSessionId;
+
+   // 检查新 session 是否有缓存消息（说明该 session 正在运行中）
+   const cached = currentSessionId ? sessionMessagesCache.current.get(currentSessionId) : undefined;
+   if (cached && cached.messages.length > 0) {
+     // 从缓存恢复，不从磁盘加载（磁盘尚未持久化运行中的 turn）
+     setMessages(cached.messages);
+     if (cached.stream) setCurrentStream(cached.stream);
+     setSending(cached.sending);
+     setCtxUsage(cached.ctxUsage ?? null);
+   } else {
+     setMessages([]);
+     setCurrentStream(null);
+     setSending(false);
+     setCtxUsage(null);
+     // 从磁盘加载会话历史
+     if (currentSessionId) {
+       loadHistory(currentSessionId);
+     }
+   }
+
+   setStopping(false);
+   setApproving(false);
+   setTodos([]);
+   setPlanData(null);
+   setExpandedUserMsgs(new Set());
+   setPushedUserMsgs(new Set());
+   setStickyClipBottoms(new Map());
+   console.log("[CHAT] currentSessionId changed to:", currentSessionId, "cached:", !!cached?.messages.length);
+   // 重新读取 render window size（可能被 Settings 更新了），同步到 loadedCount
+   let windowSize = 8;
     try {
       const raw = localStorage.getItem("udash_settings");
       windowSize = raw ? (JSON.parse(raw).chatRenderWindowSize ?? 8) : 8;
@@ -593,10 +697,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     // 重置概览相关状态，避免旧会话的滚动状态污染新会话
     autoScrollPausedRef.current = false;
     overviewScrollTops.current = [];
-    overviewHoverCountRef.current = 0;
     setCurrentOverviewIdx(null);
-    setPreviewOpen(false);
-    setPreviewMounted(false);
 
     // 恢复该会话的未发送草稿
     if (currentSessionId) {
@@ -607,11 +708,6 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       } catch { setInput(""); }
     } else {
       setInput("");
-    }
-
-    // 加载会话历史
-    if (currentSessionId) {
-      loadHistory(currentSessionId);
     }
   }, [currentSessionId]);
 
@@ -713,7 +809,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
 
   async function loadHistory(sessionId: string) {
     try {
-      const history = await agent.getSessionHistory(sessionId);
+      const result = await agent.getSessionHistory(sessionId);
+      const history = result.history;
+      const persistedTokens = result.ctxTokens;
       if (!history || history.length === 0) return;
       const msgs: ChatMessage[] = [];
       for (const item of history) {
@@ -748,6 +846,19 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       }
       if (msgs.length > 0) {
         setMessages(msgs);
+        if (persistedTokens) {
+          // 后端持久化的精确值
+          setCtxUsage({ currentTokens: persistedTokens, maxTokens: ctxMaxTokensRef.current });
+        } else {
+          // 粗略估算
+          let tokens = 0;
+          for (const m of msgs) {
+            for (const b of m.blocks) {
+              if (b.type === "text") tokens += Math.ceil(b.content.length / 3.5);
+            }
+          }
+          setCtxUsage({ currentTokens: tokens, maxTokens: ctxMaxTokensRef.current });
+        }
       }
 
       // 从磁盘恢复 todos
@@ -1226,7 +1337,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           for (const b of state.blocks) {
             if (
               b.type === "tool" &&
-              (b.call.name === "browser_navigate" || b.call.name.startsWith("browser_")) &&
+              b.call.name === "BrowserNavigate" &&
               !browserNavRef.current.has(b.call.id)
             ) {
               browserNavRef.current.add(b.call.id);
@@ -1242,10 +1353,11 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     [browserFollow, onBrowserNavigate],
   );
 
-  const handleSend = useCallback(async (forcedMsg?: string) => {
-    // 用户发送新消息，恢复自动滚底
-    autoScrollPausedRef.current = false;
-    let actualMsg = forcedMsg ?? input;
+ const handleSend = useCallback(async (forcedMsg?: string) => {
+   console.log("[CHAT] handleSend called", { forcedMsg, input: input?.trim(), stopping, currentSessionId, sending });
+   // 用户发送新消息，恢复自动滚底
+   autoScrollPausedRef.current = false;
+   let actualMsg = forcedMsg ?? input;
     const fullOverride = fullMessageRef.current;
     if (!forcedMsg && fullOverride) {
       actualMsg = fullOverride;
@@ -1279,6 +1391,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       await agent.chat(
         userMsg,
         withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
           setCurrentStream(state);
           setMessages((prev) => {
             const updated = [...prev];
@@ -1402,6 +1528,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         await agent.chat(
           execMsg,
           withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
             // 节流：非 done 状态下，30ms 内只更新一次（≈33fps），减少频闪
             const now = Date.now();
             if (!state.done && now - _streamThrottleRef.current < 30) return;
@@ -1508,6 +1648,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         await agent.chat(
           planMessage,
           withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
             setCurrentStream(state);
             setMessages((prev) => {
               const updated = [...prev];
@@ -1569,6 +1723,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
             await agent.chat(
               planMsg,
               withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
                 setCurrentStream(state);
                 setMessages((prev) => {
                   const updated = [...prev];
@@ -1695,19 +1863,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     return () => document.removeEventListener("mousedown", handler);
   }, [copyMenuAsstIdx]);
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      if (isActive && input.trim() && !chooseMode) {
-        setChooseMode(true);
-      } else {
-        handleSend();
-      }
-    }
-    if (e.key === "Escape" && chooseMode) {
-      setChooseMode(false);
-    }
-  };
+ const handleKeyDown = (e: React.KeyboardEvent) => {
+   console.log("[CHAT] handleKeyDown", { isActive, currentSessionActive, sending, stopping, chooseMode, input: input.trim(), currentSessionId });
+   if (e.key === "Enter" && !e.shiftKey) {
+     e.preventDefault();
+     if (currentSessionActive && input.trim() && !chooseMode) {
+       setChooseMode(true);
+     } else {
+       handleSend();
+     }
+   }
+   if (e.key === "Escape" && chooseMode) {
+     setChooseMode(false);
+   }
+ };
 
   const handleUndoFile = useCallback((item: FileChangeItem) => {
     setFileChanges((prev) => prev.map((f) => (f.id === item.id ? { ...f, accepted: false } : f)));
@@ -1772,6 +1941,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       await agent.chat(
         execMsg,
         withBrowserDetect((state) => {
+          // 如果用户已切换到其他 session，只更新缓存，不更新 UI
+          if (displayedSessionIdRef.current !== currentSessionId) {
+            if (state.done && currentSessionId) {
+              const cached = sessionMessagesCache.current.get(currentSessionId);
+              if (cached) {
+                sessionMessagesCache.current.set(currentSessionId, {
+                  ...cached,
+                  stream: null,
+                  sending: false,
+                });
+              }
+            }
+            return;
+          }
           setCurrentStream(state);
           setMessages((prev) => {
             const updated = [...prev];
@@ -1799,9 +1982,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
             onRefreshTreeRef.current?.();
             // 从后端刷新 plan 状态（防止 plan_step_update 未送达时 planData 一直 stuck 在 executing）
             if (currentSessionId) {
-              agent.planStatus(currentSessionId).then((res) => {
+              agent.planStatus(currentSessionId).then((res: any) => {
                 if (res?.plan && res.exists) {
-                  setPlanData({ title: res.plan.title, status: res.plan.status });
+                setPlanData({ title: res.plan.title, status: res.plan.status });
                 } else {
                   // 计划文件不再存在，清除 plan 状态
                   setPlanData(null);
@@ -1912,10 +2095,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       </div>
 
       {activeTab === "preview" ? (
-        <PreviewPanel />
-      ) : (
-      <>
-
+      <PreviewPanel />
+    ) : (
+    <>
       <div className="chat-messages-wrapper">
       <div className={`chat-messages${pageTransitioning ? ' page-transitioning' : ''}`} ref={chatMessagesRef}>
         {(() => {
@@ -2015,31 +2197,34 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                         </div>
                       </div>
                       {planData && item.userIdx === planMsgIndexRef.current && (
-                        <div className="plan-bar">
+                        <div className="plan-bar plan-bar--minimal">
                           <div className="plan-bar-left" onClick={handleOpenPlanFile} title="点击在编辑器中打开计划文件">
-                            <span className="plan-bar-title">📋 {planData.title}</span>
                             <span className={`plan-bar-dot ${planData.status}`} />
+                            <span className="plan-bar-title">📋 {planData.title}</span>
+                            <span className={`plan-bar-status ${planData.status}`}>
+                              {planData.status === "draft" && "Draft"}
+                              {planData.status === "executing" && "Executing..."}
+                              {planData.status === "completed" && "✓ Done"}
+                              {planData.status === "failed" && "✗ Failed"}
+                            </span>
                           </div>
-                          <div className="plan-bar-right">
-                            {planData.status === "draft" && (
+                          {planData.status === "draft" && !executingPlan && (
+                            <div className="plan-bar-right">
                               <button
                                 className="plan-execute-btn"
-                                onClick={(e) => { e.stopPropagation(); handleExecutePlan(); }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleExecutePlan();
+                                }}
                                 disabled={executingPlan}
                               >
-                                {executingPlan ? "执行中..." : "▶ 执行计划"}
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" style={{marginRight: 4, verticalAlign: 'middle'}}>
+                                  <polygon points="5,3 19,12 5,21" />
+                                </svg>
+                                Start
                               </button>
-                            )}
-                            {planData.status === "completed" && (
-                              <span className="plan-done-label">已经执行</span>
-                            )}
-                            {planData.status === "failed" && (
-                              <span className="plan-done-label failed">执行失败</span>
-                            )}
-                            {planData.status === "executing" && (
-                              <span className="plan-done-label executing">执行中...</span>
-                            )}
-                          </div>
+                            </div>
+                          )}
                         </div>
                       )}
                       {item.userIdx === todoAnchorIdx.current && todos.length > 0 && (
@@ -2149,10 +2334,10 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                               Fork
                             </button>
                             <button
-                              onClick={() => {
+                                onClick={() => {
                                 setCopyMenuAsstIdx(null);
-                                const userText = messages[item.userIdx]?.blocks[0]?.type === "text"
-                                  ? messages[item.userIdx].blocks[0].content : "";
+                                const firstBlock = messages[item.userIdx]?.blocks[0];
+                                const userText = firstBlock?.type === "text" ? firstBlock.content : "";
                                 if (userText) {
                                   setInput("");
                                   // 在下一帧发送，确保 state 已更新
@@ -2183,31 +2368,17 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         items={overviewItems}
         currentIdx={currentOverviewIdx}
         onJumpTo={handleJumpToOverview}
-        onHoverIn={handleOverviewHoverIn}
-        onHoverOut={handleOverviewHoverOut}
       />
-      </div>
 
-      {/* 预览面板：在 wrapper 外部渲染以免 overflow:hidden 裁剪，CSS transition 控制滑入/滑出 */}
-      {previewMounted && overviewItems.length > 0 && (
-        <div className={`chat-overview-bar__preview-wrapper${previewOpen ? " chat-overview-bar__preview-wrapper--open" : ""}`}
-             onMouseEnter={handleOverviewHoverIn} onMouseLeave={handleOverviewHoverOut}>
-          <ChatOverviewPreview
-            items={overviewItems}
-            currentIdx={currentOverviewIdx}
-            onJumpTo={handleJumpToOverview}
-          />
-        </div>
-      )}
+      </div>
 
       {/* 排队消息提示 */}
       {queuedItems.length > 0 && (
         <div className="queue-area">
           {queuedItems.map((item) => (
             <div key={item.id} className="queue-item">
-              <span className="queue-label">排队中...</span>
+              <span className="queue-label">{t("chat.queue")}</span>
               <span className="queue-text" title={item.message}>
-                {item.message.length > 40 ? item.message.slice(0, 40) + "..." : item.message}
               </span>
               <button
                 className="queue-cancel"
@@ -2268,12 +2439,61 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         />
       ) : (
       <div className="chat-input-area">
+        {/* @mention 插件弹出菜单 */}
+        {mentionOpen && mentionPlugins.length > 0 && (
+          <div
+            className="mention-popup"
+            style={{
+              position: "absolute",
+              bottom: "100%",
+              left: mentionPos.x,
+              marginBottom: 4,
+              background: "var(--bg-lighter)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              boxShadow: "0 4px 16px rgba(0,0,0,0.3)",
+              minWidth: 200,
+              maxHeight: 200,
+              overflow: "auto",
+              zIndex: 1000,
+            }}
+          >
+            {mentionPlugins
+              .filter((p) => !mentionFilter || p.name.includes(mentionFilter) || p.description.includes(mentionFilter))
+              .map((p) => (
+                <div
+                  key={p.name}
+                  className="mention-popup-item"
+                  onClick={() => handleMentionSelect(p.name)}
+                  style={{
+                    padding: "8px 12px",
+                    cursor: "pointer",
+                    fontSize: 12,
+                    borderBottom: "1px solid var(--border)",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                  }}
+                  onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = "var(--bg)"; }}
+                  onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = "none"; }}
+                >
+                  <span style={{ fontWeight: 600 }}>@{p.name}</span>
+                  <span style={{ fontSize: 10, color: "var(--fg-dim)", marginLeft: 8 }}>{p.description}</span>
+                </div>
+              ))}
+            {mentionPlugins.filter((p) => !mentionFilter || p.name.includes(mentionFilter) || p.description.includes(mentionFilter)).length === 0 && (
+              <div style={{ padding: "8px 12px", fontSize: 11, color: "var(--fg-dim)" }}>
+                {t("mention.noMatch")}
+              </div>
+            )}
+          </div>
+        )}
         <textarea
           className="chat-input"
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={handleInputChange}
           onKeyDown={handleKeyDown}
-          placeholder={isActive ? "输入补充提示词，Enter 选择排队/注入 ..." : "输入消息，Enter 发送..."}
+          placeholder={currentSessionActive ? t("chat.steerPlaceholder") : t("chat.inputPlaceholder")}
           rows={3}
         />
       </div>
@@ -2281,17 +2501,36 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       <div className="chat-input-footer">
         <div className="mode-select" ref={bottomModeRef}>
             <button
-              className="mode-select-toggle"
+              className={`mode-select-toggle mode-${agentMode}`}
               onClick={() => setModeMenuOpen(!modeMenuOpen)}
             >
-              <span>{agentMode === "agent" ? "Agent" : agentMode === "plan" ? "Plan" : "Chain"}</span>
-              <span className="mode-select-arrow">{modeMenuOpen ? "▼" : "▲"}</span>
+              <span className="mode-select-icon">{agentMode === "agent" ? "⚡" : agentMode === "plan" ? "🧠" : "🔗"}</span>
+              <span className="mode-select-label">{agentMode === "agent" ? "Agent" : agentMode === "plan" ? "Plan" : "Chain"}</span>
+              <span className={`mode-select-arrow ${modeMenuOpen ? "open" : ""}`}>▼</span>
             </button>
             {modeMenuOpen && (
               <div className="mode-select-menu">
-                <button className={`mode-select-item ${agentMode === "agent" ? "active" : ""}`} onClick={() => handleModeChange("agent")}>Agent</button>
-                <button className={`mode-select-item ${agentMode === "plan" ? "active" : ""}`} onClick={() => handleModeChange("plan")}>Plan</button>
-                <button className={`mode-select-item ${agentMode === "chain" ? "active" : ""}`} onClick={() => handleModeChange("chain")}>Chain</button>
+                <button className={`mode-select-item mode-item-agent ${agentMode === "agent" ? "active" : ""}`} onClick={() => handleModeChange("agent")}>
+                  <span className="mode-select-item-icon">⚡</span>
+                  <span className="mode-select-item-content">
+                    <span className="mode-select-item-label">Agent</span>
+                    <span className="mode-select-item-desc">Execute with full access</span>
+                  </span>
+                </button>
+                <button className={`mode-select-item mode-item-plan ${agentMode === "plan" ? "active" : ""}`} onClick={() => handleModeChange("plan")}>
+                  <span className="mode-select-item-icon">🧠</span>
+                  <span className="mode-select-item-content">
+                    <span className="mode-select-item-label">Plan</span>
+                    <span className="mode-select-item-desc">Read-only planning</span>
+                  </span>
+                </button>
+                <button className={`mode-select-item mode-item-chain ${agentMode === "chain" ? "active" : ""}`} onClick={() => handleModeChange("chain")}>
+                  <span className="mode-select-item-icon">🔗</span>
+                  <span className="mode-select-item-content">
+                    <span className="mode-select-item-label">Chain</span>
+                    <span className="mode-select-item-desc">Sequential tasks</span>
+                  </span>
+                </button>
               </div>
             )}
           </div>
@@ -2322,7 +2561,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                     </button>
                   ))}
                   <div className="role-select-footer">
-                    <span className="role-select-hint">Settings → RBAC 管理</span>
+                    <span className="role-select-hint">{t("chat.rbacHint")}</span>
                   </div>
                 </div>
               )}
@@ -2362,7 +2601,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
             )}
             {modelMenuOpen && models.length === 0 && (
               <div className="model-dropdown-menu">
-                <span className="model-dropdown-empty">请在 Settings &gt; Models 中添加</span>
+                <span className="model-dropdown-empty">{t("chat.emptyModels")}</span>
               </div>
             )}
           </div>
@@ -2401,7 +2640,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
                 </button>
               </>
-            ) : (isActive && sending) ? (
+            ) : (currentSessionActive && sending) ? (
               input.trim() ? (
                 <button className="chat-send compact icon-btn" onClick={() => setChooseMode(true)} title="发送">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
