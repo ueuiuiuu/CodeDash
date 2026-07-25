@@ -1366,6 +1366,7 @@ function createWindow() {
     minHeight: 600,
     frame: false,
     title: "CodeDash",
+    icon: path.join(__dirname, "..", "public", "icon-codedash.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,

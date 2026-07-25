@@ -752,6 +752,28 @@ export default function EditorPanel({
         )
       ) : (
         <div className="welcome">
+          <svg className="welcome-logo-icon" width="80" height="80" viewBox="0 0 128 128">
+            <defs>
+              <clipPath id="welcomeWindowClip">
+                <rect x="2" y="2" width="124" height="124" rx="16"/>
+              </clipPath>
+            </defs>
+            {/* 标题栏（裁剪到窗口圆角内） */}
+            <g clipPath="url(#welcomeWindowClip)">
+              {/* 中间轻填充 */}
+              <rect x="48" y="2" width="30" height="26" fill="currentColor" opacity="0.15"/>
+              {/* 右边填充，延伸到边缘 */}
+              <rect x="78" y="2" width="48" height="26" fill="currentColor" opacity="0.3"/>
+            </g>
+            {/* 窗口外框 */}
+            <rect x="2" y="2" width="124" height="124" rx="16" fill="none" stroke="currentColor" strokeWidth="2" opacity="0.45"/>
+            {/* 标题栏底部分割线 */}
+            <line x1="2" y1="28" x2="126" y2="28" stroke="currentColor" strokeWidth="1.5" opacity="0.35"/>
+            {/* cd 文字 */}
+            <text x="64" y="82" fontFamily="'Courier New',monospace" fontSize="44" fontWeight="600" fill="currentColor" textAnchor="middle" opacity="0.5">cd</text>
+            {/* 底部高亮线 */}
+            <rect x="34" y="100" width="60" height="4" rx="2" fill="currentColor" opacity="0.3"/>
+          </svg>
           <h2>CodeDash</h2>
           <p>从左侧文件树打开文件</p>
           <p style={{ fontSize: 12, marginTop: 16 }}>

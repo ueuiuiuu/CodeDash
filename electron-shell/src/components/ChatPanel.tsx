@@ -307,7 +307,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const t = useT();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   // per-session 消息缓存：切换 session 时保留运行中 session 的 UI 状态
-  const sessionMessagesCache = useRef<Map<string, { messages: ChatMessage[]; stream: StreamState | null; sending: boolean }>>(new Map());
+  const sessionMessagesCache = useRef<Map<string, { messages: ChatMessage[]; stream: StreamState | null; sending: boolean; ctxUsage: { currentTokens: number; maxTokens: number } | null }>>(new Map());
   const streamRef = useRef<StreamState | null>(null);
   const sendingRef = useRef(false);
   // 追踪上一次的 sessionId，用于切换时保存旧 session 的消息
@@ -649,6 +649,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
        messages: messagesRef.current,
        stream: streamRef.current,
        sending: sendingRef.current,
+       ctxUsage,
      });
    }
    prevSessionIdRef.current = currentSessionId;
@@ -660,10 +661,12 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
      setMessages(cached.messages);
      if (cached.stream) setCurrentStream(cached.stream);
      setSending(cached.sending);
+     setCtxUsage(cached.ctxUsage ?? null);
    } else {
      setMessages([]);
      setCurrentStream(null);
      setSending(false);
+     setCtxUsage(null);
      // 从磁盘加载会话历史
      if (currentSessionId) {
        loadHistory(currentSessionId);

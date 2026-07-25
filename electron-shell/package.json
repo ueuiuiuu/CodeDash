@@ -46,7 +46,7 @@
     },
     "win": {
       "target": "nsis",
-      "icon": "public/icon.png"
+      "icon": "public/icon-codedash.svg"
     },
     "nsis": {
       "oneClick": false,

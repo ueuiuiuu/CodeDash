@@ -501,7 +501,7 @@ export default function App() {
       )}
       {/* 顶栏 */}
       <div className="toolbar">
-        <span className="toolbar-title">CodeDash</span>
+        <img className="toolbar-logo" src="/icon-codedash.svg" alt="CodeDash" />
         <span className="toolbar-status">Agent: {agentStatus}</span>
         {workspaceRoot && (
           <span className="toolbar-path">
