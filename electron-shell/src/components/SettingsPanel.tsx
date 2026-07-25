@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+﻿import { useState, useEffect, useRef, useCallback } from "react";
 import { agent, type ModelConfig, getModels, saveModels } from "../store/agent";
 import RBACSettings from "./RBACSettings";
 import { setLocale, registerPack, getCurrentLocale, useT } from "../i18n";
@@ -135,23 +135,22 @@ function saveConfig(cfg: SavedConfig) {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
 }
 
-// ---- 导航项定义 ----
-type NavItem = { key: string; label: string };
+type NavItem = { key: string; label: string; icon: string };
 
 const NAV_ITEMS: NavItem[] = [
-  { key: "models", label: "Models" },
-  { key: "agent", label: "Agent" },
-  { key: "memory", label: "Memory" },
-  { key: "context", label: "Context" },
-  { key: "embedding", label: "Embedding" },
-  { key: "skills", label: "Skills" },
-  { key: "rules", label: "Rules" },
-  { key: "theme", label: "Appearance" },
-  { key: "notification", label: "Notification" },
-  { key: "prompt", label: "Prompt" },
-  { key: "language", label: "Language" },
-  { key: "rbac", label: "RBAC" },
-  { key: "plugins", label: "Plugins" },
+  { key: "models",   icon: "⚙", label: "Models" },
+  { key: "agent",    icon: "◈", label: "Agent" },
+  { key: "memory",   icon: "□", label: "Memory" },
+  { key: "context",  icon: "⊞", label: "Context" },
+  { key: "embedding",icon: "⊕", label: "Embedding" },
+  { key: "skills",   icon: "⚡", label: "Skills" },
+  { key: "rules",    icon: "○", label: "Rules" },
+  { key: "theme",    icon: "◉", label: "Appearance" },
+  { key: "notification", icon: "♫", label: "Notification" },
+  { key: "prompt",   icon: "✎", label: "Prompt" },
+  { key: "language", icon: "☰", label: "Language" },
+  { key: "rbac",     icon: "⚖", label: "RBAC" },
+  { key: "plugins",  icon: "⊗", label: "Plugins" },
 ];
 
 // ---- Scope 按钮组 ----
@@ -961,9 +960,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                   min={0}
                   max={10000}
                   placeholder="300"
-                />
-                <span className="field-hint">{t("memory.hint.assistantPreview")}</span>
-              </label>
+                  />
+                </label>
             )}
           </div>
         );
@@ -1453,7 +1451,6 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
     }
   };
 
-  // ── Plugins 设置区 ──
   function PluginsSettings() {
     const t2 = useT();
     const [runningPlugins, setRunningPlugins] = useState<Array<{ name: string; description: string; toolCount: number }>>([]);
@@ -1461,8 +1458,34 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
     const [timeoutMs, setTimeoutMs] = useState(900000);
     const [loading, setLoading] = useState(true);
     const [status, setStatus] = useState("");
+    const [editingIndex, setEditingIndex] = useState<number | null>(null);
+    const [editForm, setEditForm] = useState<{ name: string; description: string; command: string; args: string; systemPrompt: string; autoStart: boolean; enabled: boolean }>({
+      name: "", description: "", command: "", args: "", systemPrompt: "", autoStart: false, enabled: true,
+    });
 
-    // 加载数据
+    const PLUGIN_COLORS = [
+      "#4A90D9","#E06C75","#56B6C2","#C678DD","#E5C07B",
+      "#98C379","#D19A66","#61AFEF","#7EC8E3","#BE5046",
+      "#5B8DEF","#F78C6C","#82AAFF","#C3E88D","#FF5370",
+      "#89DDFF","#A9B0B7","#F07178","#FFCB6B","#B2CCD6",
+    ];
+
+    const getPluginColor = useCallback((name: string): string => {
+      if (!name) return "#666";
+      let hash = 0;
+      for (let i = 0; i < name.length; i++) { hash = ((hash << 5) - hash) + name.charCodeAt(i); hash |= 0; }
+      return PLUGIN_COLORS[Math.abs(hash) % PLUGIN_COLORS.length];
+    }, []);
+
+    const isPluginRunning = useCallback((name: string): boolean => {
+      return runningPlugins.some(p => p.name === name);
+    }, [runningPlugins]);
+
+    const getPluginToolCount = useCallback((name: string): number => {
+      const plugin = runningPlugins.find(p => p.name === name);
+      return plugin?.toolCount ?? 0;
+    }, [runningPlugins]);
+
     useEffect(() => {
       async function load() {
         try {
@@ -1484,9 +1507,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       try {
         await agent.request("mcp/stop", { name });
         setRunningPlugins((prev) => prev.filter((p) => p.name !== name));
-        setStatus(`已停止插件: ${name}`);
+        setStatus(t2("plugins.status.stopped", { name }));
       } catch (e: any) {
-        setStatus("停止失败: " + (e.message || String(e)));
+        setStatus(t2("plugins.status.stopFailed", { msg: e.message || String(e) }));
       }
     };
 
@@ -1501,111 +1524,223 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
         default: ms = 900000;
       }
       setTimeoutMs(ms);
-      try {
-        await agent.request("mcp/timeout/set", { timeoutMs: ms });
-      } catch {}
+      try { await agent.request("mcp/timeout/set", { timeoutMs: ms }); } catch {}
     };
 
     const handleSaveServers = async () => {
       try {
         await agent.request("mcp/config/set", { servers: mcpServers });
-        setStatus("插件配置已保存");
+        setStatus(t2("plugins.status.saved"));
       } catch (e: any) {
-        setStatus("保存失败: " + (e.message || String(e)));
+        setStatus(t2("plugins.status.saveFailed", { msg: e.message || String(e) }));
       }
     };
 
-    const addServer = () => {
-      setMcpServers((prev) => [...prev, { name: "", description: "", command: "", args: [] }]);
-    };
-
-    const updateServer = (i: number, field: string, value: any) => {
-      setMcpServers((prev) => {
-        const next = [...prev];
-        next[i] = { ...next[i], [field]: value };
-        return next;
+    const openEdit = (i: number) => {
+      const srv = mcpServers[i];
+      setEditForm({
+        name: srv.name, description: srv.description, command: srv.command,
+        args: srv.args.join(" "), systemPrompt: srv.systemPrompt || "",
+        autoStart: srv.autoStart ?? false, enabled: srv.enabled ?? true,
       });
+      setEditingIndex(i);
     };
 
-    const removeServer = (i: number) => {
-      setMcpServers((prev) => prev.filter((_, idx) => idx !== i));
+    const openAdd = () => {
+      setEditForm({ name: "", description: "", command: "", args: "", systemPrompt: "", autoStart: false, enabled: true });
+      setEditingIndex(-1);
     };
+
+    const saveEdit = () => {
+      const argsArr = editForm.args ? editForm.args.split(/\s+/).filter(Boolean) : [];
+      const plugin = { name: editForm.name, description: editForm.description, command: editForm.command, args: argsArr, autoStart: editForm.autoStart, enabled: editForm.enabled, systemPrompt: editForm.systemPrompt || undefined };
+      if (editingIndex === -1) {
+        setMcpServers((prev) => [...prev, plugin]);
+      } else if (editingIndex !== null) {
+        setMcpServers((prev) => { const next = [...prev]; next[editingIndex] = plugin; return next; });
+      }
+      setEditingIndex(null);
+    };
+
+    const [deleteConfirmIndex, setDeleteConfirmIndex] = useState<number | null>(null);
+    const handleDelete = () => {
+      if (editingIndex === null || editingIndex === -1) return;
+      setDeleteConfirmIndex(editingIndex);
+    };
+
+    const confirmDelete = () => {
+      if (deleteConfirmIndex === null || deleteConfirmIndex === -1) { setDeleteConfirmIndex(null); return; }
+      setMcpServers((prev) => prev.filter((_, idx) => idx !== deleteConfirmIndex));
+      setDeleteConfirmIndex(null);
+      setEditingIndex(null);
+    };
+
+    const cancelDelete = () => setDeleteConfirmIndex(null);
+    const closeEdit = () => setEditingIndex(null);
 
     if (loading) return <div className="settings-content-section"><span className="field-hint">Loading...</span></div>;
 
     return (
       <div className="settings-content-section">
-        <h3>MCP 插件</h3>
-
-        {/* 正在运行的插件 */}
-        <div style={{ marginBottom: 20 }}>
-          <h4 style={{ fontSize: 13, marginBottom: 8, color: "var(--fg-bright)" }}>⚡ 运行时插件</h4>
-          {runningPlugins.length === 0 ? (
-            <span className="field-hint">当前没有运行的插件，在聊天输入框输入 @ 即可激活</span>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              {runningPlugins.map((p) => (
-                <div key={p.name} style={{
-                  display: "flex", alignItems: "center", justifyContent: "space-between",
-                  padding: "8px 12px", background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 4,
-                }}>
-                  <div>
-                    <span style={{ fontWeight: 600, fontSize: 12 }}>@{p.name}</span>
-                    <span style={{ fontSize: 11, color: "var(--fg-dim)", marginLeft: 8 }}>{p.toolCount} 个工具</span>
-                  </div>
-                  <button className="tb-btn" style={{ fontSize: 10, color: "#ef4444" }} onClick={() => handleStopPlugin(p.name)}>
-                    停止
-                  </button>
+        <div className="plugins-top-info">
+          <span className="plugins-info-icon">&#x1F9E9;</span>
+          <span className="plugins-info-text">
+            {runningPlugins.length > 0
+              ? t2("plugins.running", { count: runningPlugins.length })
+              : t2("plugins.noRunning")}
+          </span>
+        </div>
+        <div className="plugin-icon-grid">
+          {mcpServers.map((srv, i) => {
+            const running = isPluginRunning(srv.name);
+            const color = getPluginColor(srv.name);
+            const firstLetter = srv.name ? srv.name[0].toUpperCase() : "?";
+            return (
+              <button key={i} className={`plugin-icon-card${running ? " running" : ""}`} onClick={() => openEdit(i)} title={srv.description || srv.name}>
+                <div className="plugin-icon-avatar" style={{ background: color }}>
+                  <span className="plugin-icon-letter">{firstLetter}</span>
+                  {running && <span className="plugin-icon-dot" />}
+                  {running && <span className="plugin-icon-badge">{getPluginToolCount(srv.name)}</span>}
                 </div>
-              ))}
+                <span className="plugin-icon-name">{srv.name || t2("plugins.unnamed")}</span>
+                {srv.description && <span className="plugin-icon-desc">{srv.description}</span>}
+              </button>
+            );
+          })}
+          <button className="plugin-icon-card plugin-icon-add" onClick={openAdd}>
+            <div className="plugin-icon-avatar plugin-icon-add-avatar">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             </div>
-          )}
+            <span className="plugin-icon-name">添加插件</span>
+            <span className="plugin-icon-desc">配置新 MCP 插件</span>
+          </button>
         </div>
-
-        {/* 空闲超时设置 */}
-        <div style={{ marginBottom: 20, padding: "12px 0", borderTop: "1px solid var(--border)", borderBottom: "1px solid var(--border)" }}>
-          <h4 style={{ fontSize: 13, marginBottom: 8, color: "var(--fg-bright)" }}>⏱ 空闲超时</h4>
-          <p className="settings-note" style={{ marginBottom: 8 }}>插件在指定时间内未被调用时将自动停止以释放资源</p>
-          <select
-            value={String(timeoutMs)}
-            onChange={(e) => handleTimeoutChange(e.target.value)}
-            style={{ fontSize: 12, padding: "4px 8px", background: "var(--bg)", color: "var(--fg)", border: "1px solid var(--border)", borderRadius: 4 }}
-          >
-            <option value="300000">5 分钟</option>
-            <option value="900000">15 分钟（默认）</option>
-            <option value="1800000">30 分钟</option>
-            <option value="3600000">1 小时</option>
-            <option value="0">跟随软件（永不过期）</option>
-          </select>
-        </div>
-
-        {/* MCP 服务器配置 */}
-        <h4 style={{ fontSize: 13, marginBottom: 8, color: "var(--fg-bright)" }}>📦 插件配置</h4>
-        <p className="settings-note" style={{ marginBottom: 10 }}>
-          配置 MCP 服务器列表。插件需实现 MCP 协议（stdio 传输），配置后在聊天输入 @插件名 激活。
-        </p>
-        {mcpServers.map((srv, i) => (
-          <div key={i} style={{ padding: "10px 12px", background: "var(--bg)", border: "1px solid var(--border)", borderRadius: 4, marginBottom: 8 }}>
-            <div style={{ display: "flex", gap: 6, marginBottom: 6, alignItems: "center" }}>
-              <input type="text" value={srv.name} onChange={(e) => updateServer(i, "name", e.target.value)} placeholder="插件名（唯一标识）" style={{ flex: 1, fontSize: 11, padding: "3px 6px", background: "var(--bg-lighter)", color: "var(--fg)", border: "1px solid var(--border)", borderRadius: 3 }} />
-              <button className="tb-btn" style={{ fontSize: 10, color: "#ef4444" }} onClick={() => removeServer(i)}>删除</button>
-            </div>
-            <input type="text" value={srv.description} onChange={(e) => updateServer(i, "description", e.target.value)} placeholder="插件描述" style={{ width: "100%", fontSize: 11, padding: "3px 6px", marginBottom: 4, background: "var(--bg-lighter)", color: "var(--fg)", border: "1px solid var(--border)", borderRadius: 3 }} />
-            <div style={{ display: "flex", gap: 6, marginBottom: 4 }}>
-              <input type="text" value={srv.command} onChange={(e) => updateServer(i, "command", e.target.value)} placeholder="启动命令 (如 node)" style={{ flex: 2, fontSize: 11, padding: "3px 6px", background: "var(--bg-lighter)", color: "var(--fg)", border: "1px solid var(--border)", borderRadius: 3 }} />
-              <input type="text" value={srv.args.join(" ")} onChange={(e) => updateServer(i, "args", e.target.value.split(/\s+/))} placeholder="命令行参数" style={{ flex: 3, fontSize: 11, padding: "3px 6px", background: "var(--bg-lighter)", color: "var(--fg)", border: "1px solid var(--border)", borderRadius: 3 }} />
-            </div>
-            <textarea value={srv.systemPrompt || ""} onChange={(e) => updateServer(i, "systemPrompt", e.target.value)} placeholder="插件提示词（可选，注入 LLM 上下文中描述插件能力）" style={{ width: "100%", fontSize: 10, padding: "3px 6px", background: "var(--bg-lighter)", color: "var(--fg)", border: "1px solid var(--border)", borderRadius: 3, resize: "vertical", minHeight: 30 }} rows={2} />
+        <div className="plugins-controls-bar">
+          <div className="plugins-timeout-group">
+            <label className="plugins-timeout-label">空闲超时</label>
+            <select value={String(timeoutMs)} onChange={(e) => handleTimeoutChange(e.target.value)} className="plugins-timeout-select">
+              <option value="300000">{t2("plugins.idle5min")}</option>
+              <option value="900000">{t2("plugins.idle15min")}</option>
+              <option value="1800000">{t2("plugins.idle30min")}</option>
+              <option value="3600000">{t2("plugins.idle1hour")}</option>
+              <option value="0">{t2("plugins.idleNever")}</option>
+            </select>
           </div>
-        ))}
-        <button className="model-config-add" onClick={addServer}>+ 添加 MCP 插件</button>
-        <div style={{ marginTop: 12 }}>
-          <button className="tb-btn" style={{ background: "var(--accent)", color: "#fff" }} onClick={handleSaveServers}>保存配置</button>
-          {status && <span style={{ marginLeft: 8, fontSize: 11, color: "var(--fg-dim)" }}>{status}</span>}
+          <div className="plugins-action-group">
+            <button className="plugins-save-btn" onClick={handleSaveServers}>{t2("plugins.saveConfig")}</button>
+            <button className="plugins-stop-all-btn" onClick={async () => {
+              for (const p of runningPlugins) { await handleStopPlugin(p.name); }
+            }} title={t2("plugins.stopAll")}>{t2("plugins.stopAll")}</button>
+            {status && <span className="plugins-status-text">{status}</span>}
+          </div>
         </div>
+        {editingIndex !== null && (
+          <div className="plugin-modal-overlay" onClick={closeEdit}>
+            <div className="plugin-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="plugin-modal-header">
+                <h3 className="plugin-modal-title">
+                  {editingIndex === -1 ? (
+                    <><span className="plugin-modal-title-icon">＋</span> {t2("plugins.addTitle")}</>
+                  ) : (
+                    <><span className="plugin-modal-title-icon">✎</span> {t2("plugins.editTitle")}</>
+                  )}
+                </h3>
+                <button className="plugin-modal-close" onClick={closeEdit}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+              <div className="plugin-modal-body">
+                <div className="plugin-form-row">
+                  <div className="plugin-form-field" style={{ flex: 1 }}>
+                    <label>{t2("plugins.field.name")}</label>
+                    <input type="text" value={editForm.name} onChange={(e) => setEditForm(f => ({...f, name: e.target.value}))} placeholder={t2("plugins.field.namePlaceholder")} autoFocus />
+                    <span className="field-hint">{t2("plugins.field.nameHint")}</span>
+                  </div>
+                  <div className="plugin-form-field" style={{ flexShrink: 0 }}>
+                    <label>{t2("plugins.field.enabled")}</label>
+                    <label className="plugin-switch">
+                      <input type="checkbox" checked={editForm.enabled} onChange={(e) => setEditForm(f => ({...f, enabled: e.target.checked}))} />
+                      <span className="plugin-switch-slider" />
+                    </label>
+                  </div>
+                </div>
+                <div className="plugin-form-field">
+                  <label>{t2("plugins.field.description")}</label>
+                  <input type="text" value={editForm.description} onChange={(e) => setEditForm(f => ({...f, description: e.target.value}))} placeholder={t2("plugins.field.descriptionPlaceholder")} />
+                </div>
+                <div className="plugin-form-row">
+                  <div className="plugin-form-field" style={{ flex: 1 }}>
+                    <label>{t2("plugins.field.command")}</label>
+                    <input type="text" value={editForm.command} onChange={(e) => setEditForm(f => ({...f, command: e.target.value}))} placeholder={t2("plugins.field.commandPlaceholder")} />
+                  </div>
+                  <div className="plugin-form-field" style={{ flex: 2 }}>
+                    <label>{t2("plugins.field.args")}</label>
+                    <input type="text" value={editForm.args} onChange={(e) => setEditForm(f => ({...f, args: e.target.value}))} placeholder={t2("plugins.field.argsPlaceholder")} />
+                  </div>
+                </div>
+                <div className="plugin-form-field">
+                  <label>{t2("plugins.field.autoStart")}</label>
+                  <div className="plugin-form-switch-row">
+                    <label className="plugin-switch">
+                      <input type="checkbox" checked={editForm.autoStart} onChange={(e) => setEditForm(f => ({...f, autoStart: e.target.checked}))} />
+                      <span className="plugin-switch-slider" />
+                    </label>
+                    <span className="field-hint">{t2("plugins.field.autoStartHint")}</span>
+                  </div>
+                </div>
+                <div className="plugin-form-field">
+                  <label>{t2("plugins.field.systemPrompt")}</label>
+                  <textarea value={editForm.systemPrompt} onChange={(e) => setEditForm(f => ({...f, systemPrompt: e.target.value}))} placeholder={t2("plugins.field.systemPromptPlaceholder")} rows={3} />
+                </div>
+              </div>
+              <div className="plugin-modal-footer">
+                <div className="plugin-modal-footer-left">
+                 {editingIndex !== -1 && (
+                   <button className="plugin-btn-delete" onClick={handleDelete}>
+                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+                     {t2("plugins.delete")}
+                   </button>
+               )}
+         </div>
+       </div>
+      </div>
+    </div>
+     )}
+     {deleteConfirmIndex !== null && (
+        <div className="plugin-modal-overlay" onClick={cancelDelete}>
+          <div className="plugin-modal plugin-delete-modal" onClick={(e) => e.stopPropagation()}>
+           <div className="plugin-modal-header">
+             <h3 className="plugin-modal-title">
+               <span className="plugin-modal-title-icon" style={{color:"#E06C75"}}>!</span> {t2("plugins.deleteConfirmBtn")}
+             </h3>
+           </div>
+           <div className="plugin-modal-body">
+             <p className="plugin-delete-text">
+               确定要删除插件 <strong>「{mcpServers[deleteConfirmIndex]?.name || "此插件"}」</strong> 吗？
+             </p>
+             <p className="plugin-delete-hint">此操作不可撤销。</p>
+           </div>
+           <div className="plugin-modal-footer">
+             <div className="plugin-modal-footer-left"></div>
+             <div className="plugin-modal-footer-right">
+               <button className="plugin-btn-cancel" onClick={cancelDelete}>{t2("plugins.cancel")}</button>
+               <button className="plugin-btn-delete-confirm" onClick={confirmDelete}>
+                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                   <polyline points="3 6 5 6 21 6"/>
+                   <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+                 </svg>
+                  确认删除
+               </button>
+             </div>
+           </div>
+         </div>
+       </div>
+ )}
       </div>
     );
   }
+ 
+ 
 
   // ── Prompt 编辑区 ──
   const renderPromptSection = () => {
@@ -1896,7 +2031,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
             className={`settings-nav-item${activeNav === item.key ? " active" : ""}`}
             onClick={() => setActiveNav(item.key)}
           >
-            {item.label}
+            <span className="nav-item-icon">{item.icon}</span><span className="nav-item-label">{item.label}</span>
           </button>
         ))}
         <div className="settings-nav-spacer" />

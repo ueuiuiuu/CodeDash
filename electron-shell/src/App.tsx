@@ -439,7 +439,7 @@ export default function App() {
         onSelectSession={setCurrentSessionId}
         onOpenProject={handleOpenProject}
         onNewChat={() => setCleanCenterView("chat")}
-        onSkills={() => setCleanCenterView("skills")}
+        onSkills={() => setCleanCenterView("plugins")}
         onAutomation={() => setCleanCenterView("automation")}
         onCloseAutomation={() => setCleanCenterView("chat")}
         onSettings={() => setCleanCenterView("settings")}

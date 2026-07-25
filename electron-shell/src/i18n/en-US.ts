@@ -208,7 +208,7 @@ const enUS: LangPack = {
     "chat.agentError": "Error",
     "chat.agentConnecting": "Connecting",
     "chat.queue": "Queued...",
-    "chat.rbacHint": "Settings → RBAC",
+    "chat.rbacHint": "Settings RBAC",
     "chat.emptyModels": "Add models in Settings > Models",
     "chat.inputPlaceholder": "Type a message, Enter to send...",
     "chat.steerPlaceholder": "Type a steer message, Enter to queue/inject...",
@@ -268,7 +268,7 @@ const enUS: LangPack = {
     "chain.addTask": "+ Add Task",
 
     // ====== Clean Panel ======
-    "clean.skills": "Skills",
+    "clean.skills": "Plugins",
     "clean.automation": "Automation",
     "clean.projects": "Projects",
     "clean.sessions": "Sessions",
@@ -287,7 +287,7 @@ const enUS: LangPack = {
     "auto.day.thu": "Thu",
     "auto.day.fri": "Fri",
     "auto.day.sat": "Sat",
-    "auto.once": "Once — {time}",
+    "auto.once": "Once time",
     "auto.daily": "Daily {times}",
     "auto.notSet": "Not set",
     "auto.unknown": "Unknown",
@@ -340,8 +340,8 @@ const enUS: LangPack = {
     "plan.stop": "Stop",
     "plan.thoughtProcess": "Thought Process",
     "plan.dependencies": "Dependencies: ",
-    "plan.allCompleted": "✓ All steps completed",
-    "plan.someFailed": "✗ Some steps failed, review details and handle manually",
+    "plan.allCompleted": "All steps completed",
+    "plan.someFailed": "Some steps failed review details and handle manually",
 
     // ====== Tool Call ======
     "toolcall.approve": "Approve",
@@ -361,7 +361,7 @@ const enUS: LangPack = {
     "createProject.title": "Create Project",
 
     // ====== Clean Right ======
-    "cleanRight.executing": "● Executing",
+    "cleanRight.executing": "Executing",
 
     // ====== Tool Call ======
     "toolcall.count": "{n} tool call(s)",
@@ -382,6 +382,47 @@ const enUS: LangPack = {
 
     // ====== Settings nav ======
     "settings.nav.plugins": "Plugins",
+
+    // ====== Plugins ======
+    "plugins.running": "{count} plugins running, type @plugin-name in chat to activate",
+    "plugins.noRunning": "No running plugins, type @ in chat to activate",
+    "plugins.status.stopped": "Stopped plugin: {name}",
+    "plugins.status.stopFailed": "Failed to stop: {msg}",
+    "plugins.status.saved": "Plugin configuration saved",
+    "plugins.status.saveFailed": "Save failed: {msg}",
+    "plugins.addCard": "Add Plugin",
+    "plugins.addCardDesc": "Configure new MCP plugin",
+    "plugins.idleTimeout": "Idle Timeout",
+    "plugins.idle5min": "5 minutes",
+    "plugins.idle15min": "15 minutes (default)",
+    "plugins.idle30min": "30 minutes",
+    "plugins.idle1hour": "1 hour",
+    "plugins.idleNever": "Never (follow app)",
+    "plugins.saveConfig": "Save Config",
+    "plugins.stopAll": "Stop All",
+    "plugins.addTitle": "Add MCP Plugin",
+    "plugins.editTitle": "Edit Plugin",
+    "plugins.field.name": "Plugin Name",
+    "plugins.field.namePlaceholder": "e.g. browser-tools",
+    "plugins.field.nameHint": "Unique identifier, type @name in chat to activate",
+    "plugins.field.enabled": "Enabled",
+    "plugins.field.description": "Description",
+    "plugins.field.descriptionPlaceholder": "Describe plugin capabilities\u2026",
+    "plugins.field.command": "Start Command",
+    "plugins.field.commandPlaceholder": "e.g. node, python, npx",
+    "plugins.field.args": "Command Arguments",
+    "plugins.field.argsPlaceholder": "e.g. dist/index.js --port 8080",
+    "plugins.field.autoStart": "Auto Start",
+    "plugins.field.autoStartHint": "Automatically run this plugin when app starts",
+    "plugins.field.systemPrompt": "System Prompt (optional)",
+    "plugins.field.systemPromptPlaceholder": "Inject into LLM context to describe plugin capabilities\u2026",
+    "plugins.delete": "Delete Plugin",
+    "plugins.deleteConfirmTitle": "! Confirm Delete",
+    "plugins.deleteConfirmBody": "Are you sure you want to delete plugin \u00ab{name}\u00bb?",
+    "plugins.deleteHint": "This action cannot be undone.",
+    "plugins.cancel": "Cancel",
+    "plugins.deleteConfirmBtn": "Confirm Delete",
+    "plugins.unnamed": "Unnamed",
 
     // ====== RBAC ======
     "rbac.title": "Tool Permissions (RBAC)",
@@ -406,7 +447,7 @@ const enUS: LangPack = {
     "rbac.deselectAll": "Deselect All",
     "rbac.selectAll": "Select All",
     "rbac.deselect": "Deselect",
-    "rbac.confirmDelete": 'Are you sure you want to delete role "{name}"?',
+    "rbac.confirmDelete": "Are you sure you want to delete role \"{name}\"?",
     "rbac.confirmReset": "This will reset all roles to built-in defaults. Continue?",
   },
 };

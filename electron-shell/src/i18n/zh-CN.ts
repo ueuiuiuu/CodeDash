@@ -4,7 +4,6 @@ const zhCN: LangPack = {
   locale: "zh-CN",
   label: "中文",
   messages: {
-    // ====== 通用 ======
     "common.save": "保存",
     "common.saved": "已保存",
     "common.delete": "删除",
@@ -16,7 +15,6 @@ const zhCN: LangPack = {
     "common.apply": "应用",
     "common.cancel": "取消",
 
-    // ====== 导航 ======
     "settings.nav.models": "Models",
     "settings.nav.agent": "Agent",
     "settings.nav.memory": "Memory",
@@ -29,13 +27,12 @@ const zhCN: LangPack = {
     "settings.nav.prompt": "Prompt",
     "settings.nav.rbac": "RBAC",
     "settings.nav.language": "语言",
+    "settings.nav.plugins": "Plugins",
 
-    // ====== Scope 按钮 ======
     "settings.scope.off": "关闭",
     "settings.scope.project": "项目",
     "settings.scope.global": "全局",
 
-    // ====== Models 设置 ======
     "models.title": "Models",
     "models.desc": "在此管理可用的模型列表。Chat 底部可快速切换。每次切换会自动更新对应的 Base URL、API Key 和模型名。",
     "models.name.placeholder": "模型名称（如 gpt-4o）",
@@ -43,7 +40,6 @@ const zhCN: LangPack = {
     "models.apiKey.placeholder": "API Key",
     "models.add": "+ 添加模型",
 
-    // ====== Agent 设置 ======
     "agent.title": "Agent",
     "agent.permissionMode": "Tool Permission",
     "agent.permissionMode.ask": "Ask (confirm each tool)",
@@ -55,11 +51,10 @@ const zhCN: LangPack = {
     "agent.subAgentMaxLoops": "SubAgent Max Rounds",
     "agent.hint.subAgentMaxLoops": "子Agent (Explore) 单次探索的最大轮数（默认 30）",
     "agent.warnAt": "Warn At (%)",
-    "agent.hint.warnAt": "达到 Max Rounds 的此百分比时注入总结提示。\n当前：第 {n} 轮开始提醒（{max} × {pct}%）",
+    "agent.hint.warnAt": "达到 Max Rounds 的此百分比时注入总结提示。\n当前：第 {n} 轮开始提醒（{max} x {pct}%）",
     "agent.forceOffset": "Force Offset (rounds)",
     "agent.hint.forceOffset": "距离 Max Rounds 还剩多少轮时强制不给工具、要求产出结论。\n当前：第 {n} 轮开始强制（{max} - {offset}）",
 
-    // ====== Memory 设置 ======
     "memory.title": "Memory",
     "memory.taskDetection": "LLM Task Boundary Detection",
     "memory.taskDetection.enable": "Enable",
@@ -67,7 +62,6 @@ const zhCN: LangPack = {
     "memory.assistantPreview": "Assistant Preview Length",
     "memory.hint.assistantPreview": "发送给 LLM 的每轮 assistant 消息截断字符数（0 = 不发送）",
 
-    // ====== Context 设置 ======
     "context.title": "Context Window",
     "context.desc": "控制每次请求携带的历史上下文范围。Hot 窗口保留完整消息，Warm 窗口仅保留索引摘要。",
     "context.hotWindow": "Hot Window (turns)",
@@ -81,7 +75,6 @@ const zhCN: LangPack = {
     "context.targetTokens": "Target Context (tokens)",
     "context.hint.targetTokens": "索引任务的目标 token 数，超过时触发裁剪",
 
-    // ====== Embedding 设置 ======
     "embedding.title": "Embedding",
     "embedding.local": "本地模型 (bge-small-zh-v1.5)",
     "embedding.local.enable": "Enable",
@@ -98,23 +91,20 @@ const zhCN: LangPack = {
     "embedding.codeSearch.enable": "Enable",
     "embedding.hint.codeSearch": "启用后对项目代码建立向量索引，支持 code_search 工具进行语义搜索。\n需要先启用上方 Embedding (本地或远程)。",
 
-    // ====== Skills 设置 ======
     "skills.title": "Skills",
-    "skills.desc": "设置 Skills 文件夹路径。每个子文件夹应包含一个 Skill.md 文件（YAML frontmatter 定义 name/desc/when）。\n选择\"非关闭\"且开关开启时，系统会将 Skill 信息注入大模型上下文中。",
+    "skills.desc": "设置 Skills 文件夹路径。每个子文件夹应包含一个 Skill.md 文件（YAML frontmatter 定义 name/desc/when）。\n选择'非关闭'且开关开启时，系统会将 Skill 信息注入大模型上下文中。",
     "skills.enable": "Enable Skills 注入",
     "skills.folderPath": "Skills 文件夹路径",
     "skills.folderPath.placeholder": "选择或输入 Skills 所在文件夹路径",
     "skills.scanned": "已扫描到 {n} 个 Skill 文件夹",
     "skills.notFound": "未找到任何 Skill 文件夹（子目录中需包含 Skill.md）",
 
-    // ====== Rules 设置 ======
     "rules.title": "Rules",
     "rules.desc": "自定义规则会在对话时注入大模型上下文。每条 Rule 可独立控制作用范围（关闭/项目/全局）。",
     "rules.enable": "Enable Rules 注入",
     "rules.add": "+ 添加 Rule",
     "rules.name.placeholder": "Rule 名称",
 
-    // ====== 外观 设置 ======
     "theme.title": "主题",
     "theme.desc": "选择界面配色方案，切换即时生效。",
     "theme.dark": "暗黑",
@@ -129,7 +119,6 @@ const zhCN: LangPack = {
     "theme.minimap": "滚动条旁显示代码小地图（Minimap）",
     "theme.toolOutputExpanded": "工具调用结果默认展开",
 
-    // ====== 通知 设置 ======
     "notification.title": "Agent 完成通知",
     "notification.desc": "当 Agent 任务执行完成时触发。以下选项可自由组合，即时生效。",
     "notification.toast": "应用内弹窗（右下角滑入提示）",
@@ -149,16 +138,15 @@ const zhCN: LangPack = {
     "notification.test.system": "测试系统通知",
     "notification.test.all": "测试全部",
 
-    // ====== Vosk 语音识别 ======
     "vosk.title": "语音识别 (Vosk)",
-    "vosk.checking": "检测中…",
+    "vosk.checking": "检测中...",
     "vosk.found": "模型已就绪",
     "vosk.notFound": "模型未检测到",
     "vosk.error": "无法检测模型状态",
     "vosk.stopRecording": "停止录音",
-    "vosk.recognizing": "识别中…",
+    "vosk.recognizing": "识别中...",
     "vosk.test": "测试识别",
-    "vosk.recording": "录音中…",
+    "vosk.recording": "录音中...",
     "vosk.result": "识别结果：{text}",
     "vosk.micError": "无法访问麦克风: {msg}",
     "vosk.noAudioData": "未捕获到音频数据，请确认麦克风权限已授予",
@@ -167,7 +155,6 @@ const zhCN: LangPack = {
     "vosk.downloadHint": "下载 vosk-model-small-cn-0.22（约 42MB）并解压，然后选择模型目录。",
     "vosk.downloadUrl": "下载地址：",
 
-    // ====== Prompt 设置 ======
     "prompt.title": "Prompt 覆盖",
     "prompt.desc": "查看和自定义注入到大模型的提示词。默认显示的是当前内置值（灰色，不可直接编辑）。\n点击 [编辑] 按钮后可以修改，修改内容将替代默认提示词注入。\n点击 [还原默认] 可恢复到内置原始值。",
     "prompt.search": "搜索提示词...（名称或 key）",
@@ -181,7 +168,6 @@ const zhCN: LangPack = {
     "prompt.category.plan": "Plan",
     "prompt.category.tool": "Tool",
 
-    // ====== 语言设置 ======
     "language.title": "语言 / Language",
     "language.desc": "选择界面显示语言 / Choose your preferred language",
     "language.zh-CN": "中文",
@@ -189,10 +175,8 @@ const zhCN: LangPack = {
     "language.en-US": "English",
     "language.en-US.desc": "English UI",
 
-    // ====== 规则行 ======
     "rule.name.placeholder": "Rule 名称",
 
-    // ====== Chat / Tool labels ======
     "chat.tool.Bash": "执行命令",
     "chat.tool.ReadFile": "读取文件",
     "chat.tool.EditFile": "编辑文件",
@@ -208,13 +192,12 @@ const zhCN: LangPack = {
     "chat.agentError": "Error",
     "chat.agentConnecting": "Connecting",
     "chat.queue": "排队中...",
-    "chat.rbacHint": "Settings → RBAC 管理",
+    "chat.rbacHint": "Settings -> RBAC 管理",
     "chat.emptyModels": "请在 Settings > Models 中添加",
     "chat.inputPlaceholder": "输入消息，Enter 发送...",
     "chat.steerPlaceholder": "输入补充提示词，Enter 选择排队/注入 ...",
     "mention.noMatch": "没有匹配的插件",
 
-    // ====== FileTree ======
     "filetree.new": "新建",
     "filetree.newFile": "新建文件",
     "filetree.newFolder": "新建文件夹",
@@ -236,7 +219,7 @@ const zhCN: LangPack = {
     "filetree.rootTitle": "点击展开/收起，右键更多操作",
     "filetree.searchPlaceholder": "搜索文件/文件夹...",
     "filetree.noRecent": "无最近项目",
-    "filetree.openProject": "📂 Open Project...",
+    "filetree.openProject": "Open Project...",
     "filetree.noMatch": "无匹配结果",
     "filetree.noWorkspace": "未打开工作区",
     "filetree.cutLabel": "已剪切: ",
@@ -244,31 +227,29 @@ const zhCN: LangPack = {
     "filetree.browserFollowOn": "浏览器跟随已开启：Agent 使用浏览器时自动打开标签页",
     "filetree.browserFollowOff": "浏览器跟随已关闭：点击开启",
 
-    // ====== Chain ======
     "chain.executing": "执行中...",
     "chain.expand": "展开 Chain 面板",
     "chain.collapse": "收起 Chain 面板",
     "chain.placeholder": "输入你的目标描述，AI 将自动拆解为任务列表...",
     "chain.taskCount": "{n} 个任务",
-    "chain.taskCountWithExec": "{n} 个任务 · 执行中",
+    "chain.taskCountWithExec": "{n} 个任务 . 执行中",
     "chain.title": "Chain",
     "chain.collapsed": "Chain (已收起)",
     "chain.start": "开始链式执行",
     "chain.aiSplit": "AI 拆解任务",
-    "chain.aiSplitBtn": "🤖 AI 拆解",
+    "chain.aiSplitBtn": "AI 拆解",
     "chain.executingProgress": "执行中 {current}/{total}",
     "chain.tasks": "{n} 个任务",
-    "chain.executingWithTasks": "{n} 个任务 · 执行中",
+    "chain.executingWithTasks": "{n} 个任务 . 执行中",
     "chain.noName": "未命名任务",
     "chain.generateDesc": "生成描述",
     "chain.bulkGenerate": "AI 批量拆解任务",
-    "chain.taskPoints": "{n} 个任务点",
-    "chain.supplementInfo": "补充信息（先发给 LLM，再执行各任务计划）：",
     "chain.bulkGoalPlaceholder": "描述你的目标...",
     "chain.addTask": "+ 添加任务",
+    "chain.taskPoints": "{n} 个任务点",
+    "chain.supplementInfo": "补充信息（先发给 LLM，再执行各任务计划）：",
 
-    // ====== Clean Panel ======
-    "clean.skills": "技能",
+    "clean.skills": "插件",
     "clean.automation": "自动化",
     "clean.projects": "项目",
     "clean.sessions": "会话",
@@ -279,7 +260,6 @@ const zhCN: LangPack = {
     "clean.noSessions": "暂无会话",
     "clean.pinned": "已置顶",
 
-    // ====== Auto / Schedule ======
     "auto.day.sun": "日",
     "auto.day.mon": "一",
     "auto.day.tue": "二",
@@ -287,7 +267,7 @@ const zhCN: LangPack = {
     "auto.day.thu": "四",
     "auto.day.fri": "五",
     "auto.day.sat": "六",
-    "auto.once": "单次 — {time}",
+    "auto.once": "单次 - {time}",
     "auto.daily": "每天 {times}",
     "auto.notSet": "未设置",
     "auto.unknown": "未知",
@@ -310,7 +290,6 @@ const zhCN: LangPack = {
     "auto.fast": "5s (快)",
     "auto.slow": "120s (慢)",
 
-    // ====== Session ======
     "session.today": "今天",
     "session.yesterday": "昨天",
     "session.last7days": "最近7天",
@@ -321,13 +300,13 @@ const zhCN: LangPack = {
     "session.creating": "创建中...",
     "session.newChat": "+ 新建对话",
     "session.compactMode": "上下文压缩模式",
+    "session.empty": "暂无会话",
+    "session.confirmDelete": "确定删除此对话？",
+    "session.title": "对话历史",
     "session.compressionAsync": "异步",
     "session.compressionSync": "同步",
     "session.compressionManual": "手动",
-    "session.empty": "暂无会话",
-    "session.confirmDelete": "确定删除此对话？",
 
-    // ====== Plan ======
     "plan.risk.low": "低",
     "plan.risk.medium": "中",
     "plan.risk.high": "高",
@@ -340,50 +319,33 @@ const zhCN: LangPack = {
     "plan.stop": "停止",
     "plan.thoughtProcess": "思考过程",
     "plan.dependencies": "依赖：",
-    "plan.allCompleted": "✓ 全部步骤已完成",
-    "plan.someFailed": "✗ 部分步骤失败，请查看详情并手动处理",
+    "plan.allCompleted": "全部步骤已完成",
+    "plan.someFailed": "部分步骤失败，请查看详情并手动处理",
 
-    // ====== Tool Call ======
     "toolcall.approve": "批准",
     "toolcall.reject": "拒绝",
     "toolcall.approving": "批准中...",
     "toolcall.viewDiff": "查看 Diff",
+    "toolcall.count": "{n} 个工具调用",
 
-    // ====== Explore ======
     "explore.summary": "探索摘要",
     "explore.filesFound": "找到的文件",
     "explore.snippets": "代码片段",
-
-    // ====== Explored ======
     "explored.viewDiff": "查看差异",
 
-    // ====== Create Project ======
     "createProject.title": "创建项目",
 
-    // ====== Clean Right ======
-    "cleanRight.executing": "● 执行中",
+    "cleanRight.executing": "执行中",
 
-    // ====== Tool Call ======
-    "toolcall.count": "{n} 个工具调用",
-
-    // ====== File menu ======
     "filemenu.recentProjects": "最近的项目",
     "filemenu.newProject": "新建项目",
     "filemenu.openProject": "打开项目",
     "filemenu.quit": "退出",
 
-    // ====== Session ======
-    "session.title": "对话历史",
-
-    // ====== Preview ======
     "preview.notSupported": "当前文件不支持预览（支持 .html / .md）",
     "preview.noFile": "无活动文件",
     "preview.openFileHint": "请在编辑器中打开 .html 或 .md 文件",
 
-    // ====== Settings nav ======
-    "settings.nav.plugins": "Plugins",
-
-    // ====== RBAC ======
     "rbac.title": "工具权限 (RBAC)",
     "rbac.desc": "为 Agent 模式配置不同角色的工具权限。内置角色不可删除但可修改工具列表。\n创建自定义角色后可在 Chat 面板底部切换。",
     "rbac.category.file": "文件操作",
@@ -406,7 +368,7 @@ const zhCN: LangPack = {
     "rbac.deselectAll": "全部取消",
     "rbac.selectAll": "全选",
     "rbac.deselect": "取消",
-    "rbac.confirmDelete": "确定删除角色 \"{name}\"？",
+    "rbac.confirmDelete": "确定删除角色 {name}？",
     "rbac.confirmReset": "将重置所有角色为内置默认值，确定继续？",
   },
 };

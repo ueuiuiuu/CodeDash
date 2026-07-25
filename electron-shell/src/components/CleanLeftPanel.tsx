@@ -1,12 +1,8 @@
 import { useT } from "../i18n";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
-import {
-  getRecentProjects,
-  removeRecentProject,
-  type RecentProject,
-} from "../store/projects";
 import { agent } from "../store/agent";
 import ProjectTypeBadge from "./ProjectTypeBadge";
+import { getRecentProjects, removeRecentProject } from "../store/projects";
 
 type SessionItem = {
   id: string;
@@ -80,12 +76,10 @@ export default function CleanLeftPanel({
   // 有链任务的会话（自动化触发的待执行会话）
   const [chainPendingSet, setChainPendingSet] = useState<Set<string>>(new Set());
 
-  // 分割线拖拽
   const [dividerY, setDividerY] = useState(50); // 百分比, 上方项目区高度
   const dividerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
 
-  // 会话列表滚动容器 ref —— 在 loadSessions 刷新数据时保持滚动位置
   const sessionListRef = useRef<HTMLDivElement>(null);
   const sessionScrollTopRef = useRef(0);
 
@@ -333,8 +327,8 @@ export default function CleanLeftPanel({
 
   const handleOpenProject = useCallback(async (e: React.MouseEvent, p: RecentProject) => {
     e.stopPropagation();
-    if (p.path === workspaceRoot) return; // 已经是当前项目
-    try {
+      if (p.path === workspaceRoot) return; // 已经是当前项目
+      try {
       await onOpenProject(p.path);
     } catch (err) {
       console.error("打开项目失败:", err);
@@ -343,7 +337,7 @@ export default function CleanLeftPanel({
 
   return (
     <div className="clean-left-panel">
-      {/* 自动化错误提示 */}
+      {/* 自动化错误提示*/}
       {autoError && (
         <div
           style={{
@@ -391,10 +385,6 @@ export default function CleanLeftPanel({
         <button className="clean-nav-btn" onClick={onAutomation}>
           <span className="clean-nav-icon">⏱</span>
           <span>{t("clean.automation")}</span>
-        </button>
-        <button className="clean-nav-btn" onClick={() => {}}>
-          <span className="clean-nav-icon">📁</span>
-          <span>{t("clean.projects")}</span>
         </button>
       </div>
 
@@ -557,8 +547,7 @@ export default function CleanLeftPanel({
                         onClick={(e) => { e.stopPropagation(); startRename(s); }}
                         className="clean-session-menu-item"
                       >
-                        重命名
-                      </button>
+                        重命名                      </button>
                     </div>
                   )}
                 </div>

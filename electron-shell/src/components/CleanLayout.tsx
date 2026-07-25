@@ -10,7 +10,7 @@ import SessionPanel from "./SessionPanel";
 import { ErrorBoundary } from "./ErrorBoundary";
 import type { ToolDiff } from "../store/agent";
 
-type CleanCenterView = "chat" | "settings" | "skills" | "automation";
+type CleanCenterView = "chat" | "settings" | "skills" | "automation" | "plugins";
 
 type FileViewState = {
   path: string;
@@ -67,6 +67,7 @@ type Props = {
 };
 
 export default function CleanLayout(props: Props) {
+  const t = useT();
   const {
     workspaceRoot,
     currentSessionId,
@@ -285,7 +286,7 @@ export default function CleanLayout(props: Props) {
 
             {/* 中栏: 聊天 / 设置 */}
             <Panel defaultSize={rightOpen ? 48 : 80} minSize={30}>
-              {centerView === "settings" || centerView === "skills" ? (
+              {centerView === "settings" || centerView === "skills" || centerView === "plugins" ? (
                 <ErrorBoundary><SettingsPanel onClose={onCloseSettings} /></ErrorBoundary>
               ) : centerView === "automation" ? (
                 <ErrorBoundary><AutoPanel workspaceRoot={workspaceRoot} currentSessionId={currentSessionId} onClose={onCloseAutomation} /></ErrorBoundary>
