@@ -163,6 +163,8 @@ export type Session = {
   updatedAt: number;
   /** 压缩模式: async=分层+后台摘要+四级级联, sync=全Hot+90%阻塞压缩, manual=手动(滑动窗口+save_memory+项目记忆) */
   compressionMode?: "async" | "sync" | "manual";
+  /** 上次运行时的上下文 token 估算（持久化供 UI 显示） */
+  lastCtxTokens?: number;
 };
 
 // --- 流事件 ---

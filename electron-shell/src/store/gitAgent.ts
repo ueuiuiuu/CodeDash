@@ -84,7 +84,7 @@ export const gitAgentStore = {
       try {
         // 验证 session 仍有效
         await agent.switchSession(sessionId);
-        const history = await agent.getSessionHistory(sessionId);
+        const { history } = await agent.getSessionHistory(sessionId);
         const messages: GitAgentMessage[] = [];
         for (const msg of history) {
           if (msg.role === "user" || msg.role === "assistant") {

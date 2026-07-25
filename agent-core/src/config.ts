@@ -42,6 +42,8 @@ type PersistedConfig = {
     enabled?: boolean;
     systemPrompt?: string;
   }>;
+  contextMaxTokens?: number;
+  contextHotWindowTurns?: number;
 };
 
 /** 从磁盘加载 Skills/Rules 配置 */
@@ -56,6 +58,8 @@ export function loadConfig(): void {
     if (saved.rulesEnabled !== undefined) config.rules.enabled = saved.rulesEnabled;
     if (saved.ruleItems !== undefined && Array.isArray(saved.ruleItems)) config.rules.items = saved.ruleItems;
     if (saved.mcpServers !== undefined && Array.isArray(saved.mcpServers)) config.mcp.servers = saved.mcpServers;
+    if (saved.contextMaxTokens !== undefined) config.context.maxTokens = saved.contextMaxTokens;
+    if (saved.contextHotWindowTurns !== undefined) config.context.hotWindowTurns = saved.contextHotWindowTurns;
   } catch {
     // 文件损坏或不存在，使用默认值
   }
@@ -94,6 +98,8 @@ export function saveConfig(): void {
       rulesEnabled: config.rules.enabled,
       ruleItems: config.rules.items,
       mcpServers: config.mcp.servers,
+      contextMaxTokens: config.context.maxTokens,
+      contextHotWindowTurns: config.context.hotWindowTurns,
     };
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(data, null, 2), "utf-8");
   } catch {

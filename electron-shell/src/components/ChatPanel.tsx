@@ -310,6 +310,8 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const sessionMessagesCache = useRef<Map<string, { messages: ChatMessage[]; stream: StreamState | null; sending: boolean; ctxUsage: { currentTokens: number; maxTokens: number } | null }>>(new Map());
   const streamRef = useRef<StreamState | null>(null);
   const sendingRef = useRef(false);
+  const ctxMaxTokensRef = useRef(128000); // 初始化时从 config/get 获取，默认 128k
+  useEffect(() => { agent.getConfig().then((c: any) => { if (c?.context?.maxTokens) ctxMaxTokensRef.current = c.context.maxTokens; }).catch(() => {}); }, []);
   // 追踪上一次的 sessionId，用于切换时保存旧 session 的消息
   const prevSessionIdRef = useRef<string | undefined>(currentSessionId);
   const [input, setInput] = useState("");
@@ -807,7 +809,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
 
   async function loadHistory(sessionId: string) {
     try {
-      const history = await agent.getSessionHistory(sessionId);
+      const result = await agent.getSessionHistory(sessionId);
+      const history = result.history;
+      const persistedTokens = result.ctxTokens;
       if (!history || history.length === 0) return;
       const msgs: ChatMessage[] = [];
       for (const item of history) {
@@ -842,6 +846,19 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       }
       if (msgs.length > 0) {
         setMessages(msgs);
+        if (persistedTokens) {
+          // 后端持久化的精确值
+          setCtxUsage({ currentTokens: persistedTokens, maxTokens: ctxMaxTokensRef.current });
+        } else {
+          // 粗略估算
+          let tokens = 0;
+          for (const m of msgs) {
+            for (const b of m.blocks) {
+              if (b.type === "text") tokens += Math.ceil(b.content.length / 3.5);
+            }
+          }
+          setCtxUsage({ currentTokens: tokens, maxTokens: ctxMaxTokensRef.current });
+        }
       }
 
       // 从磁盘恢复 todos

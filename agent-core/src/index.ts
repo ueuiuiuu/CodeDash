@@ -255,8 +255,8 @@ server.on("session/active", async (params) => {
 server.on("session/history", async (params) => {
   const p = params as { sessionId: string } | null;
   if (!p?.sessionId) return { error: "sessionId required" };
-  const history = agent.getSessionHistory(p.sessionId);
-  return { history };
+  const result = agent.getSessionHistory(p.sessionId);
+  return { history: result.history, ctxTokens: result.ctxTokens };
 });
 
 // session/fork — Fork 会话到指定 turn，创建新分支

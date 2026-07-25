@@ -1131,19 +1131,22 @@ export class MainAgent {
   }
 
   /** 获取会话历史消息 */
-  getSessionHistory(sessionId: string): any[] {
+  getSessionHistory(sessionId: string): { history: any[]; ctxTokens: number | undefined } {
     const session = this.#store.load(sessionId);
-    if (!session) return [];
-    return session.turns.flatMap((turn) =>
-      turn.messages
-        .filter((m) => m.role === "user" || m.role === "assistant")
-        .map((m) => ({
-          role: m.role,
-          content: m.content,
-          tool_calls: m.tool_calls ?? null,
-          timestamp: turn.timestamp,
-        }))
-    );
+    if (!session) return { history: [], ctxTokens: undefined };
+    return {
+      history: session.turns.flatMap((turn) =>
+        turn.messages
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .map((m) => ({
+            role: m.role,
+            content: m.content,
+            tool_calls: m.tool_calls ?? null,
+            timestamp: turn.timestamp,
+          }))
+      ),
+      ctxTokens: session.lastCtxTokens,
+    };
   }
 
   /** Fork 会话：复制截止到指定 turn 的历史到新会话 */
@@ -1661,6 +1664,7 @@ export class MainAgent {
     sess.transition("done");
 
     // 7. 持久化
+    (sess.session as Session).lastCtxTokens = buildResult.totalTokens;
     this.#store.save(sess.session);
     this.#store.saveIndexes(
       sess.session.id,

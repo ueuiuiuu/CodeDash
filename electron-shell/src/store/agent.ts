@@ -746,9 +746,9 @@ export const agent = {
   },
 
   /** 获取会话历史消息 */
-  async getSessionHistory(sessionId: string): Promise<any[]> {
+  async getSessionHistory(sessionId: string): Promise<{ history: any[]; ctxTokens?: number }> {
     const result = (await this.request("session/history", { sessionId })) as any;
-    return result.history ?? [];
+    return { history: result.history ?? [], ctxTokens: result.ctxTokens };
   },
 
   /** Fork 会话：复制截止到指定 turn 的历史到新会话 */
