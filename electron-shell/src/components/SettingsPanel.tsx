@@ -58,6 +58,7 @@ type SavedConfig = {
   hotWindowTurns: number;
   warmWindowTurns: number;
   chatRenderWindowSize: number;
+  maxMessagesMemory: number;
   maxTokens: number;
   targetTokens: number;
   skillsEnabled: boolean;
@@ -113,6 +114,7 @@ function getDefaultSettings(): SavedConfig {
     hotWindowTurns: 8,
     warmWindowTurns: 12,
     chatRenderWindowSize: 8,
+    maxMessagesMemory: 200,
     maxTokens: 128000,
     targetTokens: 80000,
     skillsEnabled: false,
@@ -278,8 +280,12 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
   const [hotWindowTurns, setHotWindowTurns] = useState(8);
   const [warmWindowTurns, setWarmWindowTurns] = useState(12);
   const [chatRenderWindowSize, setChatRenderWindowSize] = useState(8);
+  const [maxMessagesMemory, setMaxMessagesMemory] = useState(200);
   const [maxTokens, setMaxTokens] = useState(128000);
   const [targetTokens, setTargetTokens] = useState(80000);
+
+  // 调试
+  const [debugShowLLMBody, setDebugShowLLMBody] = useState(false);
 
   // 自定义模型列表
   const [modelConfigs, setModelConfigs] = useState<ModelConfig[]>([]);
@@ -401,6 +407,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       setHotWindowTurns(saved.hotWindowTurns ?? 8);
       setWarmWindowTurns(saved.warmWindowTurns ?? 12);
       setChatRenderWindowSize(saved.chatRenderWindowSize ?? 8);
+      setMaxMessagesMemory(saved.maxMessagesMemory ?? 200);
       setMaxTokens(saved.maxTokens ?? 128000);
       setTargetTokens(saved.targetTokens ?? 80000);
       setModelConfigs(getModels());
@@ -685,6 +692,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       hotWindowTurns,
       warmWindowTurns,
       chatRenderWindowSize,
+      maxMessagesMemory,
       maxTokens,
       targetTokens,
       skillsEnabled,
@@ -735,6 +743,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
           workspaceRoot: item.scope === "project" ? wsRoot : item.workspaceRoot,
         })),
         promptOverrides,
+        debugShowLLMBody,
       });
     } catch (e) {
       setStatus("agent-core config/set failed: " + (e instanceof Error ? e.message : String(e)));
@@ -986,6 +995,18 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
               <span>{t("context.renderWindow")}</span>
               <input type="number" min={4} max={50} value={chatRenderWindowSize} onChange={(e) => setChatRenderWindowSize(Number(e.target.value))} />
               <span className="field-hint">{t("context.hint.renderWindow")}</span>
+            </label>
+            <div className="settings-divider" />
+            <label className="settings-field">
+              <span>{t("context.maxMessagesMemory")}</span>
+              <input type="number" min={50} max={2000} step={50} value={maxMessagesMemory} onChange={(e) => setMaxMessagesMemory(Number(e.target.value))} />
+              <span className="field-hint">{t("context.hint.maxMessagesMemory")}</span>
+            </label>
+            <div className="settings-divider" />
+            <label className="settings-field">
+              <span>{t("context.debugShowLLMBody")}</span>
+              <input type="checkbox" checked={debugShowLLMBody} onChange={(e) => setDebugShowLLMBody(e.target.checked)} />
+              <span className="field-hint">{t("context.hint.debugShowLLMBody")}</span>
             </label>
             <label className="settings-field">
               <span>{t("context.maxTokens")}</span>

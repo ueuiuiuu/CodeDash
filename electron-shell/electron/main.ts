@@ -14,6 +14,7 @@ import { app, BrowserWindow, BrowserView, ipcMain, dialog, session, Notification
 import { spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import os from "node:os";
 import { AgentBridge } from "./agent-bridge";
 import { gitService } from "./git-service";
@@ -58,17 +59,20 @@ async function spawnPtyForWindow(winId: string, cwd: string) {
 }
 
 // --- 目录扫描 ---
-function scanDir(dirPath: string): any[] {
+async function scanDir(dirPath: string): Promise<any[]> {
   try {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    return entries
-      .filter(e => !e.name.startsWith(".") && e.name !== "node_modules")
-      .map(e => ({
+    const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    const result: any[] = [];
+    for (const e of entries) {
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      result.push({
         name: e.name,
         path: path.join(dirPath, e.name).replace(/\\/g, "/"),
         isDir: e.isDirectory(),
-        children: e.isDirectory() ? scanDir(path.join(dirPath, e.name)) : undefined,
-      }));
+        children: e.isDirectory() ? await scanDir(path.join(dirPath, e.name)) : undefined,
+      });
+    }
+    return result;
   } catch {
     return [];
   }
@@ -80,7 +84,7 @@ function registerHostHandlers(bridge: AgentBridge) {
   // file/read — 读取文件
   bridge.onHostRequest("file/read", async (params: any) => {
     try {
-      const content = fs.readFileSync(params.path, "utf-8");
+      const content = await fsp.readFile(params.path, "utf-8");
       return { content };
     } catch (err: any) {
       throw new Error(`Cannot read ${params.path}: ${err.message}`);
@@ -91,10 +95,8 @@ function registerHostHandlers(bridge: AgentBridge) {
   bridge.onHostRequest("file/write", async (params: any) => {
     try {
       const dir = path.dirname(params.path);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      fs.writeFileSync(params.path, params.content, "utf-8");
+      try { await fsp.access(dir); } catch { await fsp.mkdir(dir, { recursive: true }); }
+      await fsp.writeFile(params.path, params.content, "utf-8");
       process.stderr.write(`[main] Wrote ${params.content.length} bytes to ${params.path}\n`);
       return { success: true, path: params.path, bytes: params.content.length };
     } catch (err: any) {
@@ -102,8 +104,8 @@ function registerHostHandlers(bridge: AgentBridge) {
       const isPerm = code === "EACCES" || code === "EPERM";
       let message = err.message;
       if (isPerm) {
-        const os = await import("node:os");
-        message = `${message}\nThe directory may be read-only (e.g. Docker read-only mount). Writable temp: ${os.tmpdir()}`;
+        const tmp = await import("node:os");
+        message = `${message}\nThe directory may be read-only (e.g. Docker read-only mount). Writable temp: ${tmp.tmpdir()}`;
       }
       process.stderr.write(`[main] Write FAILED ${params.path}: ${message}\n`);
       return { success: false, error: message, code };
@@ -113,12 +115,10 @@ function registerHostHandlers(bridge: AgentBridge) {
   // file/exists — 检查文件存在
   bridge.onHostRequest("file/exists", async (params: any) => {
     try {
-      const exists = fs.existsSync(params.path);
-      if (!exists) return { exists: false };
-      const stat = fs.statSync(params.path);
+      const stat = await fsp.stat(params.path);
       return { exists: true, isDirectory: stat.isDirectory() };
-    } catch (err: any) {
-      return { exists: false, error: err.message };
+    } catch {
+      return { exists: false };
     }
   });
 
@@ -131,7 +131,7 @@ function registerHostHandlers(bridge: AgentBridge) {
       return { output: output.slice(0, 10000) || "(no matches)" };
     } catch {
       // Node.js 回退
-      const results = searchFiles(searchPath, new RegExp(pattern, "g" + (multiline ? "s" : "")), include);
+      const results = await searchFiles(searchPath, new RegExp(pattern, "g" + (multiline ? "s" : "")), include);
       return { output: results.slice(0, 10000) || "(no matches)" };
     }
   });
@@ -142,7 +142,7 @@ function registerHostHandlers(bridge: AgentBridge) {
     const normalized = pattern.startsWith("**/") ? pattern : `**/${pattern}`;
     const regex = globToRegex(normalized);
     const results: string[] = [];
-    walkFiles(dir, dir, regex, results);
+    await walkFiles(dir, dir, regex, results);
     return { files: results.sort() };
   });
 
@@ -978,17 +978,17 @@ function runRg(pattern: string, searchPath: string, opts: { include?: string; mu
 }
 
 // --- Node.js 文件搜索回退 ---
-function searchFiles(dir: string, regex: RegExp, include?: string): string {
+async function searchFiles(dir: string, regex: RegExp, include?: string): Promise<string> {
   const results: string[] = [];
 
   // 处理文件路径：直接搜索单个文件
   try {
-    const stat = fs.statSync(dir);
+    const stat = await fsp.stat(dir);
     if (stat.isFile()) {
       // 单文件搜索
       if (include && !matchGlob(path.basename(dir), include)) return "";
       try {
-        const content = fs.readFileSync(dir, "utf-8");
+        const content = await fsp.readFile(dir, "utf-8");
         let match: RegExpExecArray | null;
         regex.lastIndex = 0;
         while ((match = regex.exec(content)) !== null) {
@@ -1002,17 +1002,17 @@ function searchFiles(dir: string, regex: RegExp, include?: string): string {
 
   // 目录搜索
   let entries: fs.Dirent[];
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return ""; }
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return ""; }
   for (const entry of entries) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      const sub = searchFiles(fullPath, regex, include);
+      const sub = await searchFiles(fullPath, regex, include);
       if (sub) results.push(sub);
     } else if (entry.isFile()) {
       if (include && !matchGlob(entry.name, include)) continue;
       try {
-        const content = fs.readFileSync(fullPath, "utf-8");
+        const content = await fsp.readFile(fullPath, "utf-8");
         let match: RegExpExecArray | null;
         regex.lastIndex = 0;
         while ((match = regex.exec(content)) !== null) {
@@ -1041,15 +1041,15 @@ function globToRegex(pattern: string): RegExp {
   return new RegExp(regex);
 }
 
-function walkFiles(base: string, current: string, regex: RegExp, results: string[]): void {
+async function walkFiles(base: string, current: string, regex: RegExp, results: string[]): Promise<void> {
   let entries: fs.Dirent[];
-  try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch { return; }
+  try { entries = await fsp.readdir(current, { withFileTypes: true }); } catch { return; }
   for (const entry of entries) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
     const fullPath = path.join(current, entry.name);
     const relative = path.relative(base, fullPath).replace(/\\/g, "/");
     if (entry.isDirectory()) {
-      walkFiles(base, fullPath, regex, results);
+      await walkFiles(base, fullPath, regex, results);
     } else if (entry.isFile()) {
       if (regex.test(relative)) results.push(relative);
     }
@@ -1394,9 +1394,14 @@ function createWindow() {
   // 注册 Git IPC 处理器
   registerGitHandlers();
 
-  // 转发 agent-core 通知给渲染进程
+  // 转发 agent-core 通知给渲染进程（渲染进程崩溃后静默丢弃）
   agentBridge.on("notification", (method, params) => {
-    mainWindow?.webContents.send("agent:notification", { method, params });
+    if (!mainWindow || mainWindow.webContents.isDestroyed()) return;
+    try {
+      mainWindow.webContents.send("agent:notification", { method, params });
+    } catch {
+      // 渲染进程已崩溃，停止转发
+    }
   });
 
   // --- IPC handlers ---
@@ -1418,7 +1423,7 @@ function createWindow() {
 
   // dir:scan — 扫描目录返回文件树
   ipcMain.handle("dir:scan", async (_event, dirPath: string) => {
-    return scanDir(dirPath);
+    return await scanDir(dirPath);
   });
 
   // project:readConfig — 读取 .udash/project.json

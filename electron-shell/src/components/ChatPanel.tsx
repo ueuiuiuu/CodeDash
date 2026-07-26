@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Fra
 import { flushSync } from "react-dom";
 import {
   agent,
+  onLLMRequestBody,
   type StreamState,
   type StreamBlock,
   type ToolCallState,
@@ -303,6 +304,13 @@ function ApprovalCard({
   );
 }
 
+// ---- LRU 内存裁剪：防止渲染进程 OOM ----
+const MAX_CACHED_SESSIONS = 5;
+function trimMessages(msgs: ChatMessage[], maxMessagesMemory: number): ChatMessage[] {
+  if (msgs.length <= maxMessagesMemory) return msgs;
+  return msgs.slice(msgs.length - maxMessagesMemory);
+}
+
 export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow }: Props) {
   const t = useT();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -451,6 +459,13 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       return raw ? (JSON.parse(raw).chatRenderWindowSize ?? 8) : 8;
     } catch { return 8; }
   });
+  /** 渲染进程内存中保留的最大消息数（LRU 裁剪） */
+  const [maxMessagesMemory, setMaxMessagesMemory] = useState(() => {
+    try {
+      const raw = localStorage.getItem("udash_settings");
+      return raw ? (JSON.parse(raw).maxMessagesMemory ?? 200) : 200;
+    } catch { return 200; }
+  });
   /** 当前页码：0 = 最新页，totalPages-1 = 最早页 */
   const [currentPage, setCurrentPage] = useState(0);
   /** 页面切换过渡中（模糊状态） */
@@ -500,10 +515,27 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const modelDropdownRef = useRef<HTMLDivElement>(null);
   const onRefreshTreeRef = useRef(onRefreshTree);
   const messagesRef = useRef(messages);
+  const maxMessagesMemoryRef = useRef(maxMessagesMemory);
   const agentModeRef = useRef(agentMode);
   useEffect(() => { messagesRef.current = messages; });
+  useEffect(() => { maxMessagesMemoryRef.current = maxMessagesMemory; }, [maxMessagesMemory]);
+  // LRU 裁剪：非发送中且消息超过上限时自动丢弃最旧消息，防止渲染进程 OOM
+  useEffect(() => {
+    if (messages.length > maxMessagesMemory && !sending) {
+      setMessages((prev) => trimMessages(prev, maxMessagesMemory));
+    }
+  }, [messages.length, sending, maxMessagesMemory]);
   useEffect(() => { streamRef.current = currentStream; });
   useEffect(() => { sendingRef.current = sending; });
+  // 调试模式：接收 LLM 请求体
+  const [debugLLMBody, setDebugLLMBody] = useState<{ messages: any[]; tools: any[] } | null>(null);
+  const [showDebugModal, setShowDebugModal] = useState(false);
+  useEffect(() => {
+    return onLLMRequestBody((body) => {
+      setDebugLLMBody(body);
+      setShowDebugModal(true);
+    });
+  }, []);
   useEffect(() => { agentModeRef.current = agentMode; }, [agentMode]);
   useEffect(() => {
     onRefreshTreeRef.current = onRefreshTree;
@@ -647,12 +679,18 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
    // 切换前：保存当前 session 的消息到内存缓存
    const prevId = prevSessionIdRef.current;
    if (prevId && messagesRef.current.length > 0) {
+     // 存入前裁剪，避免缓存撑爆内存
      sessionMessagesCache.current.set(prevId, {
-       messages: messagesRef.current,
+       messages: trimMessages(messagesRef.current, maxMessagesMemoryRef.current),
        stream: streamRef.current,
        sending: sendingRef.current,
        ctxUsage,
      });
+     // 缓存上限驱逐：超过上限删除最旧的 session
+     if (sessionMessagesCache.current.size > MAX_CACHED_SESSIONS) {
+       const firstKey = sessionMessagesCache.current.keys().next().value;
+       if (firstKey) sessionMessagesCache.current.delete(firstKey);
+     }
    }
    prevSessionIdRef.current = currentSessionId;
 
@@ -689,6 +727,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       const raw = localStorage.getItem("udash_settings");
       windowSize = raw ? (JSON.parse(raw).chatRenderWindowSize ?? 8) : 8;
       setChatRenderWindowSize(windowSize);
+      setMaxMessagesMemory(raw ? (JSON.parse(raw).maxMessagesMemory ?? 200) : 200);
     } catch {}
     setCurrentPage(0);
     todoAnchorIdx.current = -1;
@@ -723,13 +762,15 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     } catch { /* ignore */ }
   }, [input, currentSessionId]);
 
-  // 监听 Settings 变更，重新读取纯前端配置（如 chatRenderWindowSize）
+  // 监听 Settings 变更，重新读取纯前端配置（如 chatRenderWindowSize、maxMessagesMemory）
   useEffect(() => {
     const handler = () => {
       try {
         const raw = localStorage.getItem("udash_settings");
         const size = raw ? (JSON.parse(raw).chatRenderWindowSize ?? 8) : 8;
+        const memLimit = raw ? (JSON.parse(raw).maxMessagesMemory ?? 200) : 200;
         setChatRenderWindowSize(size);
+        setMaxMessagesMemory(memLimit);
         setCurrentPage(0); // 窗口大小变了，回到最新页
       } catch {}
     };
@@ -845,7 +886,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         }
       }
       if (msgs.length > 0) {
-        setMessages(msgs);
+        setMessages(trimMessages(msgs, maxMessagesMemoryRef.current));
         if (persistedTokens) {
           // 后端持久化的精确值
           setCtxUsage({ currentTokens: persistedTokens, maxTokens: ctxMaxTokensRef.current });
@@ -1429,6 +1470,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
             notifyTaskComplete();
             setCurrentStream(null);
             setSending(false);
+            setMessages((prev) => trimMessages(prev, maxMessagesMemoryRef.current));
             onRefreshTreeRef.current?.();
           }
         }),
@@ -2093,6 +2135,27 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           Preview
         </button>
       </div>
+
+      {/* 调试 Modal：展示 LLM 请求体 */}
+      {showDebugModal && debugLLMBody && (
+        <div
+          style={{ position: "fixed", top: 0, left: 0, right: 0, bottom: 0, background: "rgba(0,0,0,0.7)", zIndex: 9999, display: "flex", alignItems: "center", justifyContent: "center" }}
+          onClick={() => setShowDebugModal(false)}
+        >
+          <div
+            style={{ background: "#1e1e2e", color: "#cdd6f4", borderRadius: 12, padding: 24, maxWidth: "90vw", maxHeight: "85vh", overflow: "auto", fontFamily: "monospace", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-all" }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
+              <strong>LLM Request Body</strong>
+              <button onClick={() => setShowDebugModal(false)} style={{ background: "none", border: "none", color: "#cdd6f4", cursor: "pointer", fontSize: 18 }}>✕</button>
+            </div>
+            <div>Messages: {debugLLMBody.messages.length} 条 | Tools: {debugLLMBody.tools.length} 个</div>
+            <hr style={{ borderColor: "#45475a", margin: "8px 0" }} />
+            <pre>{JSON.stringify(debugLLMBody, null, 2)}</pre>
+          </div>
+        </div>
+      )}
 
       {activeTab === "preview" ? (
       <PreviewPanel />

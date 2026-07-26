@@ -44,6 +44,7 @@ const electron = require("electron");
 const node_child_process = require("node:child_process");
 const path = require("node:path");
 const fs = require("node:fs");
+const fsp = require("node:fs/promises");
 const os = require("node:os");
 const node_events = require("node:events");
 const require$$0$1 = require("fs");
@@ -6204,15 +6205,20 @@ async function spawnPtyForWindow(winId, cwd) {
     return false;
   }
 }
-function scanDir(dirPath) {
+async function scanDir(dirPath) {
   try {
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    return entries.filter((e) => !e.name.startsWith(".") && e.name !== "node_modules").map((e) => ({
-      name: e.name,
-      path: path.join(dirPath, e.name).replace(/\\/g, "/"),
-      isDir: e.isDirectory(),
-      children: e.isDirectory() ? scanDir(path.join(dirPath, e.name)) : void 0
-    }));
+    const entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    const result = [];
+    for (const e of entries) {
+      if (e.name.startsWith(".") || e.name === "node_modules") continue;
+      result.push({
+        name: e.name,
+        path: path.join(dirPath, e.name).replace(/\\/g, "/"),
+        isDir: e.isDirectory(),
+        children: e.isDirectory() ? await scanDir(path.join(dirPath, e.name)) : void 0
+      });
+    }
+    return result;
   } catch {
     return [];
   }
@@ -6220,7 +6226,7 @@ function scanDir(dirPath) {
 function registerHostHandlers(bridge) {
   bridge.onHostRequest("file/read", async (params) => {
     try {
-      const content = fs.readFileSync(params.path, "utf-8");
+      const content = await fsp.readFile(params.path, "utf-8");
       return { content };
     } catch (err) {
       throw new Error(`Cannot read ${params.path}: ${err.message}`);
@@ -6229,10 +6235,12 @@ function registerHostHandlers(bridge) {
   bridge.onHostRequest("file/write", async (params) => {
     try {
       const dir = path.dirname(params.path);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
+      try {
+        await fsp.access(dir);
+      } catch {
+        await fsp.mkdir(dir, { recursive: true });
       }
-      fs.writeFileSync(params.path, params.content, "utf-8");
+      await fsp.writeFile(params.path, params.content, "utf-8");
       process.stderr.write(`[main] Wrote ${params.content.length} bytes to ${params.path}
 `);
       return { success: true, path: params.path, bytes: params.content.length };
@@ -6241,9 +6249,9 @@ function registerHostHandlers(bridge) {
       const isPerm = code === "EACCES" || code === "EPERM";
       let message = err.message;
       if (isPerm) {
-        const os2 = await import("node:os");
+        const tmp = await import("node:os");
         message = `${message}
-The directory may be read-only (e.g. Docker read-only mount). Writable temp: ${os2.tmpdir()}`;
+The directory may be read-only (e.g. Docker read-only mount). Writable temp: ${tmp.tmpdir()}`;
       }
       process.stderr.write(`[main] Write FAILED ${params.path}: ${message}
 `);
@@ -6252,12 +6260,10 @@ The directory may be read-only (e.g. Docker read-only mount). Writable temp: ${o
   });
   bridge.onHostRequest("file/exists", async (params) => {
     try {
-      const exists = fs.existsSync(params.path);
-      if (!exists) return { exists: false };
-      const stat = fs.statSync(params.path);
+      const stat = await fsp.stat(params.path);
       return { exists: true, isDirectory: stat.isDirectory() };
-    } catch (err) {
-      return { exists: false, error: err.message };
+    } catch {
+      return { exists: false };
     }
   });
   bridge.onHostRequest("grep/search", async (params) => {
@@ -6266,7 +6272,7 @@ The directory may be read-only (e.g. Docker read-only mount). Writable temp: ${o
       const output = await runRg(pattern, searchPath, { include, multiline });
       return { output: output.slice(0, 1e4) || "(no matches)" };
     } catch {
-      const results = searchFiles(searchPath, new RegExp(pattern, "g" + (multiline ? "s" : "")), include);
+      const results = await searchFiles(searchPath, new RegExp(pattern, "g" + (multiline ? "s" : "")), include);
       return { output: results.slice(0, 1e4) || "(no matches)" };
     }
   });
@@ -6275,7 +6281,7 @@ The directory may be read-only (e.g. Docker read-only mount). Writable temp: ${o
     const normalized = pattern.startsWith("**/") ? pattern : `**/${pattern}`;
     const regex = globToRegex(normalized);
     const results = [];
-    walkFiles(dir, dir, regex, results);
+    await walkFiles(dir, dir, regex, results);
     return { files: results.sort() };
   });
   bridge.onHostRequest("bash/exec", async (params) => {
@@ -6888,14 +6894,14 @@ function runRg(pattern, searchPath, opts) {
     proc.on("error", reject);
   });
 }
-function searchFiles(dir, regex, include) {
+async function searchFiles(dir, regex, include) {
   const results = [];
   try {
-    const stat = fs.statSync(dir);
+    const stat = await fsp.stat(dir);
     if (stat.isFile()) {
       if (include && !matchGlob(path.basename(dir), include)) return "";
       try {
-        const content = fs.readFileSync(dir, "utf-8");
+        const content = await fsp.readFile(dir, "utf-8");
         let match;
         regex.lastIndex = 0;
         while ((match = regex.exec(content)) !== null) {
@@ -6911,7 +6917,7 @@ function searchFiles(dir, regex, include) {
   }
   let entries;
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    entries = await fsp.readdir(dir, { withFileTypes: true });
   } catch {
     return "";
   }
@@ -6919,12 +6925,12 @@ function searchFiles(dir, regex, include) {
     if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
     const fullPath = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      const sub = searchFiles(fullPath, regex, include);
+      const sub = await searchFiles(fullPath, regex, include);
       if (sub) results.push(sub);
     } else if (entry.isFile()) {
       if (include && !matchGlob(entry.name, include)) continue;
       try {
-        const content = fs.readFileSync(fullPath, "utf-8");
+        const content = await fsp.readFile(fullPath, "utf-8");
         let match;
         regex.lastIndex = 0;
         while ((match = regex.exec(content)) !== null) {
@@ -6964,10 +6970,10 @@ function globToRegex(pattern) {
   regex += "$";
   return new RegExp(regex);
 }
-function walkFiles(base, current, regex, results) {
+async function walkFiles(base, current, regex, results) {
   let entries;
   try {
-    entries = fs.readdirSync(current, { withFileTypes: true });
+    entries = await fsp.readdir(current, { withFileTypes: true });
   } catch {
     return;
   }
@@ -6976,7 +6982,7 @@ function walkFiles(base, current, regex, results) {
     const fullPath = path.join(current, entry.name);
     const relative = path.relative(base, fullPath).replace(/\\/g, "/");
     if (entry.isDirectory()) {
-      walkFiles(base, fullPath, regex, results);
+      await walkFiles(base, fullPath, regex, results);
     } else if (entry.isFile()) {
       if (regex.test(relative)) results.push(relative);
     }
@@ -7236,7 +7242,11 @@ function createWindow() {
   registerHostHandlers(agentBridge);
   registerGitHandlers();
   agentBridge.on("notification", (method, params) => {
-    mainWindow == null ? void 0 : mainWindow.webContents.send("agent:notification", { method, params });
+    if (!mainWindow || mainWindow.webContents.isDestroyed()) return;
+    try {
+      mainWindow.webContents.send("agent:notification", { method, params });
+    } catch {
+    }
   });
   electron.ipcMain.handle("agent:request", async (_event, method, params) => {
     if (!agentBridge) throw new Error("Agent not started");
@@ -7250,7 +7260,7 @@ function createWindow() {
     return result.filePaths[0];
   });
   electron.ipcMain.handle("dir:scan", async (_event, dirPath) => {
-    return scanDir(dirPath);
+    return await scanDir(dirPath);
   });
   electron.ipcMain.handle("project:readConfig", async (_event, dirPath) => {
     try {

@@ -511,6 +511,7 @@ server.on("config/set", async (params) => {
       workspaceRoot?: string;
     }>;
     promptOverrides?: Record<string, { customValue: string | null }>;
+    debugShowLLMBody?: boolean;
   } | null;
   if (!p) return { error: "params required" };
   if (p.baseUrl !== undefined) config.llm.baseUrl = p.baseUrl;
@@ -539,6 +540,7 @@ server.on("config/set", async (params) => {
   if (p.rulesEnabled !== undefined) config.rules.enabled = p.rulesEnabled;
   if (p.ruleItems !== undefined) config.rules.items = p.ruleItems;
   if (p.promptOverrides !== undefined) config.promptOverrides = p.promptOverrides;
+  if (p.debugShowLLMBody !== undefined) config.debug.showLLMBody = p.debugShowLLMBody;
   // 持久化到磁盘
   saveConfig();
 
@@ -1127,6 +1129,32 @@ server.start();
 
 // 进程退出时清理 CodeIndexer 定时器
 process.on("exit", () => agent.shutdownCodeIndexer());
+
+// 全局未捕获异常兜底 — 防止进程因 EPIPE / 未捕获异常闪退
+process.on("uncaughtException", (err) => {
+  process.stderr.write(`[agent-core] FATAL uncaughtException: ${err.stack ?? err.message}\n`);
+  // 尝试最后一次通知主进程
+  try {
+    const msg = JSON.stringify({
+      jsonrpc: "2.0",
+      method: "agent/stream",
+      params: { type: "fatal", message: `Agent 发生内部错误: ${err.message}` },
+    });
+    process.stdout.write(msg + "\n");
+  } catch {
+    // 连通知都发不出，放弃
+  }
+  // 给主进程留一点时间接收通知，再退出
+  setTimeout(() => process.exit(1), 500);
+});
+
+process.on("unhandledRejection", (reason) => {
+  const msg = reason instanceof Error ? reason.stack ?? reason.message : String(reason);
+  process.stderr.write(`[agent-core] FATAL unhandledRejection: ${msg}\n`);
+  // 不要直接 exit — 让 uncaughtException 统一处理
+  // 抛出为 uncaughtException 以触发统一兜底逻辑
+  throw reason instanceof Error ? reason : new Error(msg);
+});
 
 // 初始化 host bridge，让工具可以反向调用主进程
 initHostBridge((method, params) => server.sendRequest(method, params));

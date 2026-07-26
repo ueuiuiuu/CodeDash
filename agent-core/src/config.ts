@@ -226,6 +226,12 @@ export const config = {
     writableRoot: path.join(os.tmpdir(), "udash-writable"),
   },
 
+  // 调试配置
+  debug: {
+    /** 发送 LLM 请求前，将完整 messages 推送到前端展示 */
+    showLLMBody: false,
+  },
+
   // 会话存储
   session: {
     dir: process.env.UDASH_SESSION_DIR ?? "./sessions",

@@ -128,16 +128,20 @@ export class ContextManager {
 
     // 4. 消息注入
     let totalTokens = estimateMessageTokens(messages);
-    const turnsToInject = this.#compressionMode === "sync"
-      ? allTurns  // 同步模式：全量注入
-      : recentTurns; // 异步/窗口模式：只用热窗口
+    // async 模式: 热窗口 + token 截断（有 recall + 压缩做后盾）
+    // sync 模式: 全量注入，不做截断（保持附加式前缀，确保 DeepSeek 缓存命中）
+    // manual 模式: 全量注入，token 截断
+    const turnsToInject = this.#compressionMode === "async"
+      ? recentTurns
+      : allTurns;
+    const skipTrim = this.#compressionMode === "sync";
 
     for (const turn of turnsToInject) {
       for (const msg of turn.messages) {
         messages.push(msg);
         totalTokens += estimateMessageTokens([msg]);
 
-        if (totalTokens > config.context.targetTokens) {
+        if (!skipTrim && totalTokens > config.context.targetTokens) {
           const trimmed = this.#trimToTarget(messages, totalTokens);
           totalTokens = estimateMessageTokens(trimmed);
           messages.length = 0;
@@ -145,7 +149,7 @@ export class ContextManager {
           break;
         }
       }
-      if (totalTokens > config.context.targetTokens) break;
+      if (!skipTrim && totalTokens > config.context.targetTokens) break;
     }
 
     // 5. 级联压缩检测 (异步模式)
@@ -158,22 +162,13 @@ export class ContextManager {
       );
     }
 
-    // 6. 同步模式：全 Hot 模式下达到 90% 触发阻塞压缩
-    if (
-      this.#compressionMode === "sync" &&
-      totalTokens > config.context.maxTokens * config.compression.syncHotThreshold
-    ) {
-      compressionTask = {
-        type: "full",
-        turns: allTurns,
-        ratio: config.compression.fullFallbackRatio,
-        preserveLast: config.compression.preserveLastTurns,
-      };
-    }
-    // 窗口模式：无任何压缩任务
+    // 窗口模式 / 同步模式：无压缩任务
 
     return {
-      messages: this.#trimToTarget(messages, totalTokens),
+      // sync 模式不截断，保持附加式前缀以命中 DeepSeek 缓存
+      messages: this.#compressionMode === "sync"
+        ? messages
+        : this.#trimToTarget(messages, totalTokens),
       totalTokens,
       compressionTask,
     };
@@ -302,27 +297,48 @@ export class ContextManager {
   }
 
   #trimToTarget(messages: Message[], currentTokens: number): Message[] {
-    let tokens = currentTokens;
-    const result: Message[] = [];
-    // 记录因截断被丢弃的 assistant(tool_calls) 中的 call id，
-    // 后续的 tool 消息如果引用这些 id 也必须丢弃，防止孤立的 tool 消息违反 API 配对约束。
-    const droppedCallIds = new Set<string>();
+    const target = config.context.targetTokens;
 
+    // 分离 system 与非 system 消息（system 始终保留）
+    const systemMsgs: Message[] = [];
+    const nonSystemMsgs: Message[] = [];
     for (const msg of messages) {
       if (msg.role === "system") {
-        result.push(msg);
-        continue;
+        systemMsgs.push(msg);
+      } else {
+        nonSystemMsgs.push(msg);
       }
-      if (tokens > config.context.targetTokens) {
-        tokens -= estimateMessageTokens([msg]);
-        if (msg.role === "assistant" && msg.tool_calls) {
-          for (const tc of msg.tool_calls) {
-            droppedCallIds.add(tc.id);
-          }
+    }
+
+    // 从尾部向前累加 token，直到超过预算 → 确定保留起始位置
+    const budget = target - estimateMessageTokens(systemMsgs);
+    let tailTokens = 0;
+    let keepFrom = nonSystemMsgs.length; // 默认全丢弃
+    for (let i = nonSystemMsgs.length - 1; i >= 0; i--) {
+      const msgTokens = estimateMessageTokens([nonSystemMsgs[i]]);
+      if (tailTokens + msgTokens > budget) {
+        keepFrom = i + 1;
+        break;
+      }
+      tailTokens += msgTokens;
+      keepFrom = i;
+    }
+
+    // 收集头部被丢弃消息中的 tool_call id
+    const droppedCallIds = new Set<string>();
+    for (let i = 0; i < keepFrom; i++) {
+      const msg = nonSystemMsgs[i];
+      if (msg.role === "assistant" && msg.tool_calls) {
+        for (const tc of msg.tool_calls) {
+          droppedCallIds.add(tc.id);
         }
-        continue;
       }
-      // 丢弃孤立的 tool 消息：其对应的 assistant(tool_calls) 已被截断丢弃
+    }
+
+    // 构建结果：system + 尾部保留部分（过滤孤立 tool 消息）
+    const result = [...systemMsgs];
+    for (let i = keepFrom; i < nonSystemMsgs.length; i++) {
+      const msg = nonSystemMsgs[i];
       if (msg.role === "tool" && msg.tool_call_id && droppedCallIds.has(msg.tool_call_id)) {
         continue;
       }
