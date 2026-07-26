@@ -1446,9 +1446,27 @@ export class MainAgent {
       }
       const chatTools = applyToolOverrides(chatToolsRaw);
 
-      // 调试模式：发送完整请求体到前端
-      if (config.debug.showLLMBody) {
-        send({ type: "llm_request_body", messages: messages.map(m => ({ ...m })), tools: chatTools.map(t => ({ ...t })) } as any);
+      // 调试模式 — 使用与 LLM 调用完全相同的请求体
+      if (config.debug.showModal || config.debug.writeToFile) {
+        const body = this.#llm.buildRequestBody(messages, chatTools, true);
+        if (config.debug.showModal) {
+          send({ type: "llm_request_body", ...body } as any);
+        }
+        if (config.debug.writeToFile && config.debug.outputDir) {
+          try {
+            const sid = (worker?.session ?? this.#session).session.id;
+            const safeSid = sid.replace(/[<>:"/\\|?*]/g, "_");
+            const outPath = path.join(config.debug.outputDir, `${safeSid}.md`);
+            const content = `# LLM Request Body - Round ${maxToolLoops} - Session ${sid}\n\n` +
+              `**Time:** ${new Date().toISOString()}\n` +
+              `**Tools:** ${(body.tools as any[])?.length ?? 0} | **Messages:** ${(body.messages as any[])?.length}\n\n` +
+              `\`\`\`json\n${JSON.stringify(body, null, 2)}\n\`\`\`\n`;
+            if (!fs.existsSync(config.debug.outputDir)) fs.mkdirSync(config.debug.outputDir, { recursive: true });
+            fs.writeFileSync(outPath, content, "utf-8");
+          } catch (err) {
+            process.stderr.write(`[agent-core] Failed to write debug body: ${err}\n`);
+          }
+        }
       }
 
       const assistantMsg = await this.#llm.chatStream(
@@ -1671,7 +1689,13 @@ export class MainAgent {
     sess.addTurn(turn);
     sess.transition("done");
 
-    // 7. 持久化
+    // 7. 先索引（同步设置 turn.compressedContent，确保持久化时包含它）
+    // 异步任务边界检测和 LLM 摘要由 setImmediate 排队执行
+    if (!isManualMode) {
+      (worker?.indexer ?? this.#indexer).index(turn);
+    }
+
+    // 8. 持久化（此时 turn.compressedContent 已设好，写入磁盘）
     (sess.session as Session).lastCtxTokens = buildResult.totalTokens;
     this.#store.save(sess.session);
     this.#store.saveIndexes(
@@ -1679,11 +1703,6 @@ export class MainAgent {
       (worker?.taskLayer ?? this.#taskLayer).serialize(),
       (worker?.turnLayer ?? this.#turnLayer).serialize(),
     );
-
-    // 8. 异步索引 (不阻塞，窗口模式跳过)
-    if (!isManualMode) {
-      (worker?.indexer ?? this.#indexer).index(turn);
-    }
 
     // 9. 先通知 turn 完成（重置 sending 状态），再发 Plan 事件（渲染按钮）
     send({ type: "done" });

@@ -511,7 +511,9 @@ server.on("config/set", async (params) => {
       workspaceRoot?: string;
     }>;
     promptOverrides?: Record<string, { customValue: string | null }>;
-    debugShowLLMBody?: boolean;
+    debugShowModal?: boolean;
+    debugWriteToFile?: boolean;
+    debugOutputDir?: string;
   } | null;
   if (!p) return { error: "params required" };
   if (p.baseUrl !== undefined) config.llm.baseUrl = p.baseUrl;
@@ -540,7 +542,9 @@ server.on("config/set", async (params) => {
   if (p.rulesEnabled !== undefined) config.rules.enabled = p.rulesEnabled;
   if (p.ruleItems !== undefined) config.rules.items = p.ruleItems;
   if (p.promptOverrides !== undefined) config.promptOverrides = p.promptOverrides;
-  if (p.debugShowLLMBody !== undefined) config.debug.showLLMBody = p.debugShowLLMBody;
+  if (p.debugShowModal !== undefined) config.debug.showModal = p.debugShowModal;
+  if (p.debugWriteToFile !== undefined) config.debug.writeToFile = p.debugWriteToFile;
+  if (p.debugOutputDir !== undefined) config.debug.outputDir = p.debugOutputDir;
   // 持久化到磁盘
   saveConfig();
 

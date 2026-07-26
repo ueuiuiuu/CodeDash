@@ -13,7 +13,7 @@ import * as fs from "node:fs";
 const CONFIG_DIR = process.env.UDASH_CONFIG_DIR ?? path.join(os.homedir(), ".udash");
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
 
-/** 仅持久化 Skills 和 Rules 相关字段（LLM 配置仍由前端 config/set 推送） */
+/** 仅持久化 Skills、Rules、Debug 等持久化配置（LLM 配置仍由前端 config/set 推送） */
 type PersistedConfig = {
   skillsEnabled?: boolean;
   skillsFolderPath?: string;
@@ -44,6 +44,10 @@ type PersistedConfig = {
   }>;
   contextMaxTokens?: number;
   contextHotWindowTurns?: number;
+  /** Debug 配置持久化 */
+  debugShowModal?: boolean;
+  debugWriteToFile?: boolean;
+  debugOutputDir?: string;
 };
 
 /** 从磁盘加载 Skills/Rules 配置 */
@@ -60,6 +64,9 @@ export function loadConfig(): void {
     if (saved.mcpServers !== undefined && Array.isArray(saved.mcpServers)) config.mcp.servers = saved.mcpServers;
     if (saved.contextMaxTokens !== undefined) config.context.maxTokens = saved.contextMaxTokens;
     if (saved.contextHotWindowTurns !== undefined) config.context.hotWindowTurns = saved.contextHotWindowTurns;
+    if (saved.debugShowModal !== undefined) config.debug.showModal = saved.debugShowModal;
+    if (saved.debugWriteToFile !== undefined) config.debug.writeToFile = saved.debugWriteToFile;
+    if (saved.debugOutputDir !== undefined) config.debug.outputDir = saved.debugOutputDir;
   } catch {
     // 文件损坏或不存在，使用默认值
   }
@@ -100,6 +107,9 @@ export function saveConfig(): void {
       mcpServers: config.mcp.servers,
       contextMaxTokens: config.context.maxTokens,
       contextHotWindowTurns: config.context.hotWindowTurns,
+      debugShowModal: config.debug.showModal,
+      debugWriteToFile: config.debug.writeToFile,
+      debugOutputDir: config.debug.outputDir,
     };
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(data, null, 2), "utf-8");
   } catch {
@@ -203,9 +213,9 @@ export const config = {
     autoIndex: true, // 当 embedding 可用时自动开始索引
   },
 
-  // LLM 任务边界检测 (替代纯启发式规则)
+  // LLM 任务边界检测 (替代纯启发式规则；默认启用，作为启发式的兜底)
   llmTaskDetection: {
-    enabled: false,
+    enabled: true,
     assistantChars: 300,   // 喂给 LLM 的每轮 assistant 消息截断字符数
   },
 
@@ -228,8 +238,12 @@ export const config = {
 
   // 调试配置
   debug: {
-    /** 发送 LLM 请求前，将完整 messages 推送到前端展示 */
-    showLLMBody: false,
+    /** 发送 LLM 请求前，将完整 messages 弹出 Modal */
+    showModal: false,
+    /** 将完整 messages 写入磁盘文件 */
+    writeToFile: false,
+    /** 持久化输出目录：非空时，每个会话的 LLM 请求体将写入 {outputDir}/{sessionId}.md */
+    outputDir: "",
   },
 
   // 会话存储

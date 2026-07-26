@@ -92,7 +92,39 @@ export async function recall(
 
   const topTasks = fusedTasks.slice(0, config.memory.taskCoarseTopK);
 
-  if (topTasks.length === 0) return [];
+  if (topTasks.length === 0) {
+    // TaskLayer 无内容时降级为直接搜索 TurnLayer（不限定 task）
+    const bm25Turns = turnLayer.search(
+      currentContext,
+      config.memory.recallTopK,
+    );
+
+    let vectorTurns: Awaited<ReturnType<typeof turnLayer.search>> = [];
+    if (queryEmbedding) {
+      try {
+        vectorTurns = turnLayer.searchVector(
+          queryEmbedding,
+          config.memory.recallTopK,
+        );
+      } catch { /* ignore */ }
+    }
+
+    const fusedTurns = rrfFuse(
+      bm25Turns.map((r) => ({ id: r.turn.id, data: { turn: r.turn, terms: r.terms } })),
+      vectorTurns.map((r) => ({ id: r.turn.id, data: { turn: r.turn, terms: [] as string[] } })),
+      k,
+    );
+
+    return fusedTurns.slice(0, config.memory.recallTopK).map((t) => ({
+      score: t.score,
+      task: undefined,
+      turns: [t.data.turn],
+      snippet: t.data.turn.messages
+        .map((m) => m.content)
+        .join(" ")
+        .slice(0, 300),
+    }));
+  }
 
   // Phase 2: 精搜 TurnLayer (限定在命中任务内)
   const taskIds = topTasks.map((t) => t.id);

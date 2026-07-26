@@ -93,44 +93,19 @@ export class ContextManager {
       messages.push({ role: "system", content: systemPrompt });
     }
 
-    // 2. Recall 注入 (仅 async 模式；sync/manual 用纯追加保证 DeepSeek 缓存命中)
-    if (recallResults.length > 0 && this.#compressionMode === "async") {
-      const recallText = recallResults
-        .map(
-          (r) =>
-            `[相关历史] 任务: ${r.task?.summary ?? "未知"}\n${r.snippet}`,
-        )
-        .join("\n\n");
-      messages.push({
-        role: "system",
-        content: `以下是从历史会话中检索到的相关上下文:\n${recallText}`,
-      });
-    }
-
-    // 2.5 对话时间线 (仅 async 模式；sync/manual 用纯追加保证缓存命中)
-    if (this.#compressionMode === "async") {
-      const timeline = this.#buildTimeline(allTurns);
-      if (timeline) {
-        messages.push({ role: "system", content: timeline });
-      }
-    }
-
-    // 3. 分层上下文 (异步模式) 或 跳过 (同步/窗口模式)
-    if (this.#compressionMode === "async") {
-      const ctx = this.#buildLayeredContext(recentTurns, allTurns);
-      const ctxMsg = ctx.filter(Boolean).join("\n\n");
-      if (ctxMsg) {
-        messages.push({ role: "system", content: ctxMsg });
-      }
-    }
-    // 同步模式：没有分层上下文，所有 turn 直接全量注入
-    // 窗口模式：没有分层上下文，只用热窗口
-
-    // 4. 消息注入
     let totalTokens = estimateMessageTokens(messages);
-    // async 模式: 热窗口 + token 截断（有 recall + 压缩做后盾）
-    // sync 模式: 全量注入，不做截断（保持附加式前缀，确保 DeepSeek 缓存命中）
-    // manual 模式: 全量注入，token 截断
+
+    // [缓存优化] 消息注入移至 variable context 之前。
+    // DeepSeek 的缓存前缀从 messages[0] 开始计算。
+    // 系统提示词 + 对话 turns 相对稳定（turns 从 session 加载不会变），
+    // 把 recall/timeline/layered 这些每次可能变化的内容
+    // 放到对话之后，使缓存前缀最大化。
+    //
+    // async 模式: [system] [turns(稳定)] [variable context]
+    // sync  模式: [system] [turns(稳定)]              (无 variable context)
+    // manual 模式: [system] [turns(截断)]             (无 variable context)
+
+    // 2. 消息注入 (稳定部分 — 前置以利用缓存)
     const turnsToInject = this.#compressionMode === "async"
       ? recentTurns
       : allTurns;
@@ -152,7 +127,90 @@ export class ContextManager {
       if (!skipTrim && totalTokens > config.context.targetTokens) break;
     }
 
-    // 5. 级联压缩检测 (异步模式)
+    // 2.5 暖窗口 turn 级压缩摘要（async 模式）
+    // 热窗口外的 turn 以 [对话摘要 #turnId] 形式注入，包含 turn_id 供 expand_turn 使用。
+    // 当暖窗口累计超过 warmWindowTurns 时，最旧的摘要被批量合并为一条
+    // [对话摘要 #id1,#id2,...]（保持 turn_id 可展开），防止 warm 层无限制增长。
+    if (this.#compressionMode === "async") {
+      const warmStart = Math.max(0, allTurns.length - config.context.hotWindowTurns - config.context.warmWindowTurns);
+      const warmEnd = allTurns.length - config.context.hotWindowTurns;
+      const warmEntries: Array<{ id: string; content: string }> = [];
+      for (let i = warmStart; i < warmEnd; i++) {
+        const turn = allTurns[i];
+        if (turn.compressedContent) {
+          warmEntries.push({ id: turn.id.slice(0, 8), content: turn.compressedContent });
+        }
+      }
+      if (warmEntries.length > 0) {
+        const maxWarm = config.context.warmWindowTurns;
+        if (warmEntries.length > maxWarm) {
+          // 溢出：批量压缩最旧的，保留最新的 maxWarm 条单独
+          const batchCount = warmEntries.length - maxWarm;
+          const toBatch = warmEntries.slice(0, batchCount);
+          const kept = warmEntries.slice(batchCount);
+          if (toBatch.length > 0) {
+            const batchIds = toBatch.map(e => e.id).join(",");
+            const batchText = toBatch.map(e => e.content).join(" | ");
+            messages.push({
+              role: "system",
+              content: `[对话摘要 #${batchIds}] ${batchText.slice(0, 800)}`,
+            });
+          }
+          for (const entry of kept) {
+            messages.push({
+              role: "system",
+              content: `[对话摘要 #${entry.id}] ${entry.content}`,
+            });
+          }
+        } else {
+          // 未溢出：所有 warm 逐条注入
+          for (const entry of warmEntries) {
+            messages.push({
+              role: "system",
+              content: `[对话摘要 #${entry.id}] ${entry.content}`,
+            });
+          }
+        }
+        totalTokens = estimateMessageTokens(messages);
+      }
+    }
+
+    // 3. Variable context (变化部分 — 后置，不干扰缓存前缀)
+    if (this.#compressionMode === "async") {
+      // 3a. Recall 注入
+      if (recallResults.length > 0) {
+        const recallText = recallResults
+          .map(
+            (r) =>
+              `[相关历史] 任务: ${r.task?.summary ?? "未知"}\n${r.snippet}`,
+          )
+          .join("\n\n");
+        messages.push({
+          role: "system",
+          content: `以下是从历史会话中检索到的相关上下文:\n${recallText}`,
+        });
+        totalTokens = estimateMessageTokens(messages);
+      }
+
+      // 3b. 对话时间线
+      const timeline = this.#buildTimeline(allTurns);
+      if (timeline) {
+        messages.push({ role: "system", content: timeline });
+        totalTokens = estimateMessageTokens(messages);
+      }
+
+      // 3c. 分层上下文
+      const ctx = this.#buildLayeredContext(recentTurns, allTurns);
+      const ctxMsg = ctx.filter(Boolean).join("\n\n");
+      if (ctxMsg) {
+        messages.push({ role: "system", content: ctxMsg });
+        totalTokens = estimateMessageTokens(messages);
+      }
+    }
+    // sync 模式：没有分层上下文，所有 turn 直接全量注入
+    // manual 窗口模式：没有分层上下文，只用热窗口 + token 截断
+
+    // 4. 级联压缩检测 (异步模式)
     let compressionTask: CompressionTask | undefined;
     if (this.#compressionMode === "async" && !this.#compressing) {
       compressionTask = this.#detectCascade(
