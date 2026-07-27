@@ -55,6 +55,8 @@ export type Turn = {
   taskId?: string;
   indexed: boolean;
   fileChanges?: string[];
+  /** 异步压缩的 turn 摘要（由 IndexerAgent 在 turn 完成后生成，用于 warm 层注入） */
+  compressedContent?: string;
 };
 
 // --- Task (多个 turn 构成的完整任务) ---

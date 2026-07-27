@@ -58,6 +58,7 @@ type SavedConfig = {
   hotWindowTurns: number;
   warmWindowTurns: number;
   chatRenderWindowSize: number;
+  maxMessagesMemory: number;
   maxTokens: number;
   targetTokens: number;
   skillsEnabled: boolean;
@@ -81,6 +82,10 @@ type SavedConfig = {
   toolOutputExpanded: boolean;
   /** 语音识别 (Vosk) 启用 */
   voskEnabled: boolean;
+  /** Debug 配置 */
+  debugShowModal: boolean;
+  debugWriteToFile: boolean;
+  debugOutputDir: string;
 };
 
 const STORAGE_KEY = "udash_settings";
@@ -113,6 +118,7 @@ function getDefaultSettings(): SavedConfig {
     hotWindowTurns: 8,
     warmWindowTurns: 12,
     chatRenderWindowSize: 8,
+    maxMessagesMemory: 200,
     maxTokens: 128000,
     targetTokens: 80000,
     skillsEnabled: false,
@@ -128,6 +134,9 @@ function getDefaultSettings(): SavedConfig {
     soundType: "ding" as SoundType,
     toolOutputExpanded: true,
     voskEnabled: false,
+    debugShowModal: false,
+    debugWriteToFile: false,
+    debugOutputDir: "",
   };
 }
 
@@ -278,8 +287,14 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
   const [hotWindowTurns, setHotWindowTurns] = useState(8);
   const [warmWindowTurns, setWarmWindowTurns] = useState(12);
   const [chatRenderWindowSize, setChatRenderWindowSize] = useState(8);
+  const [maxMessagesMemory, setMaxMessagesMemory] = useState(200);
   const [maxTokens, setMaxTokens] = useState(128000);
   const [targetTokens, setTargetTokens] = useState(80000);
+
+  // 调试
+  const [debugShowModal, setDebugShowModal] = useState(false);
+  const [debugWriteToFile, setDebugWriteToFile] = useState(false);
+  const [debugOutputDir, setDebugOutputDir] = useState("");
 
   // 自定义模型列表
   const [modelConfigs, setModelConfigs] = useState<ModelConfig[]>([]);
@@ -401,6 +416,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       setHotWindowTurns(saved.hotWindowTurns ?? 8);
       setWarmWindowTurns(saved.warmWindowTurns ?? 12);
       setChatRenderWindowSize(saved.chatRenderWindowSize ?? 8);
+      setMaxMessagesMemory(saved.maxMessagesMemory ?? 200);
       setMaxTokens(saved.maxTokens ?? 128000);
       setTargetTokens(saved.targetTokens ?? 80000);
       setModelConfigs(getModels());
@@ -417,6 +433,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       setSoundType(saved.soundType ?? "ding");
       setToolOutputExpanded(saved.toolOutputExpanded !== false);
       setVoskEnabled(saved.voskEnabled === true);
+      setDebugShowModal(saved.debugShowModal ?? false);
+      setDebugWriteToFile(saved.debugWriteToFile ?? false);
+      setDebugOutputDir(saved.debugOutputDir ?? "");
       setPromptOverrides(loadPromptOverrides());
 
       // 非 Info 项目：把 localStorage 的 theme/minimap 同步到 DOM
@@ -685,6 +704,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       hotWindowTurns,
       warmWindowTurns,
       chatRenderWindowSize,
+      maxMessagesMemory,
       maxTokens,
       targetTokens,
       skillsEnabled,
@@ -700,6 +720,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       soundType,
       toolOutputExpanded,
       voskEnabled,
+      debugShowModal,
+      debugWriteToFile,
+      debugOutputDir,
     };
 
     // 推送到 agent-core
@@ -735,6 +758,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
           workspaceRoot: item.scope === "project" ? wsRoot : item.workspaceRoot,
         })),
         promptOverrides,
+        debugShowModal,
+        debugWriteToFile,
+        debugOutputDir,
       });
     } catch (e) {
       setStatus("agent-core config/set failed: " + (e instanceof Error ? e.message : String(e)));
@@ -986,6 +1012,34 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
               <span>{t("context.renderWindow")}</span>
               <input type="number" min={4} max={50} value={chatRenderWindowSize} onChange={(e) => setChatRenderWindowSize(Number(e.target.value))} />
               <span className="field-hint">{t("context.hint.renderWindow")}</span>
+            </label>
+            <div className="settings-divider" />
+            <label className="settings-field">
+              <span>{t("context.maxMessagesMemory")}</span>
+              <input type="number" min={50} max={2000} step={50} value={maxMessagesMemory} onChange={(e) => setMaxMessagesMemory(Number(e.target.value))} />
+              <span className="field-hint">{t("context.hint.maxMessagesMemory")}</span>
+            </label>
+            <div className="settings-divider" />
+            <label className="settings-field">
+              <span>{t("context.debugShowModal")}</span>
+              <input type="checkbox" checked={debugShowModal} onChange={(e) => setDebugShowModal(e.target.checked)} />
+              <span className="field-hint">{t("context.hint.debugShowModal")}</span>
+            </label>
+            <label className="settings-field">
+              <span>{t("context.debugWriteToFile")}</span>
+              <input type="checkbox" checked={debugWriteToFile} onChange={(e) => setDebugWriteToFile(e.target.checked)} />
+              <span className="field-hint">{t("context.hint.debugWriteToFile")}</span>
+            </label>
+            <label className="settings-field">
+              <span>{t("context.debugOutputDir")}</span>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input type="text" value={debugOutputDir} onChange={(e) => setDebugOutputDir(e.target.value)} placeholder="C:\Users\..." style={{ flex: 1 }} />
+                <button type="button" onClick={async () => {
+                  const result = await window.udash.openFolder?.();
+                  if (result) setDebugOutputDir(result);
+                }}>...</button>
+              </div>
+              <span className="field-hint">{t("context.hint.debugOutputDir")}</span>
             </label>
             <label className="settings-field">
               <span>{t("context.maxTokens")}</span>

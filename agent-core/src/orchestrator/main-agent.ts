@@ -32,7 +32,7 @@ import { SessionManager } from "../session/session.js";
 import { SessionStore } from "../session/session-store.js";
 import { LlmClient } from "../llm/client.js";
 import { ToolRegistry } from "../tools/registry.js";
-import { ToolExecutor } from "../tools/executor.js";
+import { ToolExecutor, parallelWithLimit } from "../tools/executor.js";
 import { PermissionManager } from "../tools/permission.js";
 import { ContextManager, type CompressionExecutor, type CompressionTask } from "../context/context-manager.js";
 import { TaskLayer } from "../context/task-layer.js";
@@ -1383,7 +1383,9 @@ export class MainAgent {
     // 5. 压缩任务处理（窗口模式跳过所有压缩）
     if (isManualMode) {
       // 窗口模式：无压缩，纯滑动窗口
-    } else if (buildResult.compressionTask && sess.session.compressionMode !== "sync") {
+    } else if (sess.session.compressionMode === "sync") {
+      // 同步模式：无压缩，保持附加式前缀以命中 DeepSeek 缓存
+    } else if (buildResult.compressionTask) {
       // 异步模式：后台 fire-and-forget
       (worker?.ctx ?? this.#ctx).runBackgroundCompression(buildResult.compressionTask).catch(() => {});
     } else if (buildResult.compressionTask && sess.session.compressionMode === "sync") {
@@ -1443,6 +1445,29 @@ export class MainAgent {
         chatToolsRaw = chatToolsRaw.filter((t) => allowedSet.has(t.name));
       }
       const chatTools = applyToolOverrides(chatToolsRaw);
+
+      // 调试模式 — 使用与 LLM 调用完全相同的请求体
+      if (config.debug.showModal || config.debug.writeToFile) {
+        const body = this.#llm.buildRequestBody(messages, chatTools, true);
+        if (config.debug.showModal) {
+          send({ type: "llm_request_body", ...body } as any);
+        }
+        if (config.debug.writeToFile && config.debug.outputDir) {
+          try {
+            const sid = (worker?.session ?? this.#session).session.id;
+            const safeSid = sid.replace(/[<>:"/\\|?*]/g, "_");
+            const outPath = path.join(config.debug.outputDir, `${safeSid}.md`);
+            const content = `# LLM Request Body - Round ${maxToolLoops} - Session ${sid}\n\n` +
+              `**Time:** ${new Date().toISOString()}\n` +
+              `**Tools:** ${(body.tools as any[])?.length ?? 0} | **Messages:** ${(body.messages as any[])?.length}\n\n` +
+              `\`\`\`json\n${JSON.stringify(body, null, 2)}\n\`\`\`\n`;
+            if (!fs.existsSync(config.debug.outputDir)) fs.mkdirSync(config.debug.outputDir, { recursive: true });
+            fs.writeFileSync(outPath, content, "utf-8");
+          } catch (err) {
+            process.stderr.write(`[agent-core] Failed to write debug body: ${err}\n`);
+          }
+        }
+      }
 
       const assistantMsg = await this.#llm.chatStream(
         messages,
@@ -1584,10 +1609,11 @@ export class MainAgent {
       const subAgentCalls = otherCalls.filter((c) => c.function?.name === "subagent_explore");
       const normalCalls = otherCalls.filter((c) => c.function?.name !== "subagent_explore");
 
-      // 执行 subagent_explore（并行，各自独立 LLM 循环）
+      // 执行 subagent_explore（并行，受 maxParallelTools 约束）
       if (subAgentCalls.length > 0) {
-        const subResults = await Promise.all(
-          subAgentCalls.map((call) => this.#runSubAgent(call, send)),
+        const subResults = await parallelWithLimit(
+          subAgentCalls.map((call) => () => this.#runSubAgent(call, send)),
+          config.tools.maxParallelTools,
         );
         processResults(subAgentCalls, subResults);
       }
@@ -1595,7 +1621,7 @@ export class MainAgent {
       // 执行普通工具 — 逐个执行并立即发送结果（diff 实时可见）
       if (normalCalls.length > 0) {
         const isAsk = config.tools.permissionMode === "ask";
-        const tasks = normalCalls.map(async (call) => {
+        const taskFns = normalCalls.map((call) => async () => {
           const [result] = await this.#executor.execute(
             [call],
             config.tools.permissionMode,
@@ -1604,11 +1630,11 @@ export class MainAgent {
           processResults([call], [result]);
         });
         // ask 模式：顺序执行避免多个权限弹窗同时出现
-        // yolo 模式：并行执行但各自独立发送结果
+        // yolo 模式：并行执行但受 maxParallelTools 约束
         if (isAsk) {
-          for (const task of tasks) await task;
+          for (const fn of taskFns) await fn();
         } else {
-          await Promise.all(tasks);
+          await parallelWithLimit(taskFns, config.tools.maxParallelTools);
         }
       }
 
@@ -1663,7 +1689,13 @@ export class MainAgent {
     sess.addTurn(turn);
     sess.transition("done");
 
-    // 7. 持久化
+    // 7. 先索引（同步设置 turn.compressedContent，确保持久化时包含它）
+    // 异步任务边界检测和 LLM 摘要由 setImmediate 排队执行
+    if (!isManualMode) {
+      (worker?.indexer ?? this.#indexer).index(turn);
+    }
+
+    // 8. 持久化（此时 turn.compressedContent 已设好，写入磁盘）
     (sess.session as Session).lastCtxTokens = buildResult.totalTokens;
     this.#store.save(sess.session);
     this.#store.saveIndexes(
@@ -1671,11 +1703,6 @@ export class MainAgent {
       (worker?.taskLayer ?? this.#taskLayer).serialize(),
       (worker?.turnLayer ?? this.#turnLayer).serialize(),
     );
-
-    // 8. 异步索引 (不阻塞，窗口模式跳过)
-    if (!isManualMode) {
-      (worker?.indexer ?? this.#indexer).index(turn);
-    }
 
     // 9. 先通知 turn 完成（重置 sending 状态），再发 Plan 事件（渲染按钮）
     send({ type: "done" });

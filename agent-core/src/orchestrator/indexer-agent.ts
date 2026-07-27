@@ -58,6 +58,9 @@ export class IndexerAgent {
   index(turn: Turn): void {
     this.#pending.push(turn);
 
+    // 立即生成 turn 级压缩摘要（同步，不依赖 LLM）
+    turn.compressedContent = this.#compressTurn(turn);
+
     // 使用 setImmediate 将处理推迟到当前事件循环之后
     setImmediate(() => this.#process());
   }
@@ -153,10 +156,29 @@ export class IndexerAgent {
               );
             }
           }
+        } else {
+          // LLM 未确认边界，但启发式已触发 → 创建兜底 Task（保证 TaskLayer 不为空）
+          const fallback = this.#createFallbackTask(taskTurns, result.reason);
+          this.#taskLayer.addTask(fallback);
+          for (const turn of taskTurns) {
+            turn.taskId = fallback.taskId;
+          }
         }
       } catch (err) {
-        // LLM 调用失败, 静默降级: 仅 TurnLayer 索引有效
+        // LLM 调用失败, 用兜底 Task 保证索引不丢
         process.stderr.write(`[indexer-agent] LLM confirm failed: ${err}\n`);
+        const fallback = this.#createFallbackTask(taskTurns, result.reason);
+        this.#taskLayer.addTask(fallback);
+        for (const turn of taskTurns) {
+          turn.taskId = fallback.taskId;
+        }
+      }
+    } else {
+      // 无 LLM 客户端，直接用启发式创建 Task
+      const fallback = this.#createFallbackTask(taskTurns, result.reason);
+      this.#taskLayer.addTask(fallback);
+      for (const turn of taskTurns) {
+        turn.taskId = fallback.taskId;
       }
     }
 
@@ -232,5 +254,47 @@ export class IndexerAgent {
     };
 
     return task;
+  }
+
+  /** 启发式边界触发但 LLM 确认失败时的兜底 Task — 保证 TaskLayer 始终有内容 */
+  #createFallbackTask(turns: Turn[], reason: string): Task {
+    // 取最后一条 user 消息作为摘要
+    const lastUserMsg = [...turns].reverse()
+      .flatMap(t => t.messages)
+      .find(m => m.role === "user");
+    const summary = lastUserMsg
+      ? contentToStr(lastUserMsg.content).slice(0, 200)
+      : "对话片段";
+    return {
+      taskId: randomUUID(),
+      sessionId: this.#sessionId,
+      turnRange: {
+        start: turns[0]?.timestamp ?? 0,
+        end: turns[turns.length - 1]?.timestamp ?? 0,
+      },
+      summary: `[${reason}] ${summary}`,
+      keyDecisions: [],
+      keyFiles: [],
+      completionSignal: "partial",
+      createdAt: Date.now(),
+    };
+  }
+
+  /** 生成 turn 级压缩摘要（同步，纯文本提取，不调用 LLM） */
+  #compressTurn(turn: Turn): string {
+    const userMsg = turn.messages.find(m => m.role === "user");
+    const asstMsg = turn.messages.find(m => m.role === "assistant");
+    const userText = userMsg ? contentToStr(userMsg.content).slice(0, 160).replace(/\n/g, " ") : "";
+    let asstSummary = "";
+    if (asstMsg?.tool_calls && asstMsg.tool_calls.length > 0) {
+      const names = asstMsg.tool_calls.map(t => t.function.name).join(", ");
+      asstSummary = `[工具: ${names}]`;
+    } else if (asstMsg) {
+      asstSummary = contentToStr(asstMsg.content).slice(0, 80).replace(/\n/g, " ");
+    }
+    const fileChanges = turn.fileChanges?.length
+      ? ` | 文件: ${turn.fileChanges.slice(0, 3).join(", ")}`
+      : "";
+    return `用户: ${userText}${asstSummary ? ` → ${asstSummary}` : ""}${fileChanges}`;
   }
 }

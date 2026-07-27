@@ -43,17 +43,21 @@ export class JsonRpcServer {
     return this;
   }
 
-  /** 从 agent-core 向主进程发送通知 (无 id) */
+  /** 从 agent-core 向主进程发送通知 (无 id)。失败静默丢弃。 */
   notify(method: string, params?: unknown): void {
     const notification: JsonRpcNotification = {
       jsonrpc: "2.0",
       method,
       params,
     };
-    process.stdout.write(JSON.stringify(notification) + "\n");
+    try {
+      process.stdout.write(JSON.stringify(notification) + "\n");
+    } catch {
+      // 管道已断（主进程退出等），静默丢弃
+    }
   }
 
-  /** agent-core 向主进程发送请求，返回 Promise */
+  /** agent-core 向主进程发送请求，返回 Promise。写入失败立即 reject。 */
   sendRequest(method: string, params?: unknown): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const id = this.#nextHostId++;
@@ -63,9 +67,14 @@ export class JsonRpcServer {
         params,
         id,
       };
-      process.stdout.write(JSON.stringify(req) + "\n");
-      this.#pendingHostRequests.set(id, { resolve, reject });
+      try {
+        process.stdout.write(JSON.stringify(req) + "\n");
+      } catch (err) {
+        reject(new Error(`Host request write failed: ${err instanceof Error ? err.message : String(err)}`));
+        return;
+      }
 
+      this.#pendingHostRequests.set(id, { resolve, reject });
       setTimeout(() => {
         if (this.#pendingHostRequests.has(id)) {
           this.#pendingHostRequests.delete(id);
@@ -155,11 +164,11 @@ export class JsonRpcServer {
 
   #sendResult(id: string | number | null, result: unknown): void {
     const resp: JsonRpcResponse = { jsonrpc: "2.0", result, id };
-    process.stdout.write(JSON.stringify(resp) + "\n");
+    try { process.stdout.write(JSON.stringify(resp) + "\n"); } catch { /* 管道断开 */ }
   }
 
   #sendError(id: string | number | null, code: number, message: string): void {
     const resp: JsonRpcResponse = { jsonrpc: "2.0", error: { code, message }, id };
-    process.stdout.write(JSON.stringify(resp) + "\n");
+    try { process.stdout.write(JSON.stringify(resp) + "\n"); } catch { /* 管道断开 */ }
   }
 }

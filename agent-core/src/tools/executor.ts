@@ -5,6 +5,32 @@
  */
 
 import type { ToolCall, ToolResult, ToolDef } from "../types.js";
+import { config } from "../config.js";
+
+/** 带并发上限的并行执行器 */
+export async function parallelWithLimit<T>(
+  tasks: (() => Promise<T>)[],
+  concurrency: number,
+): Promise<T[]> {
+  const results: T[] = new Array(tasks.length);
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < tasks.length) {
+      const idx = cursor++;
+      results[idx] = await tasks[idx]();
+    }
+  };
+
+  // 安全兜底：concurrency 至少为 1
+  const limit = Number.isFinite(concurrency) && concurrency > 0 ? concurrency : 1;
+  const workers = Array.from(
+    { length: Math.min(limit, tasks.length) },
+    () => worker(),
+  );
+  await Promise.all(workers);
+  return results;
+}
 
 /** 安全解析 LLM 生成的 JSON 参数，容错处理常见格式问题 */
 function safeParseJson(raw: string): Record<string, unknown> {
@@ -211,13 +237,15 @@ export class ToolExecutor {
       return results;
     }
 
-    // Yolo 模式: 分组并行
+    // Yolo 模式: 分组并行，受 maxParallelTools 约束
     const groups = this.#buildGroups(calls);
     const results: ToolResult[] = [];
+    const limit = config.tools.maxParallelTools;
 
     for (const group of groups) {
-      const groupResults = await Promise.all(
-        group.map((call) => this.#executeOne(call, permissionMode, onProgress)),
+      const groupResults = await parallelWithLimit(
+        group.map((call) => () => this.#executeOne(call, permissionMode, onProgress)),
+        limit,
       );
       results.push(...groupResults);
     }

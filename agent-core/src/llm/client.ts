@@ -54,7 +54,7 @@ export class LlmClient {
       onEvent?.(event);
     });
 
-    const body = this.#buildBody(messages, tools, true);
+    const body = this.buildRequestBody(messages, tools, true);
     const url = this.#effectiveUrl();
     let response: Response;
     try {
@@ -131,7 +131,7 @@ export class LlmClient {
   async chat(messages: Message[], tools?: ToolDef[]): Promise<Message> {
     this.#abortController = new AbortController();
 
-    const body = this.#buildBody(messages, tools, false);
+    const body = this.buildRequestBody(messages, tools, false);
     const url = this.#effectiveUrl();
     let response: Response;
     try {
@@ -208,9 +208,22 @@ export class LlmClient {
     return headers;
   }
 
-  #buildBody(messages: Message[], tools?: ToolDef[], stream?: boolean) {
+  /** 公开构建请求体 — debug 输出直接使用此方法，确保与实际发出去的请求完全一致 */
+  buildRequestBody(messages: Message[], tools?: ToolDef[], stream?: boolean): Record<string, unknown> {
     const body: Record<string, unknown> = {
       model: this.#effectiveCfg.model,
+      max_tokens: this.#effectiveCfg.maxTokens,
+      temperature: this.#effectiveCfg.temperature,
+      stream: stream ?? false,
+      // [缓存优化] tools 放在 messages 前面，使 DeepSeek 缓存前缀包含稳定的工具定义
+      tools: tools?.map((t) => ({
+        type: "function",
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      })),
       messages: messages.map((m) => {
         const out: Record<string, unknown> = { role: m.role, content: m.content };
         if (m.reasoning_content) out.reasoning_content = m.reasoning_content;
@@ -227,20 +240,10 @@ export class LlmClient {
         if (m.tool_call_id) out.tool_call_id = m.tool_call_id;
         return out;
       }),
-      max_tokens: this.#effectiveCfg.maxTokens,
-      temperature: this.#effectiveCfg.temperature,
-      stream: stream ?? false,
     };
 
-    if (tools && tools.length > 0) {
-      body.tools = tools.map((t) => ({
-        type: "function",
-        function: {
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters,
-        },
-      }));
+    if (tools && tools.length === 0) {
+      delete body.tools;
     }
 
     return body;

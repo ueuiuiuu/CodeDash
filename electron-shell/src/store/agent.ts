@@ -130,6 +130,18 @@ function notifyActiveChange() {
   for (const cb of _activeListeners) cb(_active);
 }
 
+// ---- LLM Request Body Debug 监听器 ----
+
+let _llmBodyListeners: Array<(body: { messages: any[]; tools: any[] }) => void> = [];
+
+export function onLLMRequestBody(cb: (body: { messages: any[]; tools: any[] }) => void): () => void {
+  _llmBodyListeners.push(cb);
+  return () => {
+    const i = _llmBodyListeners.indexOf(cb);
+    if (i >= 0) _llmBodyListeners.splice(i, 1);
+  };
+}
+
 // ---- 全局监听器 ----
 
 let _listenerCleanup: (() => void) | null = null;
@@ -142,6 +154,14 @@ function ensureGlobalListener() {
   _listenerCleanup = window.udash.onAgentNotification((method, params) => {
     if (method === "agent/stream") {
       const event = params as StreamEvent;
+
+      // 处理 LLM 请求体调试事件
+      if (event.type === "llm_request_body") {
+        for (const cb of _llmBodyListeners) {
+          cb({ messages: (event as any).messages, tools: (event as any).tools });
+        }
+        return;
+      }
 
       // 处理队列状态通知
       if (event.type === "queue_status") {
