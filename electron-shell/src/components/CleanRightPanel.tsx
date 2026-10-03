@@ -1,4 +1,4 @@
-import { useT } from "../i18n";
+import { useT, t } from "../i18n";
 import { useState, useCallback, useEffect, useRef } from "react";
 import BrowserPanel from "./BrowserPanel";
 import MarkdownView from "./MarkdownView";

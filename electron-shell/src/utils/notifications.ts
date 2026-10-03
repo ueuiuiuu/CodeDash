@@ -250,8 +250,8 @@ export function notifyTaskComplete(): void {
   const s = getSettings();
 
   if (s.soundEnabled) playSound(s.soundType);
-  if (s.toastEnabled) showPopup("UDash", "Agent 任务已完成", "success");
-  if (s.systemNotificationEnabled) showSystemNotification("UDash", "Agent 任务已完成");
+  if (s.toastEnabled) showPopup("CodeDash", "Agent 任务已完成", "success");
+  if (s.systemNotificationEnabled) showSystemNotification("CodeDash", "Agent 任务已完成");
 }
 
 /** 通用通知（供外部调用） */
@@ -273,18 +273,18 @@ export function testSound(type: SoundType): void {
 
 /** 测试应用内弹窗 */
 export function testToast(): void {
-  showPopup("UDash 测试", "如果你看到这条消息，应用内弹窗正常！");
+  showPopup("CodeDash 测试", "如果你看到这条消息，应用内弹窗正常！");
 }
 
 /** 测试系统桌面通知 */
 export function testSystemNotification(): void {
-  showSystemNotification("UDash 测试", "如果你看到这条消息，系统桌面通知正常！");
+  showSystemNotification("CodeDash 测试", "如果你看到这条消息，系统桌面通知正常！");
 }
 
 /** 一键测试全部 */
 export function testAll(): void {
   const s = getSettings();
   if (s.soundEnabled) playSound(s.soundType);
-  showPopup("UDash 测试", "弹窗 + 系统通知 + 声音 — 如果你同时感知到三者，一切正常！");
-  showSystemNotification("UDash 测试", "系统桌面通知正常！");
+  showPopup("CodeDash 测试", "弹窗 + 系统通知 + 声音 — 如果你同时感知到三者，一切正常！");
+  showSystemNotification("CodeDash 测试", "系统桌面通知正常！");
 }

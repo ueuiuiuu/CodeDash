@@ -1,7 +1,7 @@
 {
   "name": "udash-electron-shell",
   "version": "0.1.0",
-  "description": "UDash Electron Shell — desktop IDE with Agent chat",
+  "description": "CodeDash Electron Shell — desktop IDE with Agent chat",
   "private": true,
   "main": "dist-electron/main.js",
   "scripts": {
@@ -39,14 +39,15 @@
     "vite-plugin-electron-renderer": "^0.14.0"
   },
   "build": {
-    "appId": "com.udash.shell",
-    "productName": "UDash",
+    "appId": "com.codedash.shell",
+    "productName": "CodeDash",
+    "npmRebuild": false,
     "directories": {
       "output": "release"
     },
     "win": {
       "target": "nsis",
-      "icon": "public/icon-codedash.svg"
+      "icon": "public/icon-codedash.png"
     },
     "nsis": {
       "oneClick": false,

@@ -59,7 +59,7 @@ export default function App() {
   const [navigateBrowserTo, setNavigateBrowserTo] = useState<string | null>(null); // Agent 浏览器导航目标
   const [createProjectOpen, setCreateProjectOpen] = useState(false); // 创建项目对话框
   const [projectType, setProjectType] = useState<ProjectType>("standard"); // 当前项目类型
-  const [cleanCenterView, setCleanCenterView] = useState<"chat" | "settings" | "skills" | "automation">("chat"); // Clean 中栏视图
+  const [cleanCenterView, setCleanCenterView] = useState<"chat" | "settings" | "skills" | "automation" | "plugins">("chat"); // Clean 中栏视图
   const [cleanRightOpen, setCleanRightOpen] = useState(true); // Clean 右栏开关
   type FileViewState = { path: string; content: string } | null;
   const [cleanViewFile, setCleanViewFile] = useState<FileViewState>(null); // Clean 右栏查看的文件

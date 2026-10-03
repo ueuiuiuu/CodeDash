@@ -1,4 +1,4 @@
-import { useT } from "../i18n";
+import { useT, t } from "../i18n";
 /**
  * Plan 消息卡片组件
  *

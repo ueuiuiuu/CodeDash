@@ -160,6 +160,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: "language", icon: "☰", label: "Language" },
   { key: "rbac",     icon: "⚖", label: "RBAC" },
   { key: "plugins",  icon: "⊗", label: "Plugins" },
+  { key: "about",    icon: "ⓘ", label: "About" },
 ];
 
 // ---- Scope 按钮组 ----
@@ -1500,6 +1501,32 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       case "plugins":
         return <PluginsSettings />;
 
+      case "about":
+        return (
+          <div className="settings-content-section">
+            <h3>{t("about.title")}</h3>
+            <p className="settings-note">{t("about.desc")}</p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 16 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <span style={{ fontWeight: 600, minWidth: 80 }}>{t("about.version")}</span>
+                <span>0.1.0</span>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <span style={{ fontWeight: 600, minWidth: 80 }}>GitHub</span>
+                <a href="https://github.com/ueuiuiuu" target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)" }}>
+                  github.com/ueuiuiuu
+                </a>
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <span style={{ fontWeight: 600, minWidth: 80 }}>{t("about.website")}</span>
+                <a href="https://ueuiuiuu.github.io/ueui/codedash/" target="_blank" rel="noopener noreferrer" style={{ color: "var(--accent)" }}>
+                  ueuiuiuu.github.io/ueui/codedash
+                </a>
+              </div>
+            </div>
+          </div>
+        );
+
       default:
         return null;
     }
@@ -1754,9 +1781,57 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                      {t2("plugins.delete")}
                    </button>
-               )}
-         </div>
-       </div>
+                 )}
+                </div>
+                <div className="plugin-modal-footer-right">
+                  {isPluginRunning(editForm.name) ? (
+                    <button
+                      className="plugin-btn-stop"
+                      onClick={async () => {
+                        await handleStopPlugin(editForm.name);
+                        setEditingIndex(null);
+                      }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg>
+                      {t2("plugins.stop")}
+                    </button>
+                  ) : (
+                    <button
+                      className="plugin-btn-start"
+                      onClick={async () => {
+                        try {
+                          await agent.request("mcp/start", { name: editForm.name });
+                          setRunningPlugins((prev) => [...prev, { name: editForm.name, description: editForm.description, toolCount: 0 }]);
+                          setStatus(t2("plugins.status.started", { name: editForm.name }));
+                        } catch (e: any) {
+                          setStatus(t2("plugins.status.startFailed", { msg: e.message || String(e) }));
+                        }
+                      }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5,3 19,12 5,21"/></svg>
+                      {t2("plugins.start")}
+                    </button>
+                  )}
+                  <button
+                    className="plugin-btn-save"
+                    onClick={async () => {
+                      const argsArr = editForm.args ? editForm.args.split(/\s+/).filter(Boolean) : [];
+                      const plugin = { name: editForm.name, description: editForm.description, command: editForm.command, args: argsArr, autoStart: editForm.autoStart, enabled: editForm.enabled, systemPrompt: editForm.systemPrompt || undefined };
+                      const updated = editingIndex === -1
+                        ? [...mcpServers, plugin]
+                        : mcpServers.map((s, i) => i === editingIndex ? plugin : s);
+                      setMcpServers(updated);
+                      try {
+                        await agent.request("mcp/config/set", { servers: updated });
+                        setStatus(t2("plugins.status.saved"));
+                      } catch (e: any) {
+                        setStatus(t2("plugins.status.saveFailed", { msg: e.message || String(e) }));
+                      }
+                      setEditingIndex(null);
+                    }}
+                  >{t2("plugins.save")}</button>
+                </div>
+              </div>
       </div>
     </div>
      )}

@@ -28,6 +28,11 @@ const zhCN: LangPack = {
     "settings.nav.rbac": "RBAC",
     "settings.nav.language": "语言",
     "settings.nav.plugins": "Plugins",
+    "settings.nav.about": "关于",
+
+    "plugins.start": "启动",
+    "plugins.stop": "停止",
+    "plugins.save": "保存",
 
     "settings.scope.off": "关闭",
     "settings.scope.project": "项目",
@@ -378,6 +383,11 @@ const zhCN: LangPack = {
     "rbac.deselect": "取消",
     "rbac.confirmDelete": "确定删除角色 {name}？",
     "rbac.confirmReset": "将重置所有角色为内置默认值，确定继续？",
+
+    "about.title": "关于 CodeDash",
+    "about.desc": "CodeDash 是一个 AI 驱动的桌面 IDE，集成了 Agent 对话、代码编辑、终端、Git 管理等功能。",
+    "about.version": "版本",
+    "about.website": "网站",
   },
 };
 
