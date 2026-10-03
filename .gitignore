@@ -1,3 +1,12 @@
+# ---- 敏感配置保护：不要提交 API Key / 本地环境配置 ----
+.env
+.env.*
+!.env.example
+*.local.json
+*secret*.json
+*credential*.json
+/agent-core/sessions/
+
 /electron-shell/dist/assets/index-DyaXsvE3.css
 /electron-shell/dist/assets/index-rVTdf2Aj.js
 /electron-shell/dist/index.html

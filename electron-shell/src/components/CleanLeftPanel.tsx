@@ -2,7 +2,7 @@ import { useT } from "../i18n";
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { agent } from "../store/agent";
 import ProjectTypeBadge from "./ProjectTypeBadge";
-import { getRecentProjects, removeRecentProject } from "../store/projects";
+import { getRecentProjects, removeRecentProject, type RecentProject } from "../store/projects";
 
 type SessionItem = {
   id: string;

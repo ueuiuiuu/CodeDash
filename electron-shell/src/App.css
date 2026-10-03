@@ -4446,6 +4446,48 @@ html, body, #root {
   transform: translateY(-1px);
 }
 
+.plugin-btn-start {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 16px;
+  background: #22c55e;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  transition: opacity 0.12s, transform 0.1s;
+}
+
+.plugin-btn-start:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
+}
+
+.plugin-btn-stop {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 16px;
+  background: #ef4444;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  transition: opacity 0.12s, transform 0.1s;
+}
+
+.plugin-btn-stop:hover {
+  opacity: 0.9;
+  transform: translateY(-1px);
+}
+
 /* Settings inline row */
 .settings-inline {
   display: flex;

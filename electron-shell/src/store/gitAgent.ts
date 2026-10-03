@@ -14,7 +14,7 @@ import { agent, type StreamState } from "./agent";
 
 const GIT_SESSION_KEY = "udash_git_agent_session";
 
-const GIT_SYSTEM_CONTEXT = `You are a Git expert assistant integrated into UDash. You help users with:
+const GIT_SYSTEM_CONTEXT = `You are a Git expert assistant integrated into CodeDash. You help users with:
 - Git operations explanation and guidance
 - Branch management, merging, rebasing strategies
 - Commit history analysis and graph reading

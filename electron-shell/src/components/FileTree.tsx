@@ -5,7 +5,7 @@ import { getRecentProjects, type RecentProject } from "../store/projects";
 import { agent } from "../store/agent";
 import { gitStore } from "../store/git";
 import type { GitChangeType } from "../store/git";
-import { useT } from "../i18n";
+import { useT, t } from "../i18n";
 import ProjectTypeBadge from "./ProjectTypeBadge";
 
 type Props = {

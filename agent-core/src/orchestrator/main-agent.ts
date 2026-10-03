@@ -796,32 +796,36 @@ export class MainAgent {
         // 创建新 session
         const newSession = this.#store.create(undefined, "async");
         const sm = new SessionManager(newSession);
-        this.#rebuildIndexes(newSession);
+        const tLayer = new TaskLayer();
+        const tlLayer = new TurnLayer();
+        this.#rebuildIndexes(newSession, tLayer, tlLayer);
         w = {
           queue: [],
           active: false,
           currentSender: null,
           session: sm,
-          taskLayer: new TaskLayer(),
-          turnLayer: new TurnLayer(),
-          ctx: new ContextManager(new TaskLayer()),
+          taskLayer: tLayer,
+          turnLayer: tlLayer,
+          ctx: new ContextManager(tLayer),
           steerInput: null,
-          indexer: new IndexerAgent(newSession.id, new TaskLayer(), new TurnLayer(), this.#llm,
+          indexer: new IndexerAgent(newSession.id, tLayer, tlLayer, this.#llm,
             (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); }),
         };
         this.#workers.set(sessionId, w);
         return w;
       }
+      const tLayer = new TaskLayer();
+      const tlLayer = new TurnLayer();
       w = {
         queue: [],
         active: false,
         currentSender: null,
         session: new SessionManager(sessionData),
-        taskLayer: new TaskLayer(),
-        turnLayer: new TurnLayer(),
-        ctx: new ContextManager(new TaskLayer()),
+        taskLayer: tLayer,
+        turnLayer: tlLayer,
+        ctx: new ContextManager(tLayer),
         steerInput: null,
-        indexer: new IndexerAgent(sessionData.id, new TaskLayer(), new TurnLayer(), this.#llm,
+        indexer: new IndexerAgent(sessionData.id, tLayer, tlLayer, this.#llm,
           (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); }),
       };
       // 从磁盘恢复索引
@@ -830,7 +834,7 @@ export class MainAgent {
         w.taskLayer.loadFrom(loaded.taskLayerData);
         w.turnLayer.loadFrom(loaded.turnLayerData);
       } else {
-        this.#rebuildIndexes(sessionData);
+        this.#rebuildIndexes(sessionData, tLayer, tlLayer);
       }
       this.#workers.set(sessionId, w);
     }
@@ -888,8 +892,8 @@ export class MainAgent {
     const sm = new SessionManager(session);
     const tLayer = new TaskLayer();
     const tlLayer = new TurnLayer();
-    const ctx = new ContextManager(new TaskLayer());
-    const indexer = new IndexerAgent(session.id, new TaskLayer(), new TurnLayer(), this.#llm,
+    const ctx = new ContextManager(tLayer);
+    const indexer = new IndexerAgent(session.id, tLayer, tlLayer, this.#llm,
       (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); });
     ctx.setCompressionMode(mode);
 
@@ -930,16 +934,18 @@ export class MainAgent {
     // 确保 worker 存在
     let worker = this.#workers.get(sessionId);
     if (!worker) {
+      const tLayer = new TaskLayer();
+      const tlLayer = new TurnLayer();
       worker = {
         queue: [],
         active: false,
         currentSender: null,
         session: new SessionManager(session),
-        taskLayer: new TaskLayer(),
-        turnLayer: new TurnLayer(),
-        ctx: new ContextManager(new TaskLayer()),
+        taskLayer: tLayer,
+        turnLayer: tlLayer,
+        ctx: new ContextManager(tLayer),
         steerInput: null,
-        indexer: new IndexerAgent(session.id, new TaskLayer(), new TurnLayer(), this.#llm,
+        indexer: new IndexerAgent(session.id, tLayer, tlLayer, this.#llm,
           (status) => { this.#notificationSender?.({ type: "indexing_status", phase: status.phase }); }),
       };
       const loaded = this.#store.loadIndexes(sessionId);
@@ -947,7 +953,7 @@ export class MainAgent {
         worker.taskLayer.loadFrom(loaded.taskLayerData);
         worker.turnLayer.loadFrom(loaded.turnLayerData);
       } else {
-        this.#rebuildIndexes(session);
+        this.#rebuildIndexes(session, tLayer, tlLayer);
       }
       this.#workers.set(sessionId, worker);
     }
@@ -1025,7 +1031,7 @@ export class MainAgent {
   }
 
   /** 从 Session 数据重建两层索引。不恢复 turn embedding（仅存在于 index cache 中），重建后 BM25 可用但向量召回需等待 indexer 重新生成。 */
-  #rebuildIndexes(session: Session): void {
+  #rebuildIndexes(session: Session, taskLayer = this.#taskLayer, turnLayer = this.#turnLayer): void {
     for (const task of session.tasks) {
       if (task.embedding) {
         // Float32Array → 来自内存（新建未持久化）
@@ -1038,13 +1044,13 @@ export class MainAgent {
               ? new Float32Array(task.embedding)
               : new Float32Array(Object.values(task.embedding as Record<string, number>));
         if (emb.length > 0) {
-          this.#taskLayer.setEmbedding(task.taskId, emb);
+          taskLayer.setEmbedding(task.taskId, emb);
         }
       }
-      this.#taskLayer.addTask(task);
+      taskLayer.addTask(task);
     }
     for (const turn of session.turns) {
-      this.#turnLayer.addTurn(turn);
+      turnLayer.addTurn(turn);
     }
   }
 
@@ -1388,7 +1394,7 @@ export class MainAgent {
     } else if (buildResult.compressionTask) {
       // 异步模式：后台 fire-and-forget
       (worker?.ctx ?? this.#ctx).runBackgroundCompression(buildResult.compressionTask).catch(() => {});
-    } else if (buildResult.compressionTask && sess.session.compressionMode === "sync") {
+    } else if (buildResult.compressionTask && (sess.session.compressionMode as string) === "sync") {
       // 同步模式：阻塞压缩后重建消息
       const summary = await (worker?.ctx ?? this.#ctx).runBlockingCompression(buildResult.compressionTask);
       if (summary) {

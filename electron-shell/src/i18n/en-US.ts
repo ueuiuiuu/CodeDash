@@ -390,6 +390,11 @@ const enUS: LangPack = {
 
     // ====== Settings nav ======
     "settings.nav.plugins": "Plugins",
+    "settings.nav.about": "About",
+
+    "plugins.start": "Start",
+    "plugins.stop": "Stop",
+    "plugins.save": "Save",
 
     // ====== Plugins ======
     "plugins.running": "{count} plugins running, type @plugin-name in chat to activate",
@@ -457,6 +462,11 @@ const enUS: LangPack = {
     "rbac.deselect": "Deselect",
     "rbac.confirmDelete": "Are you sure you want to delete role \"{name}\"?",
     "rbac.confirmReset": "This will reset all roles to built-in defaults. Continue?",
+
+    "about.title": "About CodeDash",
+    "about.desc": "CodeDash is an AI-powered desktop IDE with Agent chat, code editing, terminal, Git integration, and more.",
+    "about.version": "Version",
+    "about.website": "Website",
   },
 };
 
