@@ -107,6 +107,114 @@ const api = {
   dirIsEmpty: async (dirPath) => {
     return electron.ipcRenderer.invoke("dir:isEmpty", dirPath);
   },
+  // ---- learn 模式 (题库 / 收藏 / 文件夹) ----
+  /** 初始化 learn 目录与数据库（幂等），返回根目录 */
+  learnInit: () => electron.ipcRenderer.invoke("learn:init"),
+  /** 读取 learn 根目录（不重复初始化） */
+  learnRoot: () => electron.ipcRenderer.invoke("learn:root"),
+  // 文件夹
+  learnBankChildren: (parentId) => electron.ipcRenderer.invoke("learn:bank:children", parentId),
+  learnBankTree: () => electron.ipcRenderer.invoke("learn:bank:tree"),
+  learnBankFolder: (id) => electron.ipcRenderer.invoke("learn:bank:folder", id),
+  learnBankFolderPath: (id) => electron.ipcRenderer.invoke("learn:bank:folderPath", id),
+  learnBankAddFolder: (name, parentId) => electron.ipcRenderer.invoke("learn:bank:addFolder", name, parentId),
+  learnBankUpdateFolder: (id, name) => electron.ipcRenderer.invoke("learn:bank:updateFolder", id, name),
+  learnBankDeleteFolder: (id) => electron.ipcRenderer.invoke("learn:bank:deleteFolder", id),
+  // 题目
+  learnBankQuestions: (folderId) => electron.ipcRenderer.invoke("learn:bank:questions", folderId),
+  learnBankQuestion: (id) => electron.ipcRenderer.invoke("learn:bank:question", id),
+  learnBankAddQuestion: (data) => electron.ipcRenderer.invoke("learn:bank:addQuestion", data),
+  learnBankUpdateQuestion: (id, patch) => electron.ipcRenderer.invoke("learn:bank:updateQuestion", id, patch),
+  learnBankDeleteQuestion: (id) => electron.ipcRenderer.invoke("learn:bank:deleteQuestion", id),
+  learnBankShuffle: (folderId) => electron.ipcRenderer.invoke("learn:bank:shuffle", folderId),
+  learnBankBatchImport: (folderId, items) => electron.ipcRenderer.invoke("learn:bank:batchImport", folderId, items),
+  learnBankSearch: (query, topK) => electron.ipcRenderer.invoke("learn:bank:search", query, topK),
+  // 收藏
+  learnBankByCollection: (level) => electron.ipcRenderer.invoke("learn:bank:byCollection", level),
+  learnBankCollectionCounts: () => electron.ipcRenderer.invoke("learn:bank:collectionCounts"),
+  // 练习
+  learnPracticeRecord: (questionId, result, date) => electron.ipcRenderer.invoke("learn:practice:record", questionId, result, date),
+  learnPracticeMark: (questionId, knows) => electron.ipcRenderer.invoke("learn:practice:mark", questionId, knows),
+  learnPracticeCollect: (id) => electron.ipcRenderer.invoke("learn:practice:collect", id),
+  learnPracticeUncollect: (id) => electron.ipcRenderer.invoke("learn:practice:uncollect", id),
+  learnPracticeFavorite: (id) => electron.ipcRenderer.invoke("learn:practice:favorite", id),
+  learnPracticeUnfavorite: (id) => electron.ipcRenderer.invoke("learn:practice:unfavorite", id),
+  learnPracticeSetMastered: (id, mastered) => electron.ipcRenderer.invoke("learn:practice:setMastered", id, mastered),
+  learnPracticeResetFolder: (folderId) => electron.ipcRenderer.invoke("learn:practice:resetFolder", folderId),
+  // 统计
+  learnStatsSummary: () => electron.ipcRenderer.invoke("learn:stats:summary"),
+  learnStatsHeatmap: (days, year) => electron.ipcRenderer.invoke("learn:stats:heatmap", days, year),
+  learnStatsDaily: (days) => electron.ipcRenderer.invoke("learn:stats:daily", days),
+  // 提取产物
+  learnArtifactGet: (id) => electron.ipcRenderer.invoke("learn:artifact:get", id),
+  learnArtifactList: (limit) => electron.ipcRenderer.invoke("learn:artifact:list", limit),
+  learnArtifactDelete: (id) => electron.ipcRenderer.invoke("learn:artifact:delete", id),
+  /** 请求在中间区域打开一个 learn 窗口 */
+  learnOpenDoc: (key, title) => electron.ipcRenderer.invoke("learn:openDoc", key, title),
+  /** 监听 learn 窗口打开请求（Agent 工具或主进程触发） */
+  onLearnOpenDoc: (callback) => {
+    const handler = (_e, payload) => callback(payload);
+    electron.ipcRenderer.on("learn:open-doc", handler);
+    return () => electron.ipcRenderer.removeListener("learn:open-doc", handler);
+  },
+  /** 监听题库变更（Agent 经 host RPC 写库后主进程广播） */
+  onLearnBankChanged: (callback) => {
+    const handler = () => callback();
+    electron.ipcRenderer.on("learn:bank-changed", handler);
+    return () => electron.ipcRenderer.removeListener("learn:bank-changed", handler);
+  },
+  // ---- 便携记录（QuickRecorder 移植） ----
+  /** 读取便携记录快照（正文/统计/语录/待办/热力图/配置） */
+  recordLoad: () => electron.ipcRenderer.invoke("record:load"),
+  /** 正文区手改后保存（先解析回结构再规范化写回） */
+  recordSaveText: (text) => electron.ipcRenderer.invoke("record:saveText", text),
+  /** 新增或修改一条时间块 / 内容块 */
+  recordUpsertEntry: (payload) => electron.ipcRenderer.invoke("record:entry/upsert", payload),
+  /** 删除一条时间块 / 内容块 */
+  recordDeleteEntry: (payload) => electron.ipcRenderer.invoke("record:entry/delete", payload),
+  /** 新增或修改一条待办 */
+  recordUpsertTodo: (payload) => electron.ipcRenderer.invoke("record:todo/upsert", payload),
+  /** 删除一条待办 */
+  recordDeleteTodo: (index) => electron.ipcRenderer.invoke("record:todo/delete", { index }),
+  /** 保存语录（每行一条） */
+  recordSaveQuotes: (quotes) => electron.ipcRenderer.invoke("record:quotes/save", quotes),
+  /** 保存配置（四个存储路径） */
+  recordSaveConfig: (patch) => electron.ipcRenderer.invoke("record:config/save", patch),
+  /** 新建或切换正文文件 */
+  recordPickFile: (mode) => electron.ipcRenderer.invoke("record:pickFile", mode),
+  /** 单独指定某个附属文件（语录 / 待办 / 热力图） */
+  recordPickAuxFile: (kind) => electron.ipcRenderer.invoke("record:pickAuxFile", kind),
+  /** 一键指向 Java 版 QuickRecorder 的数据文件 */
+  recordImportJava: () => electron.ipcRenderer.invoke("record:importJava"),
+  /** 在系统文件管理器里定位记录文件 */
+  recordRevealPath: () => electron.ipcRenderer.invoke("record:revealPath"),
+  /**
+   * 一键生成学习周报：把这一周的学习时长（便携记录）与做题量（题库）汇总成
+   * Markdown，落到资料文件夹的 `周报/` 下。返回 ok=false 时看 reason：
+   * `empty` 表示本周没有任何数据，`error` 才是真失败。
+   */
+  recordWeeklyReport: (weekOffset) => electron.ipcRenderer.invoke("record:weeklyReport", weekOffset ?? 0),
+  /** 监听便携记录变更（自己写的或 Agent 写的都会广播） */
+  onRecordChanged: (callback) => {
+    const handler = () => callback();
+    electron.ipcRenderer.on("learn:record-changed", handler);
+    return () => electron.ipcRenderer.removeListener("learn:record-changed", handler);
+  },
+  // ---- ask_user 交互式提问 ----
+  /** 监听 Agent 的交互式提问（ask_user 工具）→ 在聊天区渲染选择卡片 */
+  onAgentAsk: (callback) => {
+    const handler = (_e, payload) => callback(payload);
+    electron.ipcRenderer.on("agent:ask", handler);
+    return () => electron.ipcRenderer.removeListener("agent:ask", handler);
+  },
+  /** 提交卡片作答；返回 false 表示这次提问已超时/失效 */
+  agentAskAnswer: (requestId, answers) => electron.ipcRenderer.invoke("agent:ask-answer", requestId, answers),
+  /** 监听提问被关闭（超时 / 窗口销毁 / 已在别处作答） */
+  onAgentAskResolved: (callback) => {
+    const handler = (_e, payload) => callback(payload);
+    electron.ipcRenderer.on("agent:ask-resolved", handler);
+    return () => electron.ipcRenderer.removeListener("agent:ask-resolved", handler);
+  },
   // ---- 浏览器新标签页 ----
   /** 监听主进程拦截到的新窗口请求 → 在渲染进程中转为浏览器新标签 */
   onBrowserOpenTab: (callback) => {

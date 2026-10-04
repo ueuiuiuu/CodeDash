@@ -5,8 +5,18 @@
  * 管理流式事件的状态，按时间顺序累积 blocks。
  * 队列与 steer 由 agent-core 后端统一处理。
  */
+import type { ProjectType } from "./projects";
 
 // ---- 类型定义 ----
+
+/**
+ * 对话模式。
+ *   agent  — 全量工具，直接执行
+ *   plan   — 只读工具，先产出计划
+ *   chain  — 顺序任务队列
+ *   study  — Learn 知识库的学伴模式（题库工具，独立 system prompt）
+ */
+export type AgentMode = "agent" | "plan" | "chain" | "study";
 
 /** 与 agent-core 对齐的 diff 结构 */
 export type ToolDiff = {
@@ -96,6 +106,32 @@ export type ChainState = {
   currentIndex: number;
 };
 
+// ---- ask_user 交互式提问（选择卡片） ----
+
+export type AgentAskOption = { id: string; label: string; description?: string };
+
+export type AgentAskQuestion = {
+  id: string;
+  header: string;
+  question: string;
+  type: "single" | "multi" | "text";
+  options: AgentAskOption[];
+  allowOther: boolean;
+  placeholder: string;
+};
+
+/** 主进程推来的提问卡片（agent-core 的 ask_user 工具发起） */
+export type AgentAskPayload = {
+  requestId: string;
+  title: string;
+  questions: AgentAskQuestion[];
+};
+
+export type PendingAsk = AgentAskPayload;
+
+/** 单题作答：选择型填 selected（选项 id 数组），文本型填 text */
+export type AskAnswer = { id: string; selected?: string[]; text?: string };
+
 // ---- 队列（前端只做 UI 追踪，实际排队由后端处理） ----
 
 export type QueuedItem = {
@@ -128,6 +164,78 @@ function notifyQueueChange() {
 
 function notifyActiveChange() {
   for (const cb of _activeListeners) cb(_active);
+}
+
+// ---- ask_user 待作答卡片 ----
+
+let _pendingAsks: PendingAsk[] = [];
+const _askListeners: Set<(asks: PendingAsk[]) => void> = new Set();
+let _askIpcBound = false;
+
+function notifyAskChange() {
+  for (const cb of _askListeners) cb([..._pendingAsks]);
+}
+
+/** 订阅待作答卡片（返回取消订阅函数）；会立刻回放一次当前值 */
+export function subscribeAsks(cb: (asks: PendingAsk[]) => void): () => void {
+  _askListeners.add(cb);
+  cb([..._pendingAsks]);
+  return () => {
+    _askListeners.delete(cb);
+  };
+}
+
+/** 绑定一次 IPC 事件（ChatPanel 挂载时调用，幂等） */
+export function bindAskEvents(): void {
+  if (_askIpcBound) return;
+  _askIpcBound = true;
+
+  window.udash.onAgentAsk((payload) => {
+    if (!payload?.requestId) return;
+    if (_pendingAsks.some((a) => a.requestId === payload.requestId)) return;
+    _pendingAsks = [
+      ..._pendingAsks,
+      {
+        requestId: payload.requestId,
+        title: payload.title || "需要你确认",
+        questions: Array.isArray(payload.questions) ? payload.questions : [],
+      },
+    ];
+    notifyAskChange();
+  });
+
+  // 超时 / 窗口销毁 / 已在别处作答 → 收起卡片
+  window.udash.onAgentAskResolved((payload) => {
+    if (!payload?.requestId) return;
+    const before = _pendingAsks.length;
+    _pendingAsks = _pendingAsks.filter((a) => a.requestId !== payload.requestId);
+    if (_pendingAsks.length !== before) notifyAskChange();
+  });
+}
+
+/** 提交作答；false 表示这次提问已经失效（超时等） */
+export async function answerAsk(requestId: string, answers: AskAnswer[]): Promise<boolean> {
+  const normalized: AskAnswer[] = answers
+    .map((a) => {
+      const selected = Array.isArray(a.selected) ? a.selected.filter((s) => !!s) : [];
+      const text = typeof a.text === "string" ? a.text.trim() : "";
+      return {
+        id: a.id,
+        ...(selected.length > 0 ? { selected } : {}),
+        ...(text ? { text } : {}),
+      };
+    })
+    .filter((a) => a.selected || a.text);
+
+  let ok = false;
+  try {
+    ok = await window.udash.agentAskAnswer(requestId, normalized);
+  } catch {
+    ok = false;
+  }
+  _pendingAsks = _pendingAsks.filter((a) => a.requestId !== requestId);
+  notifyAskChange();
+  return ok;
 }
 
 // ---- LLM Request Body Debug 监听器 ----
@@ -290,7 +398,7 @@ async function _chatInternal(
   message: string,
   onEvent: (state: StreamState) => void,
   sessionId?: string,
-  mode?: "agent" | "plan" | "chain",
+  mode?: AgentMode,
   allowedTools?: string[],
 ): Promise<void> {
   const id = _randomId();
@@ -593,7 +701,7 @@ export const agent = {
     message: string,
     onEvent: (state: StreamState) => void,
     sessionId?: string,
-    mode?: "agent" | "plan" | "chain",
+    mode?: AgentMode,
     allowedTools?: string[],
   ): Promise<void> {
     await _chatInternal(message, onEvent, sessionId, mode, allowedTools);
@@ -607,10 +715,16 @@ export const agent = {
     await agent.request("chat/steer", { input });
   },
 
-  /** 设置工作目录 */
-  setWorkspace(root: string): void {
+  /**
+   * 设置工作目录。
+   *
+   * projectType 可选：learn 项目的工作目录是「资料文件夹」（<root>/files），
+   * 那里没有 .udash/project.json，必须显式带上类型，CodeSearch 索引才会按
+   * 文档模式（info/learn）扫描，而不是按代码项目扫描。
+   */
+  setWorkspace(root: string, projectType?: ProjectType): void {
     _workspaceRoot = root;
-    this.request("workspace/change", { root }).catch(() => {});
+    this.request("workspace/change", { root, projectType }).catch(() => {});
   },
 
   /** 获取当前工作目录 */
@@ -651,6 +765,11 @@ export const agent = {
   /** 停止当前请求 + 清空队列 */
   async stopChat(): Promise<void> {
     _activeChatIds.clear();
+    // 中断时把还没作答的提问卡片收起（主进程那侧的等待会自然超时，不影响后续对话）
+    if (_pendingAsks.length > 0) {
+      _pendingAsks = [];
+      notifyAskChange();
+    }
     await agent.request("chat/abort");
   },
 
@@ -821,6 +940,15 @@ export const agent = {
 
   async rejectTool(): Promise<void> {
     await this.request("tool/reject");
+  },
+
+  // ==========================================================
+  // ask_user 交互式提问
+  // ==========================================================
+
+  /** 提交选择卡片的作答 */
+  async answerAsk(requestId: string, answers: AskAnswer[]): Promise<boolean> {
+    return answerAsk(requestId, answers);
   },
 
   // ==========================================================

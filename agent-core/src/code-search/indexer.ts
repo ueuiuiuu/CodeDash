@@ -21,18 +21,19 @@ import {
 } from "./model-lock.js";
 import { getEmbedding } from "../llm/embedding.js";
 import type { CodeChunk, CodeSearchResult, IndexProgress } from "./types.js";
+import type { ProjectType } from "../types.js";
 
 export type { CodeSearchResult, IndexProgress };
 
 export class CodeIndexer {
   #store: VectorStore;
   #workspaceRoot: string;
-  #projectType: "standard" | "info" | "clean";
+  #projectType: ProjectType;
   #isBuilding = false;
   #buildPromise: Promise<void> | null = null;
   #onProgress: ((p: IndexProgress) => void) | null = null;
 
-  constructor(workspaceRoot: string, projectType: "standard" | "info" | "clean" = "standard") {
+  constructor(workspaceRoot: string, projectType: ProjectType = "standard") {
     this.#workspaceRoot = workspaceRoot;
     this.#projectType = projectType;
     this.#store = new VectorStore(workspaceRoot);
@@ -116,8 +117,8 @@ export class CodeIndexer {
 
     // Step 1: 扫描
     this.#notify("scanning", 0);
-    const isInfo = this.#projectType === "info";
-    const files = isInfo ? scanInfoFiles(root) : scanFiles(root);
+    const isDocMode = this.#projectType === "info" || this.#projectType === "learn";
+    const files = isDocMode ? scanInfoFiles(root) : scanFiles(root);
     this.#notify("scanning", 20, `${files.length} files found`);
 
     // Step 2: Merkle 树
@@ -125,7 +126,7 @@ export class CodeIndexer {
 
     // Step 3: 分块
     this.#notify("chunking", 40);
-    const { chunks } = isInfo ? chunkInfoFiles(files, root) : chunkFiles(files, root);
+    const { chunks } = isDocMode ? chunkInfoFiles(files, root) : chunkFiles(files, root);
     this.#notify("chunking", 60, `${chunks.length} chunks`);
 
     if (chunks.length === 0) {
@@ -198,8 +199,8 @@ export class CodeIndexer {
     }
 
     // 扫描当前文件
-    const isInfo = this.#projectType === "info";
-    const currentFiles = isInfo ? scanInfoFiles(root) : scanFiles(root);
+    const isDocMode = this.#projectType === "info" || this.#projectType === "learn";
+    const currentFiles = isDocMode ? scanInfoFiles(root) : scanFiles(root);
 
     // diff
     const { changed, deleted } = diffMerkle(meta.fileHashes, currentFiles, root);
@@ -216,7 +217,7 @@ export class CodeIndexer {
 
     // 重新分块 + 向量化变更文件
     if (changed.length > 0) {
-      const { chunks } = isInfo ? chunkInfoFiles(changed, root) : chunkFiles(changed, root);
+      const { chunks } = isDocMode ? chunkInfoFiles(changed, root) : chunkFiles(changed, root);
 
       // 删除这些文件的旧 chunk（所有维度）
       for (const changedFile of changed) {

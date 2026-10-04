@@ -25,6 +25,7 @@ import type {
   ToolResult,
   ContentPart,
   SubAgentTrace,
+  ProjectType,
 } from "../types.js";
 import { contentToStr } from "../types.js";
 import { config, isEmbeddingEnabled } from "../config.js";
@@ -44,6 +45,7 @@ import { recall } from "./recall.js";
 import { estimateTokens } from "../context/tokenizer.js";
 import { parsePlanFile, getPlanPath, savePlanFile, readPlanFile, isPlanContent } from "../plan/plan-file.js";
 import { buildPlanSystemPrompt } from "../plan/plan-prompt.js";
+import { buildStudySystemPrompt } from "../learn/learn-prompt.js";
 import { loadTodos, updateTodos, syncPlanToTodos } from "../plan/todo-manager.js";
 import { createTodoWriteTool } from "../tools/builtins/todo-write.js";
 import { codeSearchTool, setCodeIndexer } from "../tools/builtins/code-search.js";
@@ -56,7 +58,50 @@ import { scanProject } from "../init/project-scanner.js";
 import { saveAutoMemory, loadAutoMemories, cleanAutoMemory } from "../memory/auto-memory.js";
 
 // Plan 模式允许的只读工具集
-const PLAN_READONLY_TOOLS = new Set(["ReadFile", "Grep", "Glob", "WebFetch", "expand_turn", "todo_write", "code_search"]);
+const PLAN_READONLY_TOOLS = new Set(["ReadFile", "Grep", "Glob", "WebFetch", "expand_turn", "todo_write", "code_search", "ask_user"]);
+
+/**
+ * study 模式专属工具（题库读写 + 提取产物）。
+ * 这些工具只在 study 模式暴露 —— 否则普通项目的工具面会混进一堆题库操作，
+ * 既浪费 token 也会诱导模型误用。过滤点有两处：runTurn 的流式工具面与
+ * #buildSystemPrompt 的工具清单，两处必须同步。
+ */
+const STUDY_ONLY_TOOLS = new Set([
+  "bank_search",
+  "bank_get_question",
+  "bank_list_folders",
+  "bank_add_folder",
+  "bank_add_question",
+  "bank_update_question",
+  "bank_delete_question",
+  "save_explanation",
+  "show_artifact",
+  "record_read",
+  "record_write_entry",
+  "record_delete_entry",
+  "record_write_todo",
+]);
+
+/**
+ * study 模式允许的全部工具：题库工具 + 通用读写/检索工具。
+ * 刻意不含 Bash、浏览器与桌面控制类工具 —— 学习场景用不到，且风险高。
+ */
+const STUDY_TOOLS = new Set([
+  ...STUDY_ONLY_TOOLS,
+  "ReadFile",
+  "WriteFile",
+  "CreateFile",
+  "EditFile",
+  "EditLine",
+  "Grep",
+  "Glob",
+  "WebFetch",
+  "code_search",
+  "todo_write",
+  "expand_turn",
+  // 出题前用来确认题型组合 / 题量 / 抽取要求的选择卡片
+  "ask_user",
+]);
 
 // SubAgent 只读工具集（不含 todo_write、不含 subagent_explore 自身、不含写工具）
 const SUBAGENT_READONLY_TOOLS = new Set([
@@ -153,7 +198,7 @@ export type QueuedOperation = {
   sessionId?: string;
   workspaceRoot?: string;
   systemPrompt?: string;
-  mode?: "agent" | "plan";
+  mode?: "agent" | "plan" | "study";
   allowedTools?: string[];
   resolve: (turn: Turn) => void;
   reject: (err: Error) => void;
@@ -505,7 +550,7 @@ export class MainAgent {
    * 幂等: 多次调用不会重复初始化。
    * 工具始终注册 (LLM 可看到)，索引仅在 embedding 可用时构建。
    */
-  async initCodeIndexer(workspaceRoot: string): Promise<void> {
+  async initCodeIndexer(workspaceRoot: string, projectTypeOverride?: ProjectType): Promise<void> {
     // 工具始终注册 (如果尚未注册)
     try {
       this.#registry.registerAll([codeSearchTool]);
@@ -550,16 +595,18 @@ export class MainAgent {
       return;
     }
 
-    // 读取项目类型
-    let projectType: "standard" | "info" | "clean" = "standard";
-    try {
-      const configPath = path.join(workspaceRoot, ".udash", "project.json");
-      if (fs.existsSync(configPath)) {
-        const raw = fs.readFileSync(configPath, "utf-8");
-        const config = JSON.parse(raw);
-        if (config.type) projectType = config.type;
-      }
-    } catch {}
+    // 读取项目类型（渲染层显式传入优先，其次读工作目录下的 .udash/project.json）
+    let projectType: ProjectType = projectTypeOverride ?? "standard";
+    if (!projectTypeOverride) {
+      try {
+        const configPath = path.join(workspaceRoot, ".udash", "project.json");
+        if (fs.existsSync(configPath)) {
+          const raw = fs.readFileSync(configPath, "utf-8");
+          const config = JSON.parse(raw);
+          if (config.type) projectType = config.type;
+        }
+      } catch {}
+    }
 
     this.#codeIndexer = new CodeIndexer(workspaceRoot, projectType);
     this.#codeIndexWorkspace = workspaceRoot;
@@ -714,7 +761,7 @@ export class MainAgent {
     sessionId?: string,
     workspaceRoot?: string,
     systemPrompt?: string,
-    mode?: "agent" | "plan",
+    mode?: "agent" | "plan" | "study",
     allowedTools?: string[],
   ): Promise<Turn> {
     return new Promise<Turn>((resolve, reject) => {
@@ -1235,7 +1282,7 @@ export class MainAgent {
     workspaceRoot?: string,
     systemPrompt?: string,
     sessionId?: string,
-    mode?: "agent" | "plan",
+    mode?: "agent" | "plan" | "study",
     allowedTools?: string[],
     worker?: WorkerState,
   ): Promise<Turn> {
@@ -1339,8 +1386,9 @@ export class MainAgent {
       send({ type: "context_ready" });
     }
 
-    // 3. System prompt (含工具定义, Plan 模式下仅包含只读工具)
+    // 3. System prompt (含工具定义, Plan / Study 模式下分别只暴露对应工具面)
     const isPlanMode = mode === "plan";
+    const isStudyMode = mode === "study";
     let fullSystemPrompt: string;
     try {
       fullSystemPrompt = this.#buildSystemPrompt(
@@ -1349,6 +1397,7 @@ export class MainAgent {
         isPlanMode,
         this.#session.session.id,
         allowedTools,
+        isStudyMode,
       );
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : String(e);
@@ -1441,10 +1490,13 @@ export class MainAgent {
       let responseText = "";
       const toolCalls: ToolCall[] = [];
 
-      // Plan 模式：function calling 也仅暴露只读工具，避免 LLM 在 schema 中看到写工具产生矛盾
+      // Plan / Study 模式：function calling 也仅暴露对应工具面，
+      // 避免 LLM 在 schema 中看到不该用的工具产生矛盾
       let chatToolsRaw = isPlanMode
         ? this.#registry.getAll().filter((t) => PLAN_READONLY_TOOLS.has(t.name))
-        : this.#registry.getAll();
+        : isStudyMode
+          ? this.#registry.getAll().filter((t) => STUDY_TOOLS.has(t.name))
+          : this.#registry.getAll().filter((t) => !STUDY_ONLY_TOOLS.has(t.name));
       // RBAC 工具白名单过滤（Agent 模式）
       if (!isPlanMode && allowedTools && allowedTools.length > 0) {
         const allowedSet = new Set(allowedTools);
@@ -2102,12 +2154,15 @@ export class MainAgent {
     isPlanMode?: boolean,
     sessionId?: string,
     allowedTools?: string[],
+    isStudyMode?: boolean,
   ): string {
     const allTools = this.#registry.toOpenAIFormat();
-    // Plan 模式：仅提供只读工具
+    // Plan / Study 模式：仅提供对应工具面；其它模式隐藏 study 专属工具
     let tools = isPlanMode
       ? allTools.filter((t) => PLAN_READONLY_TOOLS.has(t.function.name))
-      : allTools;
+      : isStudyMode
+        ? allTools.filter((t) => STUDY_TOOLS.has(t.function.name))
+        : allTools.filter((t) => !STUDY_ONLY_TOOLS.has(t.function.name));
     // RBAC 工具白名单过滤（Agent 模式）
     if (!isPlanMode && allowedTools && allowedTools.length > 0) {
       const allowedSet = new Set(allowedTools);
@@ -2120,6 +2175,18 @@ export class MainAgent {
 
     // system.main 覆盖：完全替换整个 system prompt
     const systemOverride = getPromptOverride("system.main");
+
+    // study 模式：题库学伴人格，走完全独立的提示词，不参与软件工程四阶段工作流。
+    // 与 plan 一样支持整段覆盖（study.system），覆盖值为 null 时用内置版本。
+    if (isStudyMode) {
+      const studyOverride = getPromptOverride("study.system");
+      if (studyOverride) {
+        return studyOverride
+          .replaceAll("{workspaceRoot}", wsRoot)
+          .replaceAll("{toolDescs}", toolDescs);
+      }
+      return buildStudySystemPrompt(toolDescs, wsRoot);
+    }
 
     if (isPlanMode) {
       const sid = sessionId ?? this.#session.session.id;
@@ -2232,6 +2299,21 @@ export class MainAgent {
       `- 对用户用中文回答，技术术语可保留英文`,
       `- 修改完成后给出简洁总结：改了哪些文件、改了什么、为什么`,
       `- 任务无法完全完成时，说明已完成部分和未完成部分及原因`,
+      ``,
+      `## 推荐问答（回复结尾）`,
+      `回答结束后，在**最后**输出一个 \`\`\`suggested 围栏，里面每行一个后续动作，2-4 行：`,
+      ``,
+      "```suggested",
+      `运行相关测试验证这次改动`,
+      `把这次改动提交到当前分支`,
+      `再补两个边界情况的用例`,
+      "```",
+      ``,
+      `要求：`,
+      `- 每行是一句可以独立成立的指令，用户点一下就等于把这句话发给你（聊天气泡下方会渲染成可点击的按钮）`,
+      `- 与本次回答强相关：刚改过的文件、还没验证的地方、合理的下一步；不要写泛泛的客套话`,
+      `- 不要在别处重复这些句子；这个围栏必须是回复的最后内容`,
+      `- 本次没有值得推荐的后续动作时，整段省略`,
     ];
 
     return lines.filter((l): l is string => l !== null).join("\n");
@@ -2250,7 +2332,7 @@ function buildCompactToolList(tools: Array<{ function: { name: string; descripti
     { icon: "🌐", label: "浏览器", match: (n) => n.startsWith("Browser") },
     { icon: "🖥️", label: "桌面控制", match: (n) => n.startsWith("Computer") },
     { icon: "🧩", label: "子代理/工作流", match: (n) => ["subagent_explore","workflow_run"].includes(n) },
-    { icon: "📋", label: "内置", match: (n) => ["expand_turn","todo_write"].includes(n) },
+    { icon: "📋", label: "内置", match: (n) => ["expand_turn","todo_write","ask_user"].includes(n) },
   ];
 
   const toolNames = new Set(tools.map((t) => t.function.name));

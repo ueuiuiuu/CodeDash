@@ -1771,6 +1771,187 @@ html, body, #root {
   background: var(--bg-hover);
 }
 
+/* ---- ask_user 交互式提问卡片 ---- */
+
+.ask-card {
+  margin: 6px 8px;
+  padding: 10px 12px;
+  background: var(--bg-light);
+  border: 1px solid var(--accent);
+  border-radius: 14px;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+
+.ask-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.ask-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.ask-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-bright);
+}
+
+.ask-sub {
+  font-size: 11px;
+  color: var(--fg-dim);
+  margin-left: auto;
+}
+
+.ask-question {
+  margin-bottom: 8px;
+}
+
+.ask-q-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+
+.ask-q-tag {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--bg-hover);
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+
+.ask-q-text {
+  font-size: 12px;
+  color: var(--fg-bright);
+}
+
+.ask-q-hint {
+  font-size: 10px;
+  color: var(--fg-dim);
+}
+
+.ask-options {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ask-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--fg);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.ask-option:hover {
+  border-color: var(--accent);
+}
+
+.ask-option.active {
+  border-color: var(--accent);
+  background: rgba(0, 120, 212, 0.12);
+}
+
+.ask-option-mark {
+  width: 12px;
+  flex-shrink: 0;
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.ask-option-label {
+  flex-shrink: 0;
+}
+
+.ask-option-desc {
+  color: var(--fg-dim);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ask-input {
+  width: 100%;
+  margin-top: 4px;
+  padding: 5px 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--fg);
+  font-size: 12px;
+  font-family: inherit;
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.ask-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.ask-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ask-btn {
+  padding: 4px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-lighter);
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ask-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.ask-btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.ask-btn.primary:hover:not(:disabled) {
+  background: #0098ff;
+}
+
+.ask-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* ---- 消息队列 ---- */
 
 .queue-area {
@@ -4812,6 +4993,14 @@ html, body, #root {
   border-color: #8b5cf6;
   background: rgba(139, 92, 246, 0.06);
 }
+.mode-select-toggle.mode-study {
+  border-color: rgba(16, 185, 129, 0.3);
+  color: #10b981;
+}
+.mode-select-toggle.mode-study:hover {
+  border-color: #10b981;
+  background: rgba(16, 185, 129, 0.06);
+}
 .mode-select-icon {
   font-size: 14px;
   line-height: 1;
@@ -4906,6 +5095,10 @@ html, body, #root {
 .mode-select-item.active.mode-item-chain {
   color: #8b5cf6;
   background: rgba(139, 92, 246, 0.08);
+}
+.mode-select-item.active.mode-item-study {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.08);
 }
 /* RBAC 角色选择下拉框 */
 .role-select {
@@ -5811,6 +6004,11 @@ html, body, #root {
   border-top: 1px solid var(--border);
 }
 
+/* 底部左侧的次要操作（其余按钮仍靠右） */
+.modal-footer-lead {
+  margin-right: auto;
+}
+
 /* ---- Project Type Card ---- */
 
 .project-type-card:hover {
@@ -5850,6 +6048,11 @@ html, body, #root {
 .project-type-badge.clean {
   background: rgba(64, 192, 128, 0.15);
   color: #40c080;
+}
+
+.project-type-badge.learn {
+  background: rgba(200, 128, 255, 0.15);
+  color: #c880ff;
 }
 
 /* ---- Clean Layout ---- */
@@ -6664,3 +6867,1155 @@ html, body, #root {
 
 
 
+
+/* ============================================================
+   Learn 模式：题库 / 收藏 / 文件夹 + study 对话面板
+   ============================================================ */
+
+/* 虚拟文档标签：用紫色与真实文件标签区分 */
+.editor-tab-virtual {
+  font-style: normal;
+  color: #c880ff;
+}
+.editor-tab-virtual.active {
+  color: #d9a6ff;
+}
+
+/* ---- 左栏 ---- */
+.learn-left {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+.learn-left-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 60px;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+}
+.learn-left-section.grow {
+  flex: 1;
+  min-height: 120px;
+}
+.learn-left-body {
+  flex: 1;
+  overflow: auto;
+  padding: 4px 0 6px;
+}
+.learn-left-empty {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--fg-dim);
+  font-style: italic;
+}
+.learn-left-footer {
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+}
+.learn-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--fg);
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+.learn-tree-item:hover {
+  background: var(--bg-lighter);
+}
+.learn-tree-item.active {
+  background: var(--accent-alpha, rgba(86, 156, 214, 0.15));
+  color: var(--fg-bright);
+}
+.learn-tree-toggle {
+  width: 12px;
+  flex-shrink: 0;
+  color: var(--fg-dim);
+  text-align: center;
+}
+.learn-tree-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.learn-tree-count {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--fg-dim);
+  background: var(--bg-lighter);
+  border-radius: 8px;
+  padding: 0 6px;
+}
+
+/* ---- 中间区域文档 ---- */
+.learn-doc {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+}
+.learn-doc-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.learn-doc-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg-bright);
+}
+.learn-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.learn-toolbar-spacer {
+  flex: 1;
+}
+.learn-toolbar-hint {
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.learn-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  padding: 6px 12px 0;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.learn-crumb {
+  background: none;
+  border: none;
+  color: var(--accent);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.learn-crumb:hover {
+  text-decoration: underline;
+}
+.learn-crumb-sep {
+  color: var(--fg-dim);
+  font-size: 11px;
+}
+.learn-doc-body {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.learn-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.learn-section-title {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--fg-dim);
+}
+.learn-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.learn-empty-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+/* ---- 按钮 / 输入框 ---- */
+.learn-btn {
+  background: var(--bg-lighter);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  border-radius: 4px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.learn-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.learn-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.learn-btn.primary {
+  background: var(--accent-alpha, rgba(86, 156, 214, 0.18));
+  border-color: var(--accent);
+  color: var(--fg-bright);
+}
+.learn-btn.active {
+  background: var(--accent-alpha, rgba(86, 156, 214, 0.2));
+  border-color: var(--accent);
+  color: var(--fg-bright);
+}
+.learn-btn.danger:hover {
+  border-color: #ef4444;
+  color: #ef4444;
+}
+.learn-btn.know:hover {
+  border-color: #22c55e;
+  color: #22c55e;
+}
+.learn-btn.dontknow:hover {
+  border-color: #f59e0b;
+  color: #f59e0b;
+}
+.learn-btn.ask-ai {
+  background: rgba(200, 128, 255, 0.15);
+  border-color: rgba(200, 128, 255, 0.5);
+  color: #c880ff;
+}
+.learn-btn.ask-ai:hover {
+  border-color: #c880ff;
+}
+.learn-btn.full {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+.learn-icon-btn {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 4px;
+  font-family: inherit;
+}
+.learn-icon-btn:hover {
+  color: var(--accent);
+}
+.learn-input,
+.learn-textarea {
+  background: var(--bg);
+  color: var(--fg-bright);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  min-width: 120px;
+}
+.learn-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  line-height: 1.5;
+}
+.learn-inline-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.learn-inline-form.column {
+  flex-direction: column;
+  align-items: stretch;
+}
+.learn-form-hint {
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.learn-inline-actions {
+  display: flex;
+  gap: 6px;
+}
+.learn-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.learn-field-label {
+  font-size: 11px;
+  color: var(--fg-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.learn-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.learn-card {
+  background: var(--bg-lighter);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+}
+.learn-question-text {
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--fg-bright);
+}
+
+/* ---- 文件夹卡片 ---- */
+.learn-folder-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+.learn-folder-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg-lighter);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.learn-folder-card:hover {
+  border-color: var(--accent);
+}
+.learn-folder-name {
+  color: var(--fg-bright);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.learn-folder-meta {
+  font-size: 10px;
+  color: var(--fg-dim);
+}
+.learn-folder-actions {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: none;
+  gap: 2px;
+}
+.learn-folder-card:hover .learn-folder-actions {
+  display: flex;
+}
+
+/* ---- 题目方格 ---- */
+.learn-question-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.learn-qcell {
+  width: 30px;
+  height: 30px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-lighter);
+  color: var(--fg);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.learn-qcell:hover {
+  border-color: var(--accent);
+}
+.learn-qcell.tone-mastered {
+  background: rgba(34, 197, 94, 0.18);
+  border-color: rgba(34, 197, 94, 0.5);
+  color: #7ee2a8;
+}
+.learn-qcell.tone-pinned {
+  background: rgba(200, 128, 255, 0.18);
+  border-color: rgba(200, 128, 255, 0.5);
+  color: #d9a6ff;
+}
+.learn-qcell.tone-level1 {
+  background: rgba(86, 156, 214, 0.16);
+  border-color: rgba(86, 156, 214, 0.45);
+  color: #9ccbf0;
+}
+.learn-qcell.tone-level2 {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #f3c07b;
+}
+
+/* ---- 状态徽标 ---- */
+.learn-tone-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+}
+.learn-tone-badge.tone-mastered {
+  color: #7ee2a8;
+  border-color: rgba(34, 197, 94, 0.5);
+}
+.learn-tone-badge.tone-pinned {
+  color: #d9a6ff;
+  border-color: rgba(200, 128, 255, 0.5);
+}
+.learn-tone-badge.tone-level1 {
+  color: #9ccbf0;
+  border-color: rgba(86, 156, 214, 0.45);
+}
+.learn-tone-badge.tone-level2 {
+  color: #f3c07b;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+/* ---- 选项 ---- */
+.learn-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.learn-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-lighter);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.learn-option.correct {
+  border-color: rgba(34, 197, 94, 0.6);
+  background: rgba(34, 197, 94, 0.12);
+}
+.learn-option-label {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--accent);
+  min-width: 14px;
+}
+.learn-option-text {
+  color: var(--fg);
+}
+
+/* ---- 答案 / 解析 ---- */
+.learn-answer-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.learn-answer-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.learn-answer-text {
+  font-size: 14px;
+  font-weight: 600;
+  color: #7ee2a8;
+}
+.learn-explanation {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg-lighter);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+
+/* ---- 列表项 / 提取产物题目卡 ---- */
+.learn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.learn-list-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-lighter);
+  padding: 6px 8px;
+  font-size: 12px;
+}
+.learn-list-item.artifact-question {
+  align-items: flex-start;
+}
+.learn-list-tone {
+  flex-shrink: 0;
+  width: 34px;
+  height: 24px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.learn-list-tone.tone-mastered {
+  color: #7ee2a8;
+  border-color: rgba(34, 197, 94, 0.5);
+}
+.learn-list-tone.tone-pinned {
+  color: #d9a6ff;
+  border-color: rgba(200, 128, 255, 0.5);
+}
+.learn-list-tone.tone-level1 {
+  color: #9ccbf0;
+  border-color: rgba(86, 156, 214, 0.45);
+}
+.learn-list-tone.tone-level2 {
+  color: #f3c07b;
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.learn-list-index {
+  flex-shrink: 0;
+  width: 24px;
+  text-align: center;
+  color: var(--fg-dim);
+  font-size: 11px;
+}
+.learn-list-text {
+  flex: 1;
+  text-align: left;
+  background: none;
+  border: none;
+  color: var(--fg);
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  line-height: 1.5;
+}
+div.learn-list-text {
+  cursor: default;
+}
+.learn-list-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.learn-artifact-options {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.learn-artifact-option {
+  display: flex;
+  gap: 6px;
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.learn-artifact-answer {
+  margin-top: 4px;
+  color: #7ee2a8;
+  font-size: 12px;
+}
+
+/* ---- 统计 ---- */
+.learn-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 8px;
+}
+.learn-stat-card {
+  background: var(--bg-lighter);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+}
+.learn-stat-value {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--fg-bright);
+}
+.learn-stat-label {
+  font-size: 11px;
+  color: var(--fg-dim);
+  margin-top: 2px;
+}
+.learn-heatmap {
+  display: flex;
+  gap: 3px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.learn-heatmap-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.learn-heatmap-cell {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--bg-lighter);
+  border: 1px solid var(--border);
+  display: inline-block;
+}
+.learn-heatmap-cell.blank {
+  background: transparent;
+  border-color: transparent;
+}
+.learn-heatmap-cell.level-0 { background: var(--bg-lighter); }
+.learn-heatmap-cell.level-1 { background: rgba(34, 197, 94, 0.25); border-color: rgba(34, 197, 94, 0.3); }
+.learn-heatmap-cell.level-2 { background: rgba(34, 197, 94, 0.45); border-color: rgba(34, 197, 94, 0.5); }
+.learn-heatmap-cell.level-3 { background: rgba(34, 197, 94, 0.7); border-color: rgba(34, 197, 94, 0.75); }
+.learn-heatmap-cell.level-4 { background: #22c55e; border-color: #22c55e; }
+.learn-heatmap-legend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--fg-dim);
+  margin-top: 6px;
+}
+
+/* ---- 标题栏下拉菜单项 ---- */
+.tb-menu-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg);
+  padding: 7px 14px;
+  font-size: 12px;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+/* ---- 推荐提问 chips ---- */
+.suggested-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 2px;
+}
+.suggested-chip {
+  background: var(--bg-lighter);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  border-radius: 12px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  cursor: pointer;
+}
+.suggested-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-alpha, rgba(86, 156, 214, 0.15));
+}
+/* ---- question nav (prev / next in the same tab) ---- */
+.learn-qnav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.learn-qnav-pos {
+  font-size: 11px;
+  color: var(--fg-dim);
+  min-width: 44px;
+  text-align: center;
+}
+
+/* ============================================================
+   便携记录（QuickRecorder / 快捷记录器的 UDash 移植）
+   ------------------------------------------------------------
+   风格一律跟随 CodeDash：
+     - 配色走设计令牌（--bg / --fg / --border / --accent …），随应用主题
+       （深色 / 浅色 / 护眼黄 / 清新绿）一起切换；
+     - 按钮 / 输入框用 .learn-btn / .learn-input / .learn-textarea；
+     - 对话框外壳用通用的 .modal-* （见 RecordModal.tsx）。
+   这里只剩下这一页自己的**排布**（左栏按钮列、正文区、待办区、图表尺寸）。
+   原 Java 版的「设置颜色 / 切换风格」已移除；仅统计图表保留自带调色板 ——
+   那是数据语义（分片色、6 档色阶），不是皮肤。
+   ============================================================ */
+
+.record-doc {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+/* ---- 顶栏：日期 / 语录跑马灯 / 随机 / 搜索 ---- */
+.record-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.record-date {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  flex-shrink: 0;
+}
+.record-marquee {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.record-marquee-track {
+  display: inline-flex;
+  white-space: nowrap;
+  animation-name: record-marquee;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+.record-marquee-text {
+  padding-right: 60px;
+}
+@keyframes record-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+/* 用户偏好减少动效时，跑马灯退化成静态首条 */
+@media (prefers-reduced-motion: reduce) {
+  .record-marquee-track {
+    animation: none;
+  }
+}
+
+/* ---- 按钮 ----
+ * 便携记录不再自带一套按钮皮肤：左栏与顶栏一律用 .learn-btn，
+ * 这样它和 learn 模式其它面板是同一套观感，切换应用主题时一起变。
+ * 这里只保留本页特有的排版规则。
+ */
+
+/* ---- 主体：左栏按钮列 + 右栏正文/待办 ---- */
+.record-main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.record-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 8px;
+  width: 132px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+/* 「统计 / 年度热力图」在 Java 里叠在同一格，这里保持上下两行 */
+.record-action-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.record-action-group .learn-btn {
+  width: 100%;
+}
+.record-left > .learn-btn {
+  width: 100%;
+  text-align: center;
+}
+.record-right {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px 10px 0;
+}
+
+/* ---- 搜索栏 ---- */
+.record-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 6px;
+  flex-shrink: 0;
+}
+.record-search .learn-input {
+  flex: 1;
+}
+.record-search-hint {
+  font-size: 11px;
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+/* ---- 正文区 ---- */
+.record-text-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.record-textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  resize: none;
+  box-sizing: border-box;
+  background: transparent;
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 10px;
+  font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+  font-size: 13px;
+  line-height: 1.65;
+  tab-size: 4;
+  outline: none;
+}
+.record-textarea:focus {
+  border-color: var(--accent);
+}
+.record-text-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  flex-shrink: 0;
+  min-height: 26px;
+}
+.record-hint-inline,
+.record-dim {
+  font-size: 11px;
+  opacity: 0.65;
+}
+.record-notice-inline {
+  font-size: 11px;
+  color: #22c55e;
+}
+.record-error-inline {
+  color: #ef4444;
+}
+.record-warn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  padding: 6px 10px;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.1);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.record-loading {
+  padding: 24px;
+  text-align: center;
+  opacity: 0.7;
+}
+
+/* ---- 待办区（Java 固定高 180） ---- */
+.record-todo {
+  height: 180px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+  padding-top: 6px;
+}
+.record-todo-buttons {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 4px;
+  flex-shrink: 0;
+}
+.record-todo-buttons .learn-btn {
+  flex: 1;
+}
+.record-todo-list {
+  flex: 1;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px;
+}
+.record-todo-row {
+  padding: 3px 6px;
+  font-size: 12px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.record-todo-row:hover {
+  background: var(--bg-hover);
+}
+.record-todo-row.selected {
+  background: var(--accent-alpha, rgba(86, 156, 214, 0.2));
+  color: var(--fg-bright);
+}
+.record-todo-empty {
+  padding: 6px 8px;
+  font-size: 11px;
+  font-style: italic;
+  opacity: 0.6;
+}
+.record-todo-days {
+  padding-top: 4px;
+  text-align: center;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+/* ---- 弹窗 ----
+ * 外壳直接用 CodeDash 通用的 .modal-overlay / .modal-dialog / .modal-header /
+ * .modal-body / .modal-footer（见 RecordModal.tsx），这里只留弹窗内的表单排版。
+ */
+.record-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ---- 表单行 ---- */
+.record-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.record-field-label {
+  width: 140px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 12px;
+  opacity: 0.8;
+}
+.record-field-control {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.record-field-control .learn-input,
+.record-field-control .learn-textarea {
+  flex: 1;
+  min-width: 0;
+}
+.record-hint {
+  font-size: 12px;
+  opacity: 0.7;
+}
+.record-error {
+  font-size: 12px;
+  color: #ef4444;
+  white-space: pre-wrap;
+}
+.record-notice {
+  font-size: 12px;
+  color: #22c55e;
+  white-space: pre-wrap;
+}
+.record-quotes-area {
+  font-size: 12px;
+}
+.record-switch-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* ---- 周报结果 ---- */
+.record-weekly-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.record-weekly-row {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+}
+.record-weekly-label {
+  width: 64px;
+  flex-shrink: 0;
+  color: var(--fg-dim);
+  text-align: right;
+}
+.record-weekly-value {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-bright);
+}
+.record-weekly-path {
+  font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+/* ---- 统计 / 饼图 ---- */
+.record-stats-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.record-stats-body {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+.record-stats-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  flex-shrink: 0;
+}
+.record-stats-totals {
+  font-size: 12px;
+  line-height: 1.7;
+  text-align: center;
+}
+.record-stats-legend {
+  flex: 1;
+  min-width: 0;
+  max-height: 340px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.record-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.record-legend-chip {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.record-legend-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.record-pie {
+  display: block;
+}
+.record-pie-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed var(--border);
+  border-radius: 50%;
+  font-size: 12px;
+  opacity: 0.6;
+}
+
+/* ---- 年度热力图 ---- */
+.record-heatmap-panel {
+  background: var(--bg-light);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  max-height: 66vh;
+  overflow: auto;
+}
+.record-heatmap-months {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+}
+.record-heatmap-month {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.record-heatmap-month-title {
+  font-size: 11px;
+  font-weight: 600;
+}
+.record-heatmap-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 12px);
+  gap: 2px;
+  font-size: 9px;
+  color: var(--fg-dim);
+  text-align: center;
+}
+.record-heatmap-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 12px);
+  gap: 2px;
+}
+.record-heatmap-cell {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  box-sizing: border-box;
+}
+/* 没有记录的一天：不涂那档浅灰，直接用主题的浅底色，避免在深色主题上发白 */
+.record-heatmap-cell.empty {
+  background: var(--bg-lighter);
+}
+.record-heatmap-cell.blank {
+  background: transparent;
+  border-color: transparent;
+}
+.record-heatmap-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 11px;
+}
+.record-heatmap-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.record-heatmap-chip {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  box-sizing: border-box;
+}

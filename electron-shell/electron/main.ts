@@ -19,6 +19,10 @@ import os from "node:os";
 import { AgentBridge } from "./agent-bridge";
 import { gitService } from "./git-service";
 import { mouse, keyboard } from "@nut-tree/nut-js";
+import * as learnRepo from "./learn-db";
+import type { LearnDb } from "./learn-db";
+import * as recordRepo from "./record-store";
+import * as reportRepo from "./record-report";
 
 let mainWindow: BrowserWindow | null = null;
 let agentBridge: AgentBridge | null = null;
@@ -1341,6 +1345,746 @@ function registerGitHandlers(): void {
   });
 }
 
+// ============================================================
+// learn 模式（全局单例：题库 / 收藏 / 文件夹）
+// ============================================================
+
+let learnDbInstance: LearnDb | null = null;
+
+/** learn 项目的唯一根目录：<userData>/learn */
+function getLearnRoot(): string {
+  return path.join(app.getPath("userData"), "learn");
+}
+
+/**
+ * 幂等初始化 learn 目录与数据库。
+ * 创建 {root}/files（左栏「文件夹」段指向的目录）、{root}/.udash/project.json
+ * （让 agent-core 能识别项目类型）、以及 {root}/bank.db。
+ */
+function ensureLearnReady(): { root: string; db: LearnDb; filesDir: string } {
+  const root = getLearnRoot();
+  const filesDir = path.join(root, "files");
+  for (const dir of [root, filesDir, path.join(root, ".udash")]) {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const configPath = path.join(root, ".udash", "project.json");
+  let needWrite = true;
+  try {
+    if (fs.existsSync(configPath)) {
+      const cfg = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+      if (cfg && cfg.type === "learn") needWrite = false;
+    }
+  } catch {
+    // 配置损坏则重写
+  }
+  if (needWrite) {
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ type: "learn", metadata: { singleton: true } }, null, 2),
+      "utf-8",
+    );
+  }
+
+  if (!learnDbInstance) {
+    learnDbInstance = learnRepo.openLearnDb(path.join(root, "bank.db"));
+  }
+  return { root, db: learnDbInstance, filesDir };
+}
+
+/** 注册 learn 相关的 IPC handler（渲染进程调用） */
+function registerLearnIpc(): void {
+  const handle = (channel: string, fn: (db: LearnDb, ...args: any[]) => unknown) => {
+    ipcMain.handle(channel, async (_event, ...args: any[]) => {
+      const { db } = ensureLearnReady();
+      return fn(db, ...args);
+    });
+  };
+
+  // --- 初始化 / 路径 ---
+  ipcMain.handle("learn:init", async () => {
+    const { root, filesDir } = ensureLearnReady();
+    return { root, filesDir };
+  });
+  ipcMain.handle("learn:root", async () => {
+    const { root, filesDir } = ensureLearnReady();
+    return { root, filesDir };
+  });
+
+  // --- 文件夹 ---
+  handle("learn:bank:children", (db, parentId: number | null) => learnRepo.listFolders(db, parentId));
+  handle("learn:bank:tree", (db) => learnRepo.getFolderTree(db));
+  handle("learn:bank:folder", (db, id: number) => learnRepo.getFolder(db, id));
+  handle("learn:bank:folderPath", (db, id: number) => learnRepo.getFolderPath(db, id));
+  handle("learn:bank:addFolder", (db, name: string, parentId: number | null) =>
+    learnRepo.createFolder(db, name, parentId),
+  );
+  handle("learn:bank:updateFolder", (db, id: number, name: string) => {
+    learnRepo.updateFolder(db, id, name);
+    return true;
+  });
+  handle("learn:bank:deleteFolder", (db, id: number) => {
+    learnRepo.deleteFolder(db, id);
+    return true;
+  });
+
+  // --- 题目 ---
+  handle("learn:bank:questions", (db, folderId: number) => learnRepo.listQuestions(db, folderId));
+  handle("learn:bank:question", (db, id: number) => learnRepo.getQuestion(db, id));
+  handle("learn:bank:addQuestion", (db, data: learnRepo.QuestionInput) => learnRepo.createQuestion(db, data));
+  handle("learn:bank:updateQuestion", (db, id: number, patch: learnRepo.QuestionUpdate) => {
+    learnRepo.updateQuestion(db, id, patch);
+    return learnRepo.getQuestion(db, id);
+  });
+  handle("learn:bank:deleteQuestion", (db, id: number) => {
+    learnRepo.deleteQuestion(db, id);
+    return true;
+  });
+  handle("learn:bank:shuffle", (db, folderId: number) => learnRepo.shuffleFolder(db, folderId));
+  handle("learn:bank:batchImport", (db, folderId: number, items: learnRepo.QuestionInput[]) =>
+    learnRepo.batchImport(db, folderId, items),
+  );
+  handle("learn:bank:search", (db, query: string, topK?: number) =>
+    learnRepo.searchQuestions(db, query, topK ?? 20),
+  );
+
+  // --- 收藏 ---
+  handle("learn:bank:byCollection", (db, level: number) => learnRepo.listByCollectionLevel(db, level));
+  handle("learn:bank:collectionCounts", (db) => learnRepo.collectionCounts(db));
+
+  // --- 练习 ---
+  handle("learn:practice:record", (db, questionId: number, result: "correct" | "wrong", date?: string) => {
+    learnRepo.recordPractice(db, questionId, result, date);
+    return true;
+  });
+  handle("learn:practice:mark", (db, questionId: number, knows: boolean) =>
+    learnRepo.markQuestion(db, questionId, knows),
+  );
+  handle("learn:practice:collect", (db, id: number) => learnRepo.collectQuestion(db, id));
+  handle("learn:practice:uncollect", (db, id: number) => learnRepo.uncollectQuestion(db, id));
+  handle("learn:practice:favorite", (db, id: number) => learnRepo.favoriteQuestion(db, id));
+  handle("learn:practice:unfavorite", (db, id: number) => learnRepo.unfavoriteQuestion(db, id));
+  handle("learn:practice:setMastered", (db, id: number, mastered: boolean) =>
+    learnRepo.setMastered(db, id, mastered),
+  );
+  handle("learn:practice:resetFolder", (db, folderId: number) => learnRepo.resetFolderMastered(db, folderId));
+
+  // --- 统计 ---
+  handle("learn:stats:summary", (db) => learnRepo.statsSummary(db));
+  handle("learn:stats:heatmap", (db, days?: number, year?: number) => learnRepo.heatmapData(db, days ?? 365, year));
+  handle("learn:stats:daily", (db, days?: number) => learnRepo.dailyStats(db, days ?? 365));
+
+  // --- 提取产物 ---
+  handle("learn:artifact:get", (db, id: number) => learnRepo.getArtifact(db, id));
+  handle("learn:artifact:list", (db, limit?: number) => learnRepo.listArtifacts(db, limit ?? 50));
+  handle("learn:artifact:delete", (db, id: number) => {
+    learnRepo.deleteArtifact(db, id);
+    return true;
+  });
+
+  // --- 打开中间区域窗口（由渲染进程或主进程内部触发） ---
+  ipcMain.handle("learn:openDoc", async (_event, key: string, title: string) => {
+    mainWindow?.webContents.send("learn:open-doc", { key, title });
+    return true;
+  });
+}
+
+/**
+ * ask_user 工具的作答通道。
+ *
+ * agent-core 的 ui/ask 请求会**一直挂着**直到用户作答，所以这里必须：
+ *   1. 把卡片推给渲染进程（agent:ask），并用 requestId 记住 resolver
+ *   2. 等渲染进程通过 agent:ask-answer 交回答案
+ *   3. 兜底：10 分钟无响应、或窗口被销毁 → 按「未作答」返回，避免 agent 永久卡死
+ */
+const pendingAsks = new Map<string, (result: AskResult) => void>();
+let askSeq = 0;
+
+type AskResult = {
+  answered: boolean;
+  answers: Array<{ id: string; selected?: string[]; text?: string }>;
+  reason?: "timeout" | "no_window" | "skipped";
+};
+
+function registerAskHandlers(bridge: AgentBridge): void {
+  bridge.onHostRequest("ui/ask", async (params: any) => {
+    const questions = Array.isArray(params?.questions) ? params.questions : [];
+    if (questions.length === 0) throw new Error("ui/ask: questions is required");
+
+    const requestId = `ask_${Date.now()}_${askSeq++}`;
+    const payload = {
+      requestId,
+      title: String(params?.title ?? "需要你确认"),
+      questions,
+    };
+
+    return new Promise<AskResult>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const webContents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+
+      const finish = (result: AskResult) => {
+        if (!pendingAsks.has(requestId)) return;
+        pendingAsks.delete(requestId);
+        if (timer) clearTimeout(timer);
+        try { webContents?.removeListener("destroyed", onDestroyed); } catch { /* 已销毁 */ }
+        try { mainWindow?.webContents.send("agent:ask-resolved", { requestId, ...result }); } catch { /* 渲染进程已退出 */ }
+        resolve(result);
+      };
+
+      const onDestroyed = () => finish({ answered: false, answers: [], reason: "no_window" });
+
+      if (!webContents) {
+        resolve({ answered: false, answers: [], reason: "no_window" });
+        return;
+      }
+
+      pendingAsks.set(requestId, finish);
+      timer = setTimeout(() => finish({ answered: false, answers: [], reason: "timeout" }), 10 * 60 * 1000);
+      try { webContents.once("destroyed", onDestroyed); } catch { /* 忽略 */ }
+      webContents.send("agent:ask", payload);
+    });
+  });
+
+  ipcMain.handle("agent:ask-answer", async (_event, requestId: string, answers: unknown) => {
+    const finish = pendingAsks.get(requestId);
+    if (!finish) return false;
+    const list = Array.isArray(answers)
+      ? (answers as Array<Record<string, unknown>>).map((a) => ({
+          id: String(a?.id ?? ""),
+          selected: Array.isArray(a?.selected) ? (a!.selected as unknown[]).map((s) => String(s)) : undefined,
+          text: typeof a?.text === "string" ? (a!.text as string) : undefined,
+        }))
+      : [];
+    finish({ answered: list.length > 0, answers: list, reason: list.length > 0 ? undefined : "skipped" });
+    return true;
+  });
+}
+
+/** 注册 learn 相关的 host RPC handler（agent-core 的 study 工具调用） */
+function registerLearnHostHandlers(bridge: AgentBridge): void {
+  /**
+   * 包装「会修改题库」的 host RPC：成功后广播 learn:bank-changed。
+   *
+   * 为什么需要：agent（study 模式）的题库工具直接经 host RPC 改 SQLite，
+   * 渲染进程完全感知不到，已打开的题库 / 收藏 / 统计视图会停在旧数据上。
+   * 渲染进程自己的写入由 learnStore.notifyBankChanged() 处理，那条路径不经过这里。
+   */
+  const mutating = (method: string, fn: (params: any) => any): void => {
+    bridge.onHostRequest(method, async (params: any) => {
+      const result = await fn(params);
+      mainWindow?.webContents.send("learn:bank-changed");
+      return result;
+    });
+  };
+
+  bridge.onHostRequest("learn/bank/folders", async () => {
+    const { db } = ensureLearnReady();
+    return { folders: learnRepo.getFolderTree(db) };
+  });
+
+  bridge.onHostRequest("learn/bank/search", async (params: any) => {
+    const { db } = ensureLearnReady();
+    const results = learnRepo.searchQuestions(db, String(params?.query ?? ""), params?.topK ?? 20);
+    return { count: results.length, questions: results };
+  });
+
+  bridge.onHostRequest("learn/bank/get", async (params: any) => {
+    const { db } = ensureLearnReady();
+    const q = learnRepo.getQuestion(db, Number(params?.id));
+    if (!q) throw new Error(`题目 ${params?.id} 不存在`);
+    return { question: q };
+  });
+
+  mutating("learn/bank/add", async (params: any) => {
+    const { db } = ensureLearnReady();
+    // 未指定 folder_id 时，落到同名文件夹，找不到则自动创建
+    let folderId = params?.folder_id != null ? Number(params.folder_id) : null;
+    if (folderId == null) {
+      const name = String(params?.folder_name ?? "默认题库");
+      const found = (learnRepo.getFolderTree(db) as Array<{ id: number; name: string }>).find(
+        (f) => f.name === name,
+      );
+      folderId = found ? found.id : learnRepo.createFolder(db, name, null);
+    }
+    const id = learnRepo.createQuestion(db, {
+      folder_id: folderId,
+      question_type: params?.question_type ?? "text",
+      question_text: String(params?.question_text ?? ""),
+      options: params?.options ?? null,
+      answer: params?.answer ?? null,
+      explanation: params?.explanation ?? null,
+    });
+    return { id, folder_id: folderId };
+  });
+
+  mutating("learn/bank/update", async (params: any) => {
+    const { db } = ensureLearnReady();
+    const id = Number(params?.id);
+    learnRepo.updateQuestion(db, id, {
+      question_text: params?.question_text,
+      question_type: params?.question_type,
+      options: params?.options,
+      answer: params?.answer,
+      explanation: params?.explanation,
+    });
+    return { question: learnRepo.getQuestion(db, id) };
+  });
+
+  mutating("learn/bank/delete", async (params: any) => {
+    const { db } = ensureLearnReady();
+    const id = Number(params?.id);
+    const before = learnRepo.getQuestion(db, id);
+    if (!before) throw new Error(`题目 ${id} 不存在`);
+    learnRepo.deleteQuestion(db, id);
+    return { deleted: id };
+  });
+
+  mutating("learn/bank/folder/add", async (params: any) => {
+    const { db } = ensureLearnReady();
+    const id = learnRepo.createFolder(
+      db,
+      String(params?.name ?? "新文件夹"),
+      params?.parent_id != null ? Number(params.parent_id) : null,
+    );
+    return { id };
+  });
+
+  // 写回题目解析（对应推荐问答里的「写回覆盖解析 / 写回到解析末尾」）
+  mutating("learn/bank/saveExplanation", async (params: any) => {
+    const { db } = ensureLearnReady();
+    const id = Number(params?.id);
+    const q = learnRepo.getQuestion(db, id);
+    if (!q) throw new Error(`题目 ${id} 不存在`);
+    const content = String(params?.content ?? "");
+    const mode = params?.mode === "append" ? "append" : "overwrite";
+    const next =
+      mode === "append" && q.explanation ? `${q.explanation}\n\n${content}` : content;
+    learnRepo.updateQuestion(db, id, { explanation: next });
+    return { id, mode, explanation: next };
+  });
+
+  // 显示提取产物：写入库并在中间区域打开窗口
+  bridge.onHostRequest("learn/artifact/show", async (params: any) => {
+    const { db } = ensureLearnReady();
+    const id = learnRepo.createArtifact(
+      db,
+      String(params?.title ?? "提取产物"),
+      params?.format === "questions" ? "questions" : "markdown",
+      String(params?.content ?? ""),
+    );
+    const key = `learn://artifact/${id}`;
+    mainWindow?.webContents.send("learn:open-doc", { key, title: String(params?.title ?? "提取产物") });
+    return { id, key };
+  });
+
+  // 批量保存提取产物到题库
+  mutating("learn/artifact/saveToBank", async (params: any) => {
+    const { db } = ensureLearnReady();
+    const items = (params?.questions ?? []) as learnRepo.QuestionInput[];
+    const folderId = Number(params?.folder_id);
+    const ids = learnRepo.batchImport(db, folderId, items);
+    return { saved: ids.length, ids };
+  });
+}
+
+// ============================================================
+// 便携记录（QuickRecorder / 快捷记录器的 UDash 移植）
+// ============================================================
+//
+// 数据目录：<userData>/learn/record
+//   config.json       路径与配色（唯一由 UDash 自己定义的格式）
+//   便携记录.txt      正文，QuickRecorder 兼容格式
+//   语录.txt          一行一条
+//   待办.txt          内容|yyyy-MM-dd
+//   热力图数据.txt    年份,月.日,分钟
+//
+// 渲染层（对话框/文本编辑）与 agent-core（study 模式工具）走的是同一组
+// record-store 函数，任一侧写入后广播 learn:record-changed，另一侧刷新。
+
+/** 便携记录的数据目录：<userData>/learn/record */
+function getRecordDir(): string {
+  return path.join(getLearnRoot(), "record");
+}
+
+/** 幂等准备记录目录与配置，返回当前配置（每次都从磁盘重读，改完立即生效） */
+function ensureRecordConfig(): { dir: string; configPath: string; config: recordRepo.RecordConfig } {
+  const dir = getRecordDir();
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const configPath = path.join(dir, "config.json");
+  return { dir, configPath, config: recordRepo.loadConfig(configPath, dir) };
+}
+
+function readRecordSnapshot(): recordRepo.RecordSnapshot {
+  const { config } = ensureRecordConfig();
+  return recordRepo.snapshot(config);
+}
+
+function notifyRecordChanged(): void {
+  if (!mainWindow || mainWindow.webContents.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send("learn:record-changed");
+  } catch {
+    // 渲染进程已退出
+  }
+}
+
+/**
+ * 读配置 → 执行写入 → 广播 → 返回最新快照。
+ * 前端的对话框与 study 模式的工具都经这条路径落盘，保证两侧视图都不会停在旧数据上。
+ */
+function mutateRecord(fn: (config: recordRepo.RecordConfig) => void): recordRepo.RecordSnapshot {
+  const { config } = ensureRecordConfig();
+  fn(config);
+  notifyRecordChanged();
+  return recordRepo.snapshot(config);
+}
+
+/** 主窗口可能已销毁，dialog 的重载需要区分 */
+function pickOpenFile(title: string, defaultPath?: string): Promise<string | null> {
+  const options: Electron.OpenDialogOptions = {
+    title,
+    defaultPath,
+    properties: ["openFile"],
+    filters: [{ name: "文本文件", extensions: ["txt"] }],
+  };
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  return (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)).then(
+    (r) => (r.canceled || r.filePaths.length === 0 ? null : r.filePaths[0]),
+  );
+}
+
+function pickSaveFile(title: string, defaultPath?: string): Promise<string | null> {
+  const options: Electron.SaveDialogOptions = {
+    title,
+    defaultPath,
+    filters: [{ name: "文本文件", extensions: ["txt"] }],
+  };
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  return (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options)).then((r) =>
+    r.canceled || !r.filePath ? null : r.filePath,
+  );
+}
+
+/** 把 payload 里的 target 规整成 store 认识的形状（缺字段返回 undefined） */
+function asTimeTarget(raw: any): recordRepo.TimeEntryTarget | undefined {
+  if (!raw || typeof raw !== "object" || !raw.date || !raw.timeOfDay) return undefined;
+  return {
+    date: String(raw.date),
+    timeOfDay: String(raw.timeOfDay),
+    classHour: Number(raw.classHour) || 0,
+    minutes: Number(raw.minutes) || 0,
+    label: raw.label ?? null,
+    content: String(raw.content ?? ""),
+  };
+}
+
+function asContentTarget(raw: any): recordRepo.ContentTarget | undefined {
+  if (!raw || typeof raw !== "object" || !raw.date || !raw.key) return undefined;
+  return { date: String(raw.date), key: String(raw.key) };
+}
+
+function applyEntryUpsert(config: recordRepo.RecordConfig, payload: any): void {
+  const doc = recordRepo.loadDoc(config);
+  const value = payload?.value ?? {};
+  if (payload?.kind === "content") {
+    recordRepo.upsertContent(
+      doc,
+      String(value.date ?? ""),
+      String(value.key ?? ""),
+      String(value.content ?? ""),
+      asContentTarget(payload?.target),
+    );
+  } else {
+    recordRepo.upsertTimeEntry(
+      doc,
+      String(value.date ?? ""),
+      String(value.timeOfDay ?? ""),
+      {
+        classHour: Number(value.classHour) || 1,
+        minutes: Number(value.minutes) || 0,
+        label: value.label ?? null,
+        content: String(value.content ?? ""),
+      },
+      asTimeTarget(payload?.target),
+    );
+  }
+  recordRepo.saveDoc(config, doc);
+}
+
+function applyEntryDelete(config: recordRepo.RecordConfig, payload: any): { deleted: boolean } {
+  const doc = recordRepo.loadDoc(config);
+  const deleted =
+    payload?.kind === "content"
+      ? (() => {
+          const target = asContentTarget(payload?.target);
+          return target ? recordRepo.deleteContent(doc, target) : false;
+        })()
+      : (() => {
+          const target = asTimeTarget(payload?.target);
+          return target ? recordRepo.deleteTimeEntry(doc, target) : false;
+        })();
+  if (deleted) recordRepo.saveDoc(config, doc);
+  return { deleted };
+}
+
+function applyTodoUpsert(config: recordRepo.RecordConfig, payload: any): void {
+  const todos = recordRepo.loadTodos(config);
+  const value = payload?.value ?? {};
+  const item: recordRepo.TodoItem = {
+    content: String(value.content ?? "").trim(),
+    deadline: String(value.deadline ?? "").trim(),
+  };
+  const index = Number.isFinite(Number(payload?.index)) ? Number(payload.index) : -1;
+  if (index >= 0 && index < todos.length) todos[index] = item;
+  else todos.push(item);
+  recordRepo.saveTodos(config, todos);
+}
+
+function applyTodoDelete(config: recordRepo.RecordConfig, payload: any): { deleted: boolean } {
+  const todos = recordRepo.loadTodos(config);
+  const index = Number(payload?.index);
+  if (!Number.isFinite(index) || index < 0 || index >= todos.length) return { deleted: false };
+  todos.splice(index, 1);
+  recordRepo.saveTodos(config, todos);
+  return { deleted: true };
+}
+
+/** 注册便携记录的 IPC（渲染进程调用） */
+function registerRecordIpc(): void {
+  ipcMain.handle("record:load", async () => readRecordSnapshot());
+
+  // 正文区手改后「确认修改」：与 Java 一样先解析回结构、再按规范格式写回
+  ipcMain.handle("record:saveText", async (_e, text: string) =>
+    mutateRecord((config) => {
+      recordRepo.saveDoc(config, recordRepo.parseDoc(String(text ?? "")));
+    }),
+  );
+
+  ipcMain.handle("record:entry/upsert", async (_e, payload: any) =>
+    mutateRecord((config) => applyEntryUpsert(config, payload)),
+  );
+
+  ipcMain.handle("record:entry/delete", async (_e, payload: any) =>
+    mutateRecord((config) => applyEntryDelete(config, payload)),
+  );
+
+  ipcMain.handle("record:todo/upsert", async (_e, payload: any) =>
+    mutateRecord((config) => applyTodoUpsert(config, payload)),
+  );
+
+  ipcMain.handle("record:todo/delete", async (_e, payload: any) =>
+    mutateRecord((config) => applyTodoDelete(config, payload)),
+  );
+
+  ipcMain.handle("record:quotes/save", async (_e, quotes: string[]) =>
+    mutateRecord((config) => {
+      recordRepo.saveQuotes(
+        config,
+        (Array.isArray(quotes) ? quotes : []).map((q) => String(q).trim()).filter(Boolean),
+      );
+    }),
+  );
+
+  ipcMain.handle("record:config/save", async (_e, patch: any) =>
+    mutateRecord((config) => {
+      const { configPath } = ensureRecordConfig();
+      const next: recordRepo.RecordConfig = {
+        ...config,
+        recordPath: typeof patch?.recordPath === "string" && patch.recordPath.trim() ? patch.recordPath : config.recordPath,
+        quotesPath: typeof patch?.quotesPath === "string" && patch.quotesPath.trim() ? patch.quotesPath : config.quotesPath,
+        todoPath: typeof patch?.todoPath === "string" && patch.todoPath.trim() ? patch.todoPath : config.todoPath,
+        heatmapPath: typeof patch?.heatmapPath === "string" && patch.heatmapPath.trim() ? patch.heatmapPath : config.heatmapPath,
+      };
+      // 旧版本会带 theme / colors 过来（便携记录自己的配色）。视觉已改为跟随
+      // CodeDash 的设计令牌，这些字段直接忽略，但也不报错 —— 老前端不会因此崩。
+      recordRepo.saveConfig(configPath, next);
+      Object.assign(config, next);
+    }),
+  );
+
+  /**
+   * 一键生成学习周报。
+   *
+   * 周报同时汇总两个数据源：便携记录的学习时长、题库的练习记录（见 record-report.ts）。
+   * 落盘位置是资料文件夹下的 `周报/`，所以它会立刻出现在左栏的「文件夹」段里，
+   * 也可以用 Monaco 直接改。同一周重复生成会覆盖同名文件。
+   */
+  ipcMain.handle("record:weeklyReport", async (_e, weekOffset = 0) => {
+    try {
+      const { config } = ensureRecordConfig();
+      const { filesDir, db } = ensureLearnReady();
+
+      const offset = Number(weekOffset) || 0;
+      const range = reportRepo.weekRange(offset);
+      const prevRange = reportRepo.weekRange(offset - 1);
+      const snap = recordRepo.snapshot(config);
+
+      const practice = learnRepo.practiceRangeStats(db, range.start, range.end);
+      const prevPractice = learnRepo.practiceRangeStats(db, prevRange.start, prevRange.end);
+
+      const report = reportRepo.buildWeeklyReport({
+        doc: snap.doc,
+        todos: snap.todos,
+        practice,
+        prevPractice,
+        range,
+        prevRange,
+      });
+
+      if (!report.hasData) {
+        return { ok: false, reason: "empty", start: range.start, end: range.end };
+      }
+
+      const dir = path.join(filesDir, "周报");
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, reportRepo.reportFileName(range));
+      fs.writeFileSync(target, report.markdown, "utf-8");
+
+      return {
+        ok: true,
+        path: target,
+        markdown: report.markdown,
+        start: range.start,
+        end: range.end,
+        minutes: report.minutes,
+        practice: report.practice,
+      };
+    } catch (e) {
+      return { ok: false, reason: "error", message: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
+  // 新建 / 切换正文文件（对应 Java 的「新建/切换文本」）
+  ipcMain.handle("record:pickFile", async (_e, mode: "new" | "open") => {
+    const { config, configPath } = ensureRecordConfig();
+    if (mode === "new") {
+      const picked = await pickSaveFile("新建记录文件", path.join(app.getPath("home"), "便携记录.txt"));
+      if (!picked) return { ok: false };
+      const target = picked.toLowerCase().endsWith(".txt") ? picked : `${picked}.txt`;
+      recordRepo.saveConfig(configPath, { ...config, recordPath: target });
+      notifyRecordChanged();
+      return { ok: true, path: target };
+    }
+    const picked = await pickOpenFile("选择记录文件", config.recordPath);
+    if (!picked) return { ok: false };
+    recordRepo.saveConfig(configPath, { ...config, recordPath: picked });
+    notifyRecordChanged();
+    return { ok: true, path: picked };
+  });
+
+  // 让用户单独挑某个附属文件（语录 / 待办 / 热力图）
+  ipcMain.handle("record:pickAuxFile", async (_e, kind: "quotes" | "todo" | "heatmap") => {
+    const { config, configPath } = ensureRecordConfig();
+    const current = kind === "quotes" ? config.quotesPath : kind === "todo" ? config.todoPath : config.heatmapPath;
+    const picked = await pickOpenFile("选择文件", current);
+    if (!picked) return { ok: false };
+    const next = { ...config };
+    if (kind === "quotes") next.quotesPath = picked;
+    else if (kind === "todo") next.todoPath = picked;
+    else next.heatmapPath = picked;
+    recordRepo.saveConfig(configPath, next);
+    notifyRecordChanged();
+    return { ok: true, path: picked };
+  });
+
+  /**
+   * 一键指向 Java 版 QuickRecorder 的数据：
+   * 选它的主记录文件，然后尽量把同目录 / 配置里写明的语录与待办文件一起接过来。
+   */
+  ipcMain.handle("record:importJava", async () => {
+    const { config, configPath } = ensureRecordConfig();
+    const picked = await pickOpenFile("选择 QuickRecorder 的主记录文件（快捷记录器.txt）", app.getPath("home"));
+    if (!picked) return { ok: false };
+
+    const dir = path.dirname(picked);
+    const next: recordRepo.RecordConfig = { ...config, recordPath: picked };
+
+    // Java 把附属文件路径记在 QuickRecordConfig.txt 里（key=value）
+    const javaCfgPath = path.join(dir, "QuickRecordConfig.txt");
+    const javaCfg = new Map<string, string>();
+    try {
+      for (const line of fs.readFileSync(javaCfgPath, "utf-8").split(/\r?\n/)) {
+        const idx = line.indexOf("=");
+        if (idx > 0) javaCfg.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+      }
+    } catch {
+      // 没有配置文件就走同目录同名文件的兜底
+    }
+
+    const pickSibling = (fromConfig: string | undefined, fallbackName: string): string | null => {
+      if (fromConfig && fs.existsSync(fromConfig)) return fromConfig;
+      const sibling = path.join(dir, fallbackName);
+      return fs.existsSync(sibling) ? sibling : null;
+    };
+
+    const quotes = pickSibling(javaCfg.get("quotesStoragePath"), "语录录存储.txt");
+    if (quotes) next.quotesPath = quotes;
+    const todos = pickSibling(javaCfg.get("todoStoragePath"), "待办事项.txt");
+    if (todos) next.todoPath = todos;
+    const heatmap = pickSibling(undefined, "热力图数据.txt");
+    if (heatmap) next.heatmapPath = heatmap;
+
+    recordRepo.saveConfig(configPath, next);
+    notifyRecordChanged();
+    return {
+      ok: true,
+      path: picked,
+      linked: {
+        quotes: quotes ?? null,
+        todos: todos ?? null,
+        heatmap: heatmap ?? null,
+      },
+    };
+  });
+
+  /** 用系统默认程序打开记录所在目录 */
+  ipcMain.handle("record:revealPath", async () => {
+    const { config } = ensureRecordConfig();
+    const { shell } = await import("electron");
+    shell.showItemInFolder(config.recordPath);
+    return true;
+  });
+}
+
+/** 注册便携记录的 host RPC（agent-core 的 study 模式工具调用） */
+function registerRecordHostHandlers(bridge: AgentBridge): void {
+  bridge.onHostRequest("record/get", async () => {
+    const { config } = ensureRecordConfig();
+    const snap = recordRepo.snapshot(config);
+    return {
+      path: config.recordPath,
+      text: recordRepo.serializeDoc(snap.doc, { tabContent: false }),
+      doc: snap.doc,
+      stats: snap.stats,
+      todos: snap.todos,
+    };
+  });
+
+  bridge.onHostRequest("record/entry/upsert", async (params: any) => {
+    const snap = mutateRecord((config) => applyEntryUpsert(config, params));
+    return { doc: snap.doc, text: recordRepo.serializeDoc(snap.doc, { tabContent: false }) };
+  });
+
+  bridge.onHostRequest("record/entry/delete", async (params: any) => {
+    const { config } = ensureRecordConfig();
+    const result = applyEntryDelete(config, params);
+    if (result.deleted) notifyRecordChanged();
+    return result;
+  });
+
+  bridge.onHostRequest("record/todo/upsert", async (params: any) => {
+    const snap = mutateRecord((config) => applyTodoUpsert(config, params));
+    return { todos: snap.todos };
+  });
+
+  bridge.onHostRequest("record/todo/delete", async (params: any) => {
+    const { config } = ensureRecordConfig();
+    const result = applyTodoDelete(config, params);
+    if (result.deleted) notifyRecordChanged();
+    return result;
+  });
+}
+
 // --- 创建窗口 ---
 function createWindow() {
   // 去除 X-Frame-Options 和 CSP frame-ancestors 限制，允许任意网站在 iframe 中嵌入
@@ -1393,6 +2137,17 @@ function createWindow() {
 
   // 注册 Git IPC 处理器
   registerGitHandlers();
+
+  // 注册 learn 模式的 host RPC（study 工具）与 IPC（渲染层）
+  registerLearnHostHandlers(agentBridge);
+  registerLearnIpc();
+
+  // 注册便携记录（QuickRecorder 移植）的 IPC 与 host RPC
+  registerRecordIpc();
+  registerRecordHostHandlers(agentBridge);
+
+  // 注册 ask_user 的作答通道（交互式提问卡片）
+  registerAskHandlers(agentBridge);
 
   // 转发 agent-core 通知给渲染进程（渲染进程崩溃后静默丢弃）
   agentBridge.on("notification", (method, params) => {

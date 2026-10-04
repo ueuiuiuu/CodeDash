@@ -4,6 +4,7 @@ const LABELS: Record<ProjectType, string> = {
   standard: "Standard",
   info: "Info",
   clean: "Clean",
+  learn: "Learn",
 };
 
 type Props = {

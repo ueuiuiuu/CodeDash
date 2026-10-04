@@ -14,17 +14,20 @@ import {
   type RecentProject,
 } from "../store/projects";
 import ProjectTypeBadge from "./ProjectTypeBadge";
+import { useT } from "../i18n";
 
 type Props = {
   onOpenProject: (folderPath: string) => void;
   onCreateProject: () => void;
+  onOpenLearn: () => void;
   onOpenSettings: () => void;
   opening: boolean;
 };
 
-export default function WelcomeScreen({ onOpenProject, onCreateProject, onOpenSettings, opening }: Props) {
+export default function WelcomeScreen({ onOpenProject, onCreateProject, onOpenLearn, onOpenSettings, opening }: Props) {
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
   const [windowMaximized, setWindowMaximized] = useState(false);
+  const t = useT();
 
   useEffect(() => {
     setRecentProjects(getRecentProjects());
@@ -97,6 +100,15 @@ export default function WelcomeScreen({ onOpenProject, onCreateProject, onOpenSe
             style={{ background: "var(--bg-lighter)", border: "1px solid var(--border)", color: "var(--fg)" }}
           >
             Create Project
+          </button>
+          <button
+            className="welcome-btn primary"
+            onClick={onOpenLearn}
+            disabled={opening}
+            style={{ background: "var(--bg-lighter)", border: "1px solid var(--border)", color: "var(--fg)" }}
+            title={t("welcome.learnDesc")}
+          >
+            {t("welcome.learn")}
           </button>
           <button
             className="welcome-btn secondary"

@@ -1878,6 +1878,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       { key: "system", label: "System" },
       { key: "subagent", label: "SubAgent" },
       { key: "plan", label: "Plan" },
+      { key: "study", label: "Study" },
       { key: "tool", label: "Tool" },
     ];
 
@@ -1896,7 +1897,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
 
     const getCategoryColor = (cat: PromptCategory) => {
       const colors: Record<PromptCategory, string> = {
-        system: "#6366f1", subagent: "#8b5cf6", plan: "#06b6d4", tool: "#f59e0b",
+        system: "#6366f1", subagent: "#8b5cf6", plan: "#06b6d4", study: "#10b981", tool: "#f59e0b",
       };
       return colors[cat] || "var(--accent)";
     };

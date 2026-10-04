@@ -42,6 +42,26 @@ import { computerKeyboardPressTool } from "./tools/builtins/computer-keyboard-pr
 import { computerWaitTool } from "./tools/builtins/computer-wait.js";
 import { computerGetScreenSizeTool } from "./tools/builtins/computer-get-screen-size.js";
 import { subagentExploreTool } from "./tools/builtins/subagent-explore.js";
+import {
+  bankSearchTool,
+  bankGetQuestionTool,
+  bankListFoldersTool,
+} from "./tools/builtins/learn-bank-read.js";
+import {
+  bankAddFolderTool,
+  bankAddQuestionTool,
+  bankUpdateQuestionTool,
+  bankDeleteQuestionTool,
+  saveExplanationTool,
+} from "./tools/builtins/learn-bank-write.js";
+import { showArtifactTool } from "./tools/builtins/learn-artifact.js";
+import {
+  recordReadTool,
+  recordWriteEntryTool,
+  recordDeleteEntryTool,
+  recordWriteTodoTool,
+} from "./tools/builtins/record-write.js";
+import { askUserTool } from "./tools/builtins/ask-user.js";
 import { getPlanPath, readPlanFile, parsePlanFile, isPlanContent, savePlanFile } from "./plan/plan-file.js";
 import { loadTodos } from "./plan/todo-manager.js";
 import { loadChain, saveChain, addTasks, deleteTask, advance, currentTask, hasPending, chainSummary, clearChain } from "./plan/chain-manager.js";
@@ -60,6 +80,7 @@ import type { AutomationTask } from "./automation/types.js";
 import type { Schedule, ChainTaskDraft } from "./automation/types.js";
 import { loadMeta, deleteIndex } from "./code-search/model-lock.js";
 import type { PlanFile } from "./plan/types.js";
+import type { ProjectType } from "./types.js";
 import { McpManager } from "./mcp/index.js";
 
 // --- 启动时加载持久化配置 ---
@@ -108,6 +129,25 @@ agent.registerTools([
   computerWaitTool,
   computerGetScreenSizeTool,
   subagentExploreTool,
+
+  // study 模式题库工具：全局注册，但只在 mode === "study" 时暴露给模型
+  // （过滤在 main-agent 的 STUDY_TOOLS，见 #buildSystemPrompt 与 runTurn 两处）
+  bankSearchTool,
+  bankGetQuestionTool,
+  bankListFoldersTool,
+  bankAddFolderTool,
+  bankAddQuestionTool,
+  bankUpdateQuestionTool,
+  bankDeleteQuestionTool,
+  saveExplanationTool,
+  showArtifactTool,
+  // 便携记录（QuickRecorder 移植）：同样是 study 模式专属
+  recordReadTool,
+  recordWriteEntryTool,
+  recordDeleteEntryTool,
+  recordWriteTodoTool,
+  // 交互式提问（选择卡片）：所有模式通用，study 模式下用于出题前确认题型/题量/要求
+  askUserTool,
 ]);
 
 let workspaceRoot = process.cwd();
@@ -316,7 +356,7 @@ server.on("agent/chat", async (params) => {
     message: string;
     sessionId?: string;
     workspaceRoot?: string;
-    mode?: "agent" | "plan";
+    mode?: "agent" | "plan" | "study";
     allowedTools?: string[];
   } | null;
   if (!p?.message) {
@@ -381,7 +421,7 @@ server.on("agent/chat", async (params) => {
       p.sessionId,
       workspaceRoot,
       systemPrompt,
-      p.mode,    // mode: "agent" | "plan"
+      p.mode,    // mode: "agent" | "plan" | "study"
       p.allowedTools, // RBAC tool filter
     );
 
@@ -670,12 +710,14 @@ server.on("file/revert", async (params) => {
 
 // workspace/change — 同步工作目录给 agent-core
 server.on("workspace/change", async (params) => {
-  const p = params as { root?: string } | null;
+  const p = params as { root?: string; projectType?: ProjectType } | null;
   if (p?.root) {
     workspaceRoot = p.root;
     config.tools.workspaceRoot = p.root;
     // 项目目录变更时触发 CodeSearch 索引（幂等，不会重复初始化）
-    agent.initCodeIndexer(p.root);
+    // projectType 由渲染层显式传入：learn 的工作目录是资料子目录，
+    // 那里没有 .udash/project.json，不传就会退化成按代码项目扫描
+    agent.initCodeIndexer(p.root, p.projectType);
   }
   server.notify("agent/status", { workspace: workspaceRoot });
   return { workspace: workspaceRoot };

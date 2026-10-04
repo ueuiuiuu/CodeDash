@@ -80,7 +80,7 @@ export class JsonRpcServer {
           this.#pendingHostRequests.delete(id);
           reject(new Error(`Host request timeout: ${method}`));
         }
-      }, 180_000); // 3 分钟 — 给 bash 和文件操作充足时间
+      }, method === "ui/ask" ? 900_000 : 180_000); // ui/ask 要等用户作答，放宽到 15 分钟；其余 3 分钟
     });
   }
 
