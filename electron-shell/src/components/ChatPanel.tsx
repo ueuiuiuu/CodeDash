@@ -2549,6 +2549,18 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                             : <ToolCallLine key={j} tc={b.call} />;
                         }
 
+                        if (b.type === "mcp") {
+                          return (
+                            <div key={j} className="mcp-started-note">
+                              <span className="mcp-started-icon">🔌</span>
+                              <span>
+                                MCP 插件 <strong>{b.plugin}</strong> 已启动
+                                {b.tools.length > 0 ? `，${b.tools.length} 个工具可用：${b.tools.join("、")}` : "，未注册任何工具"}
+                              </span>
+                            </div>
+                          );
+                        }
+
                         if (b.type === "text" && b.content) {
                           // 末尾的 ```suggested 推荐问答块不留在正文里，改由下方 chips 呈现
                           // （流式期间同样剥掉）。所有模式都处理：模型常会沿用历史里的

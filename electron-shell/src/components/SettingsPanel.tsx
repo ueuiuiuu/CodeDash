@@ -1610,7 +1610,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
 
     const handleSaveServers = async () => {
       try {
-        await agent.request("mcp/config/set", { servers: mcpServers });
+        // 后端会把内置的 mcp-admin 补回来，所以用响应里的列表回写本地状态
+        const res = (await agent.request("mcp/config/set", { servers: mcpServers })) as any;
+        if (Array.isArray(res?.plugins)) setMcpServers(res.plugins);
         setStatus(t2("plugins.status.saved"));
       } catch (e: any) {
         setStatus(t2("plugins.status.saveFailed", { msg: e.message || String(e) }));
@@ -1800,8 +1802,19 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                       className="plugin-btn-start"
                       onClick={async () => {
                         try {
-                          await agent.request("mcp/start", { name: editForm.name });
-                          setRunningPlugins((prev) => [...prev, { name: editForm.name, description: editForm.description, toolCount: 0 }]);
+                          const res = (await agent.request("mcp/start", { name: editForm.name })) as any;
+                          if (res?.success === false) {
+                            // mcp/start 用 { success:false, error } 表达失败，而不是 reject
+                            setStatus(t2("plugins.status.startFailed", { msg: res.error || "unknown" }));
+                            return;
+                          }
+                          // 用后端实际注册的工具数，而不是硬编码 0 ——
+                          // 否则启动成功后徽标一直显示 0，看不出插件到底加载了几个工具
+                          const count = Array.isArray(res?.tools) ? res.tools.length : 0;
+                          setRunningPlugins((prev) => [
+                            ...prev.filter((p) => p.name !== editForm.name),
+                            { name: editForm.name, description: editForm.description, toolCount: count },
+                          ]);
                           setStatus(t2("plugins.status.started", { name: editForm.name }));
                         } catch (e: any) {
                           setStatus(t2("plugins.status.startFailed", { msg: e.message || String(e) }));
@@ -1822,7 +1835,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                         : mcpServers.map((s, i) => i === editingIndex ? plugin : s);
                       setMcpServers(updated);
                       try {
-                        await agent.request("mcp/config/set", { servers: updated });
+                        // 后端会把内置的 mcp-admin 补回来，用响应回写本地状态
+                        const res = (await agent.request("mcp/config/set", { servers: updated })) as any;
+                        if (Array.isArray(res?.plugins)) setMcpServers(res.plugins);
                         setStatus(t2("plugins.status.saved"));
                       } catch (e: any) {
                         setStatus(t2("plugins.status.saveFailed", { msg: e.message || String(e) }));

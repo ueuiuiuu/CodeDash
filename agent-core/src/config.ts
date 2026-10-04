@@ -6,12 +6,34 @@
 import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
+import { fileURLToPath } from "node:url";
 
 // ---- 持久化配置（仅 Skills / Rules） ----
 
 /** 配置持久化目录 */
 const CONFIG_DIR = process.env.UDASH_CONFIG_DIR ?? path.join(os.homedir(), ".udash");
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
+
+/** MCP 插件配置项（运行时配置与持久化配置共用同一形状） */
+export type McpServerConfigEntry = {
+  name: string;
+  description: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  autoStart?: boolean;
+  enabled?: boolean;
+  systemPrompt?: string;
+};
+
+/**
+ * agent-core 随包携带的 MCP 示例插件目录。
+ *
+ * 开发态 __dirname 是 agent-core/src、打包态是 resources/agent-core/dist，
+ * 两者的上一级都是 agent-core 根目录，所以同一个 `../mcp` 在两种情况下都成立。
+ */
+const BUNDLED_MCP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "mcp");
+const DEMO_SERVER_FILE = path.join(BUNDLED_MCP_DIR, "demo-server.cjs");
 
 /** 仅持久化 Skills、Rules、Debug 等持久化配置（LLM 配置仍由前端 config/set 推送） */
 type PersistedConfig = {
@@ -32,16 +54,7 @@ type PersistedConfig = {
     scope: "off" | "project" | "global";
     workspaceRoot?: string;
   }>;
-  mcpServers?: Array<{
-    name: string;
-    description: string;
-    command: string;
-    args: string[];
-    env?: Record<string, string>;
-    autoStart?: boolean;
-    enabled?: boolean;
-    systemPrompt?: string;
-  }>;
+  mcpServers?: McpServerConfigEntry[];
   contextMaxTokens?: number;
   contextHotWindowTurns?: number;
   /** Debug 配置持久化 */
@@ -74,8 +87,13 @@ export function loadConfig(): void {
   ensureAdminPlugin();
 }
 
-/** 确保 mcp-admin 插件始终在配置列表中 */
-function ensureAdminPlugin(): void {
+/**
+ * 确保 mcp-admin 插件始终在配置列表中。
+ *
+ * 启动时会调用一次；`mcp/config/set` 写回配置之后也会再调一次 —— 否则用户在
+ * 设置面板里删掉它就直接消失了，「内置且不可删」的约定并不成立。
+ */
+export function ensureAdminPlugin(): void {
   const exists = config.mcp.servers.some((s) => s.name === "mcp-admin");
   if (!exists) {
     config.mcp.servers.unshift({
@@ -90,6 +108,28 @@ function ensureAdminPlugin(): void {
     // 回写磁盘，使持久化配置保持同步
     saveConfig();
   }
+}
+
+/**
+ * 构造内置示例 MCP 插件（demo）的默认配置项。
+ *
+ * 脚本文件不存在时返回 null（比如用户把它删了），此时不注入该插件 —— 免得设置
+ * 面板里留下一个永远起不来的条目。
+ *
+ * command 用 process.execPath：agent-core 开发态跑在 tsx/node 下、打包态由主进程
+ * 用 node 启动，两种情况都是 node 本身，所以不需要 ELECTRON_RUN_AS_NODE。
+ */
+function buildDemoPlugin(): McpServerConfigEntry | null {
+  if (!fs.existsSync(DEMO_SERVER_FILE)) return null;
+  return {
+    name: "demo",
+    description: "内置示例插件（echo / now），用于验证 MCP 链路",
+    command: process.execPath,
+    args: [DEMO_SERVER_FILE],
+    autoStart: false,
+    enabled: true,
+    systemPrompt: "示例插件（demo）。提供 mcp_demo_echo（原样回显传入的 text）与 mcp_demo_now（返回当前时间）两个工具，用来确认 MCP 插件链路可用。",
+  };
 }
 
 /** 将当前 Skills/Rules 配置持久化到磁盘 */
@@ -136,6 +176,9 @@ function isVisionModel(model: string): boolean {
   ];
   return VISION_PATTERNS.some((re) => re.test(m));
 }
+
+/** 内置示例插件：脚本缺失时为 null，此时不注入配置项 */
+const demoPluginEntry = buildDemoPlugin();
 
 export const config = {
   // LLM API 配置 (OpenAI 兼容接口)
@@ -295,16 +338,9 @@ export const config = {
         enabled: true,
         systemPrompt: "插件管理工具（mcp-admin），支持列出/添加/更新/删除 MCP 插件配置。使用 mcp_admin_list_servers 查看现有配置，mcp_admin_add_server 添加新插件，mcp_admin_update_server 更新配置，mcp_admin_remove_server 删除插件。",
       },
-    ] as Array<{
-      name: string;
-      description: string;
-      command: string;
-      args: string[];
-      env?: Record<string, string>;
-      autoStart?: boolean;
-      enabled?: boolean;
-      systemPrompt?: string;
-    }>,
+      // 内置示例插件，让用户开箱就能验证「插件 → 工具 → 模型」是通的
+      ...(demoPluginEntry ? [demoPluginEntry] : []),
+    ] as McpServerConfigEntry[],
   },
 };
 

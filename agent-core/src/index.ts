@@ -8,7 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { JsonRpcServer } from "./ipc/jsonrpc.js";
-import { config, loadConfig, saveConfig } from "./config.js";
+import { config, loadConfig, saveConfig, ensureAdminPlugin } from "./config.js";
 import { initHostBridge } from "./ipc/host-bridge.js";
 import { MainAgent, type StreamSender } from "./orchestrator/main-agent.js";
 import { readFileTool } from "./tools/builtins/read-file.js";
@@ -190,9 +190,11 @@ server.on("mcp/config/set", async (params) => {
   const p = params as { servers: any[] } | null;
   if (!p?.servers) return { error: "servers required" };
   config.mcp.servers = p.servers as typeof config.mcp.servers;
+  // 补回内置插件：mcp-admin 可以禁用但不能被删掉
+  ensureAdminPlugin();
   mcpManager.loadConfig(config.mcp.servers);
   saveConfig(); // 持久化到磁盘
-  return { success: true };
+  return { success: true, plugins: config.mcp.servers };
 });
 
 // mcp/status — 返回插件运行状态
@@ -400,10 +402,14 @@ server.on("agent/chat", async (params) => {
     try {
       const result = await mcpManager.startPlugin(name);
       if (result.systemPrompt) activePluginPrompts.push(result.systemPrompt);
-      // 通知前端插件已启动
-      server.notify("agent/stream", { type: "mcp_started", plugin: name, tools: result.tools });
+      // 通知前端插件已启动（带 _sid 才能路由到对应会话）
+      server.notify("agent/stream", { type: "mcp_started", plugin: name, tools: result.tools, _sid: sid });
     } catch (e: any) {
-      server.notify("agent/stream", { type: "error", message: `Failed to start MCP plugin "${name}": ${e.message}` });
+      server.notify("agent/stream", {
+        type: "error",
+        message: `Failed to start MCP plugin "${name}": ${e.message}`,
+        _sid: sid,
+      });
     }
   }
 
@@ -1173,8 +1179,12 @@ server.on("automation/status", async () => {
 
 server.start();
 
-// 进程退出时清理 CodeIndexer 定时器
-process.on("exit", () => agent.shutdownCodeIndexer());
+// 进程退出时清理 CodeIndexer 定时器与 MCP 子进程。
+// 这里只能跑同步代码 —— exit 事件里 await 的东西来不及执行。
+process.on("exit", () => {
+  agent.shutdownCodeIndexer();
+  mcpManager.stopAllSync();
+});
 
 // 全局未捕获异常兜底 — 防止进程因 EPIPE / 未捕获异常闪退
 process.on("uncaughtException", (err) => {

@@ -63,7 +63,9 @@ export type ToolCallState = {
 export type StreamBlock =
   | { type: "thinking"; content: string }
   | { type: "text"; content: string }
-  | { type: "tool"; call: ToolCallState };
+  | { type: "tool"; call: ToolCallState }
+  /** MCP 插件启动提示：@插件 之后让用户看到「确实起来了、带几个工具」 */
+  | { type: "mcp"; plugin: string; tools: string[] };
 
 export type StreamState = {
   status: "recalling" | "thinking" | "executing" | "planning" | "awaiting_approval" | "done" | "error";
@@ -91,6 +93,9 @@ type StreamEvent = {
   index?: number;
   total?: number;
   allCompleted?: boolean;
+  /** mcp_started：启动的插件名与其注册的工具名 */
+  plugin?: string;
+  tools?: string[];
 };
 
 export type ChainTask = {
@@ -537,6 +542,16 @@ async function _chatInternal(
         needNewThinkingBlock = true;
         needNewTextBlock = true;
         break;
+
+      case "mcp_started": {
+        // @插件 触发的插件启动提示 —— 不带这条，用户在界面上分不出
+        // 「插件真的起来了」和「插件名打错了所以什么都没发生」
+        const plugin = event.plugin ?? "";
+        if (plugin) {
+          state.blocks.push({ type: "mcp", plugin, tools: event.tools ?? [] });
+        }
+        break;
+      }
 
       case "approval_needed":
         state.status = "awaiting_approval";

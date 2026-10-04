@@ -130,6 +130,47 @@ const WORKFLOW_TOOL_SETS: Record<string, Set<string>> = {
   ]),
 };
 
+/** MCP 插件工具的统一前缀：McpManager 以 `mcp_{插件名}_{工具名}` 注册 */
+const MCP_TOOL_PREFIX = "mcp_";
+
+/** 是否为 MCP 插件注册的工具 */
+function isMcpTool(name: string): boolean {
+  return name.startsWith(MCP_TOOL_PREFIX);
+}
+
+/**
+ * 按当前模式挑选暴露给模型的工具面。
+ *
+ * 过滤关口有三处（Plan 白名单 / Study 白名单 / RBAC 白名单），必须保持一致，
+ * 否则同一个工具会在 system prompt 里出现、在 function calling 里却被剔除。
+ * MCP 插件工具（mcp_ 前缀）在三种模式下都直接放行 —— 它们只在该插件正在运行时
+ * 才存在于注册表里，所以「能不能用」由插件自身的启停决定，而不是 RBAC 名单。
+ *
+ * 注意 RBAC 过滤在 Plan 模式下不生效（Plan 的只读语义只由 PLAN_READONLY_TOOLS 控制）。
+ */
+function selectToolFace<T>(
+  all: T[],
+  nameOf: (t: T) => string,
+  opts: { isPlanMode?: boolean; isStudyMode?: boolean; allowedTools?: string[] },
+): T[] {
+  const { isPlanMode, isStudyMode, allowedTools } = opts;
+  let tools = all.filter((t) => {
+    const n = nameOf(t);
+    if (isMcpTool(n)) return true;
+    if (isPlanMode) return PLAN_READONLY_TOOLS.has(n);
+    if (isStudyMode) return STUDY_TOOLS.has(n);
+    return !STUDY_ONLY_TOOLS.has(n);
+  });
+  if (!isPlanMode && allowedTools && allowedTools.length > 0) {
+    const allowedSet = new Set(allowedTools);
+    tools = tools.filter((t) => {
+      const n = nameOf(t);
+      return allowedSet.has(n) || isMcpTool(n);
+    });
+  }
+  return tools;
+}
+
 /** 获取用户自定义的提示词覆盖值。返回 null 表示使用默认值 */
 function getPromptOverride(key: string): string | null {
   const ov = config.promptOverrides[key];
@@ -1491,17 +1532,13 @@ export class MainAgent {
       const toolCalls: ToolCall[] = [];
 
       // Plan / Study 模式：function calling 也仅暴露对应工具面，
-      // 避免 LLM 在 schema 中看到不该用的工具产生矛盾
-      let chatToolsRaw = isPlanMode
-        ? this.#registry.getAll().filter((t) => PLAN_READONLY_TOOLS.has(t.name))
-        : isStudyMode
-          ? this.#registry.getAll().filter((t) => STUDY_TOOLS.has(t.name))
-          : this.#registry.getAll().filter((t) => !STUDY_ONLY_TOOLS.has(t.name));
-      // RBAC 工具白名单过滤（Agent 模式）
-      if (!isPlanMode && allowedTools && allowedTools.length > 0) {
-        const allowedSet = new Set(allowedTools);
-        chatToolsRaw = chatToolsRaw.filter((t) => allowedSet.has(t.name));
-      }
+      // 避免 LLM 在 schema 中看到不该用的工具产生矛盾。
+      // MCP 插件工具在三种模式下都放行，见 selectToolFace。
+      const chatToolsRaw = selectToolFace(this.#registry.getAll(), (t) => t.name, {
+        isPlanMode,
+        isStudyMode,
+        allowedTools,
+      });
       const chatTools = applyToolOverrides(chatToolsRaw);
 
       // 调试模式 — 使用与 LLM 调用完全相同的请求体
@@ -2157,17 +2194,13 @@ export class MainAgent {
     isStudyMode?: boolean,
   ): string {
     const allTools = this.#registry.toOpenAIFormat();
-    // Plan / Study 模式：仅提供对应工具面；其它模式隐藏 study 专属工具
-    let tools = isPlanMode
-      ? allTools.filter((t) => PLAN_READONLY_TOOLS.has(t.function.name))
-      : isStudyMode
-        ? allTools.filter((t) => STUDY_TOOLS.has(t.function.name))
-        : allTools.filter((t) => !STUDY_ONLY_TOOLS.has(t.function.name));
-    // RBAC 工具白名单过滤（Agent 模式）
-    if (!isPlanMode && allowedTools && allowedTools.length > 0) {
-      const allowedSet = new Set(allowedTools);
-      tools = tools.filter((t) => allowedSet.has(t.function.name));
-    }
+    // Plan / Study 模式：仅提供对应工具面；其它模式隐藏 study 专属工具。
+    // 必须与 runTurn 里的 function calling 工具面走同一套逻辑，见 selectToolFace。
+    const tools = selectToolFace(allTools, (t) => t.function.name, {
+      isPlanMode,
+      isStudyMode,
+      allowedTools,
+    });
     // 生成分类紧凑工具列表（取代冗长的逐个描述）
     const toolDescs = buildCompactToolList(tools);
 
@@ -2332,6 +2365,7 @@ function buildCompactToolList(tools: Array<{ function: { name: string; descripti
     { icon: "🌐", label: "浏览器", match: (n) => n.startsWith("Browser") },
     { icon: "🖥️", label: "桌面控制", match: (n) => n.startsWith("Computer") },
     { icon: "🧩", label: "子代理/工作流", match: (n) => ["subagent_explore","workflow_run"].includes(n) },
+    { icon: "🔌", label: "MCP 插件", match: (n) => n.startsWith(MCP_TOOL_PREFIX) },
     { icon: "📋", label: "内置", match: (n) => ["expand_turn","todo_write","ask_user"].includes(n) },
   ];
 

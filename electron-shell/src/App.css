@@ -1549,6 +1549,26 @@ html, body, #root {
   overflow: hidden;
 }
 
+/* MCP 插件启动提示（@插件 之后显示在消息流里） */
+.mcp-started-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-light);
+  color: var(--fg-dim);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+.mcp-started-note strong {
+  color: var(--fg);
+}
+
 .thought-header {
   display: flex;
   align-items: center;

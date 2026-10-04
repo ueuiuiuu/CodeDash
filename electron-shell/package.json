@@ -63,6 +63,7 @@
         "to": "agent-core",
         "filter": [
           "dist/**/*",
+          "mcp/**/*",
           "package.json"
         ]
       }
