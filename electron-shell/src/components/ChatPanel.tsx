@@ -16,6 +16,11 @@ import {
   setActiveModel,
   applyModelConfig,
   type ModelConfig,
+  type AgentMode,
+  subscribeAsks,
+  bindAskEvents,
+  type PendingAsk,
+  type AskAnswer,
 } from "../store/agent";
 import { useT } from "../i18n";
 import MarkdownView from "./MarkdownView";
@@ -29,6 +34,8 @@ import PlanTodos from "./PlanTodos";
 import { editorStore } from "../store/editor";
 import { notifyTaskComplete } from "../utils/notifications";
 import { rbacStore } from "../store/rbac";
+import { learnStore } from "../store/learn";
+import { parseSuggested, stripSuggested } from "../utils/suggested";
 
 // ---- 聊天消息类型 ----
 
@@ -36,7 +43,21 @@ type ChatMessage = {
   role: "user" | "assistant" | "error";
   blocks: StreamBlock[];
   hidden?: boolean;
+  /**
+   * 一轮问答的稳定标识：同一次发送的 user 消息与 assistant 占位共用同一个 id。
+   *
+   * 为什么需要：流式回调过去用「发送时的数组下标」去找 assistant 占位。
+   * 但下标会漂移 —— LRU 裁剪、切会话时缓存恢复、历史晚到写回都会改变数组长度，
+   * 于是答案被写进上一条回答的槽位，表现为「我发的消息在最下面，答案答在上面的旧回答里」。
+   * 改成按 id 定位后，数组怎么裁剪都不会认错槽位。
+   */
+  turnId?: string;
 };
+
+/** 生成一轮对话的唯一 id */
+function newTurnId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 type Props = {
   currentSessionId?: string;
@@ -52,6 +73,11 @@ type Props = {
   pendingAutoSend?: string | null;
   onClearAutoSend?: () => void;
   browserFollow?: boolean;
+  /**
+   * 初始对话模式。learn 项目传 "study"；其它项目不传，默认 "agent"。
+   * 只作为初始值，用户仍可在底部模式菜单里切换。
+   */
+  defaultMode?: AgentMode;
 };
 
 // ---- 工具名称 → 标签 ----
@@ -71,11 +97,23 @@ function toolLabel(name: string, t: ReturnType<typeof useT>): string {
   return key ? t(key) : name;
 }
 
+// ---- 模式元信息（下拉菜单与切换按钮共用） ----
+
+const MODE_META: Record<AgentMode, { icon: string; label: string; desc: string }> = {
+  agent: { icon: "⚡", label: "Agent", desc: "Execute with full access" },
+  plan: { icon: "🧠", label: "Plan", desc: "Read-only planning" },
+  chain: { icon: "🔗", label: "Chain", desc: "Sequential tasks" },
+  study: { icon: "📚", label: "Study", desc: "Learn bank tutor" },
+};
+const MODE_ORDER: AgentMode[] = ["agent", "plan", "chain", "study"];
+
 /** 从 tool arguments 中提取一句话描述 */
 function toolSummary(name: string, args: string): string {
   try {
     const p = JSON.parse(args);
     if (p.description) return p.description;
+    if (p.title) return String(p.title);
+    if (p.question) return String(p.question);
     if (p.command) return `$ ${p.command}`;
     if (p.file_path) return p.file_path;
     if (p.path) return p.path;
@@ -304,6 +342,114 @@ function ApprovalCard({
   );
 }
 
+// ---- 子组件：ask_user 交互式提问卡片 ----
+
+function AskCard({ ask }: { ask: PendingAsk }) {
+  const [selected, setSelected] = useState<Record<string, string[]>>({});
+  const [others, setOthers] = useState<Record<string, string>>({});
+  const [texts, setTexts] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+
+  const toggle = (q: PendingAsk["questions"][number], optId: string) => {
+    setSelected((prev) => {
+      const cur = prev[q.id] ?? [];
+      if (q.type === "multi") {
+        return {
+          ...prev,
+          [q.id]: cur.includes(optId) ? cur.filter((x) => x !== optId) : [...cur, optId],
+        };
+      }
+      // 单选：再点一次取消
+      return { ...prev, [q.id]: cur.includes(optId) ? [] : [optId] };
+    });
+  };
+
+  const finish = async (answers: AskAnswer[]) => {
+    setSubmitting(true);
+    try {
+      await agent.answerAsk(ask.requestId, answers);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submit = () =>
+    finish(
+      ask.questions.map((q) =>
+        q.type === "text"
+          ? { id: q.id, text: texts[q.id] ?? "" }
+          : {
+              id: q.id,
+              selected: selected[q.id] ?? [],
+              text: q.allowOther ? others[q.id] ?? "" : "",
+            },
+      ),
+    );
+
+  return (
+    <div className="ask-card">
+      <div className="ask-header">
+        <span className="ask-icon">?</span>
+        <span className="ask-title">{ask.title}</span>
+        <span className="ask-sub">Agent 在等你确认</span>
+      </div>
+      {ask.questions.map((q) => {
+        const cur = selected[q.id] ?? [];
+        const otherVal = others[q.id] ?? "";
+        return (
+          <div key={q.id} className="ask-question">
+            <div className="ask-q-head">
+              <span className="ask-q-tag">{q.header}</span>
+              <span className="ask-q-text">{q.question}</span>
+              {q.type === "multi" && <span className="ask-q-hint">可多选</span>}
+            </div>
+            {q.type !== "text" && (
+              <div className="ask-options">
+                {q.options.map((o) => {
+                  const active = cur.includes(o.id);
+                  return (
+                    <button
+                      key={o.id}
+                      className={`ask-option${active ? " active" : ""}`}
+                      onClick={() => toggle(q, o.id)}
+                      title={o.description ?? ""}
+                    >
+                      <span className="ask-option-mark">{active ? "✓" : ""}</span>
+                      <span className="ask-option-label">{o.label}</span>
+                      {o.description && <span className="ask-option-desc">{o.description}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {(q.type === "text" || q.allowOther) && (
+              <textarea
+                className="ask-input"
+                rows={q.type === "text" ? 2 : 1}
+                placeholder={q.placeholder}
+                value={q.type === "text" ? texts[q.id] ?? "" : otherVal}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (q.type === "text") setTexts((p) => ({ ...p, [q.id]: v }));
+                  else setOthers((p) => ({ ...p, [q.id]: v }));
+                }}
+              />
+            )}
+          </div>
+        );
+      })}
+      <div className="ask-actions">
+        <button className="ask-btn primary" onClick={submit} disabled={submitting}>
+          {submitting ? "提交中…" : "提交回答"}
+        </button>
+        <button className="ask-btn" onClick={() => finish([])} disabled={submitting}>
+          跳过（由 Agent 决定）
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ---- LRU 内存裁剪：防止渲染进程 OOM ----
 const MAX_CACHED_SESSIONS = 5;
 function trimMessages(msgs: ChatMessage[], maxMessagesMemory: number): ChatMessage[] {
@@ -311,15 +457,33 @@ function trimMessages(msgs: ChatMessage[], maxMessagesMemory: number): ChatMessa
   return msgs.slice(msgs.length - maxMessagesMemory);
 }
 
-export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow }: Props) {
+export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow, defaultMode }: Props) {
   const t = useT();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  /**
+   * messages 的最新快照。
+   *
+   * 为什么需要：handleSend / handleExecutePlan 要按「当前消息条数」推算 assistant 占位的
+   * 兜底下标，但它们不能把 messages 放进依赖（流式期间每帧都在变，会导致回调不断重建）。
+   * 只读闭包里的 messages 会拿到过期长度 —— 例如连着点两次推荐问答，第二次发送时
+   * 闭包里的条数还是上一轮结束时的值，占位下标就会指到上一条回答，
+   * 表现为「我发出的消息在最下面，答案答在上面的旧回答里」。
+   *
+   * 双重保险：本轮 assistant 占位带 turnId（主定位手段），这里再保证条数快照是最新的。
+   */
+  const messagesRef = useRef<ChatMessage[]>(messages);
+  messagesRef.current = messages;
   // per-session 消息缓存：切换 session 时保留运行中 session 的 UI 状态
   const sessionMessagesCache = useRef<Map<string, { messages: ChatMessage[]; stream: StreamState | null; sending: boolean; ctxUsage: { currentTokens: number; maxTokens: number } | null }>>(new Map());
   const streamRef = useRef<StreamState | null>(null);
   const sendingRef = useRef(false);
   const ctxMaxTokensRef = useRef(128000); // 初始化时从 config/get 获取，默认 128k
   useEffect(() => { agent.getConfig().then((c: any) => { if (c?.context?.maxTokens) ctxMaxTokensRef.current = c.context.maxTokens; }).catch(() => {}); }, []);
+  // ask_user 的提问卡片：绑定一次 IPC，并订阅待作答列表
+  useEffect(() => {
+    bindAskEvents();
+    return subscribeAsks(setPendingAsks);
+  }, []);
   // 追踪上一次的 sessionId，用于切换时保存旧 session 的消息
   const prevSessionIdRef = useRef<string | undefined>(currentSessionId);
   const [input, setInput] = useState("");
@@ -347,12 +511,13 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const sttUnsubRef = useRef<(() => void) | null>(null);
   const flushTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [queuedItems, setQueuedItems] = useState<QueuedItem[]>([]);
+  const [pendingAsks, setPendingAsks] = useState<PendingAsk[]>([]);
   const [currentStream, setCurrentStream] = useState<StreamState | null>(null);
   const [approving, setApproving] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [chooseMode, setChooseMode] = useState(false);
   const [indexingPhase, setIndexingPhase] = useState<string>("");
-  const [agentMode, setAgentMode] = useState<"agent" | "plan" | "chain">("agent");
+  const [agentMode, setAgentMode] = useState<AgentMode>(defaultMode ?? "agent");
   // 记录实际用于执行 plan 的模式，区分用户手动切换 vs 内部执行
 
   // —— @mention 插件弹出 ——
@@ -514,10 +679,8 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const bottomModeRef = useRef<HTMLDivElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
   const onRefreshTreeRef = useRef(onRefreshTree);
-  const messagesRef = useRef(messages);
   const maxMessagesMemoryRef = useRef(maxMessagesMemory);
   const agentModeRef = useRef(agentMode);
-  useEffect(() => { messagesRef.current = messages; });
   useEffect(() => { maxMessagesMemoryRef.current = maxMessagesMemory; }, [maxMessagesMemory]);
   // LRU 裁剪：非发送中且消息超过上限时自动丢弃最旧消息，防止渲染进程 OOM
   useEffect(() => {
@@ -885,6 +1048,10 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           }
         }
       }
+      // 历史是异步到货的：若期间用户已经切走，或当前会话已经有流在跑
+      // （例如点推荐问答后立刻发消息），就不能再用磁盘历史整体覆盖 messages，
+      // 否则正在流式的回答会落到错误的槽位（答案写进上面的旧回答）。
+      if (displayedSessionIdRef.current !== sessionId || streamRef.current) return;
       if (msgs.length > 0) {
         setMessages(trimMessages(msgs, maxMessagesMemoryRef.current));
         if (persistedTokens) {
@@ -1394,7 +1561,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     [browserFollow, onBrowserNavigate],
   );
 
- const handleSend = useCallback(async (forcedMsg?: string) => {
+ const handleSend = useCallback(async (forcedMsg?: string, apiMessage?: string, modeOverride?: AgentMode) => {
    console.log("[CHAT] handleSend called", { forcedMsg, input: input?.trim(), stopping, currentSessionId, sending });
    // 用户发送新消息，恢复自动滚底
    autoScrollPausedRef.current = false;
@@ -1409,6 +1576,12 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     if (!userMsg) return;
     if (stopping) return;
 
+    // 显示内容与实际发送内容分离（learn「问AI」：会话里显示题目摘要，实际发送结构化 payload）
+    const sendMsg = (apiMessage ?? userMsg).trim();
+    // 本次发送使用的模式：显式覆盖优先（问AI 投递必须走 study，
+    // 否则 setAgentMode 还没生效，这一轮会退化成 agent 模式）
+    const sendMode = modeOverride ?? agentMode;
+
     setInput("");
     // 发送后清除草稿
     if (currentSessionId) {
@@ -1419,18 +1592,25 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     // 立即显示 Thinking... 指示器，不等首事件到达
     setCurrentStream({ status: "thinking", blocks: [], done: false, error: null });
 
-    // 捕获当前消息的 assistant 索引（user 在 messages.length，assistant 在 messages.length+1）
-    const asstIdx = messages.length + 1;
+    // 捕获本轮对话的唯一 id（user 与 assistant 占位共用）。
+    // 用 messagesRef 而不是闭包里的 messages，避免连续发送（推荐问答连点）时长度读到旧值。
+    const turnId = newTurnId();
+    const baseLen = messagesRef.current.length;
+    const asstIdx = baseLen + 1;
 
     // 首次提问标记（在添加消息前记录）
-    const wasFirstMsg = messages.length === 0;
+    const wasFirstMsg = baseLen === 0;
 
-    setMessages((prev) => [...prev, { role: "user", blocks: [{ type: "text", content: userMsg }] }]);
-    setMessages((prev) => [...prev, { role: "assistant", blocks: [] }]);
+    const userMessage: ChatMessage = { role: "user", turnId, blocks: [{ type: "text", content: userMsg }] };
+    const assistantPlaceholder: ChatMessage = { role: "assistant", turnId, blocks: [] };
+    setMessages((prev) => [...prev, userMessage]);
+    setMessages((prev) => [...prev, assistantPlaceholder]);
+    // 同步快照，让同一帧内的下一次发送看到正确的条数
+    messagesRef.current = [...messagesRef.current, userMessage, assistantPlaceholder];
 
     try {
       await agent.chat(
-        userMsg,
+        sendMsg,
         withBrowserDetect((state) => {
           // 如果用户已切换到其他 session，只更新缓存，不更新 UI
           if (displayedSessionIdRef.current !== currentSessionId) {
@@ -1449,8 +1629,12 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           setCurrentStream(state);
           setMessages((prev) => {
             const updated = [...prev];
-            if (asstIdx >= 0 && asstIdx < updated.length) {
-              const target = updated[asstIdx];
+            // 优先按 turnId 定位本轮 assistant 占位；下标只作为兜底
+            // （消息被裁剪/历史写回后下标会漂移，答案就会写进上一条回答）
+            const byId = updated.findIndex((m) => m.turnId === turnId && m.role !== "user");
+            const targetIdx = byId >= 0 ? byId : asstIdx;
+            if (targetIdx >= 0 && targetIdx < updated.length) {
+              const target = updated[targetIdx];
               if (state.error) {
                 target.role = "error";
                 target.blocks = [{ type: "text", content: state.error }];
@@ -1463,7 +1647,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                 });
                 target.blocks = raw;
               }
-              }
+            }
             return updated;
           });
           if (state.done) {
@@ -1475,8 +1659,8 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           }
         }),
         currentSessionId,
-        agentMode,
-        agentMode === "agent"
+        sendMode,
+        sendMode === "agent"
           ? rbacStore.getRole(currentRoleRef.current)?.toolNames
           : undefined,
       );
@@ -1506,6 +1690,38 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       onClearAutoSend?.();
     }
   }, [pendingAutoSend]);
+
+  // —— Learn「问AI」投递：中间区域题目窗口 → 本会话（study 模式） ——
+  // 上下文放进 ref，这样只订阅一次。subscribeAsk 会在订阅时补发未消费的投递，
+  // 若跟着 session 变化反复重订阅，暂存的投递可能被重复消费。
+  const learnAskCtxRef = useRef({ currentSessionId, onSelectSession, workspaceRoot });
+  learnAskCtxRef.current = { currentSessionId, onSelectSession, workspaceRoot };
+  useEffect(() => {
+    /** 真正投递：显示题目摘要，发送结构化 payload，并强制这一轮走 study */
+    const deliver = (req: { displayText: string; payload: string }) => {
+      setAgentMode("study");
+      handleSendRef.current(req.displayText, req.payload, "study");
+    };
+    return learnStore.subscribeAsk((req) => {
+      const ctx = learnAskCtxRef.current;
+      // 已有真实会话（App 打开项目时必然建好一个），直接投递
+      if (ctx.currentSessionId && ctx.currentSessionId !== "default") {
+        deliver(req);
+        return;
+      }
+      // 极端情况：还没有会话。先建一个并切过去，等 React 提交后再投递，
+      // 否则 handleSend 闭包里拿到的还是旧 sessionId。
+      agent
+        .createSession(ctx.workspaceRoot || undefined)
+        .then((created) => {
+          if (created?.sessionId) ctx.onSelectSession?.(created.sessionId);
+          setTimeout(() => deliver(req), 0);
+        })
+        .catch(() => deliver(req));
+    });
+    // 仅在挂载/卸载时订阅一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleStop = useCallback(async () => {
     setStopping(true);
@@ -1852,7 +2068,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   );
 
   // 切换 Agent 模式时清除旧的 Plan 状态
-  const handleModeChange = useCallback((mode: "agent" | "plan" | "chain") => {
+  const handleModeChange = useCallback((mode: AgentMode) => {
     setAgentMode(mode);
     setModeMenuOpen(false);
     // 用户手动切换模式时，清理上次的 Plan 状态
@@ -1972,10 +2188,14 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       ? `请按计划文件执行。计划文件路径: \`${planPath}\`\n\n执行规则：\n1. 使用 ReadFile 读取计划文件，了解每个步骤的状态\n2. 逐个步骤执行，每完成一步立即用 EditFile 更新计划文件中对应步骤的状态\n3. 优先执行 deps 已全部满足的步骤\n4. 步骤失败则标记为 - [!] 并继续\n5. 禁止输出进度叙述文字，直接执行即可\n6. 全部完成后输出简短总结`
       : `请执行当前计划中的任务。`;
 
-    const execAsstIdx = messages.length + 1;
+    const execTurnId = newTurnId();
+    const execAsstIdx = messagesRef.current.length + 1;
 
-    setMessages((prev) => [...prev, { role: "user", hidden: true, blocks: [{ type: "text", content: execMsg }] }]);
-    setMessages((prev) => [...prev, { role: "assistant", blocks: [] }]);
+    const execUserMessage: ChatMessage = { role: "user", hidden: true, turnId: execTurnId, blocks: [{ type: "text", content: execMsg }] };
+    const execAssistantPlaceholder: ChatMessage = { role: "assistant", turnId: execTurnId, blocks: [] };
+    setMessages((prev) => [...prev, execUserMessage]);
+    setMessages((prev) => [...prev, execAssistantPlaceholder]);
+    messagesRef.current = [...messagesRef.current, execUserMessage, execAssistantPlaceholder];
     setSending(true);
     setCurrentStream({ status: "thinking", blocks: [], done: false, error: null });
 
@@ -2000,8 +2220,10 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           setCurrentStream(state);
           setMessages((prev) => {
             const updated = [...prev];
-            if (execAsstIdx >= 0 && execAsstIdx < updated.length) {
-              const target = updated[execAsstIdx];
+            const byId = updated.findIndex((m) => m.turnId === execTurnId && m.role !== "user");
+            const targetIdx = byId >= 0 ? byId : execAsstIdx;
+            if (targetIdx >= 0 && targetIdx < updated.length) {
+              const target = updated[targetIdx];
               if (state.error) {
                 target.role = "error";
                 target.blocks = [{ type: "text", content: state.error }];
@@ -2328,16 +2550,45 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                         }
 
                         if (b.type === "text" && b.content) {
+                          // 末尾的 ```suggested 推荐问答块不留在正文里，改由下方 chips 呈现
+                          // （流式期间同样剥掉）。所有模式都处理：模型常会沿用历史里的
+                          // suggested 习惯，若只按 study 判断，围栏就会以纯文本代码块露出来。
+                          const display = stripSuggested(b.content);
+                          if (!display.trim()) return null;
                           return streaming ? (
-                            <pre key={j} className="md-raw">{b.content}</pre>
+                            <pre key={j} className="md-raw">{display}</pre>
                           ) : (
-                            <MarkdownView key={j} content={b.content} />
+                            <MarkdownView key={j} content={display} />
                           );
                         }
 
                         return null;
                       })}
                     </div>
+                    {/* 推荐问答 chips：点击即把该句作为下一条消息发出（所有模式统一渲染） */}
+                    {!streaming &&
+                      (() => {
+                        const suggestions = parseSuggested(
+                          assistantMsg.blocks
+                            .filter((b) => b.type === "text")
+                            .map((b) => (b.type === "text" ? b.content : ""))
+                            .join("\n"),
+                        );
+                        if (suggestions.length === 0) return null;
+                        return (
+                          <div className="suggested-chips">
+                            {suggestions.map((s, si) => (
+                              <button
+                                key={si}
+                                className="suggested-chip"
+                                onClick={() => handleSend(s)}
+                              >
+                                {s}
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     {streaming && currentStream && (
                       <StreamIndicator state={currentStream} />
                     )}
@@ -2372,7 +2623,9 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                                   .filter(b => b.type === "text")
                                   .map(b => b.type === "text" ? b.content : "")
                                   .join("\n");
-                                navigator.clipboard.writeText(text).catch(() => {});
+                                navigator.clipboard
+                                  .writeText(stripSuggested(text))
+                                  .catch(() => {});
                                 setCopyMenuAsstIdx(null);
                               }}
                             >
@@ -2479,6 +2732,11 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         onOpenDiff={(diff) => onOpenDiff?.(diff)}
       />
 
+      {/* ask_user 提问卡片：固定在输入框上方，保证用户一定看得到 */}
+      {pendingAsks.map((ask) => (
+        <AskCard key={ask.requestId} ask={ask} />
+      ))}
+
       <div className={`chat-input-wrapper${messages.length === 0 && agentMode !== "chain" ? ' centered' : ''}`}>
         {messages.length === 0 && agentMode !== "chain" && (
           <div style={{
@@ -2567,33 +2825,25 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
               className={`mode-select-toggle mode-${agentMode}`}
               onClick={() => setModeMenuOpen(!modeMenuOpen)}
             >
-              <span className="mode-select-icon">{agentMode === "agent" ? "⚡" : agentMode === "plan" ? "🧠" : "🔗"}</span>
-              <span className="mode-select-label">{agentMode === "agent" ? "Agent" : agentMode === "plan" ? "Plan" : "Chain"}</span>
+              <span className="mode-select-icon">{MODE_META[agentMode].icon}</span>
+              <span className="mode-select-label">{MODE_META[agentMode].label}</span>
               <span className={`mode-select-arrow ${modeMenuOpen ? "open" : ""}`}>▼</span>
             </button>
             {modeMenuOpen && (
               <div className="mode-select-menu">
-                <button className={`mode-select-item mode-item-agent ${agentMode === "agent" ? "active" : ""}`} onClick={() => handleModeChange("agent")}>
-                  <span className="mode-select-item-icon">⚡</span>
-                  <span className="mode-select-item-content">
-                    <span className="mode-select-item-label">Agent</span>
-                    <span className="mode-select-item-desc">Execute with full access</span>
-                  </span>
-                </button>
-                <button className={`mode-select-item mode-item-plan ${agentMode === "plan" ? "active" : ""}`} onClick={() => handleModeChange("plan")}>
-                  <span className="mode-select-item-icon">🧠</span>
-                  <span className="mode-select-item-content">
-                    <span className="mode-select-item-label">Plan</span>
-                    <span className="mode-select-item-desc">Read-only planning</span>
-                  </span>
-                </button>
-                <button className={`mode-select-item mode-item-chain ${agentMode === "chain" ? "active" : ""}`} onClick={() => handleModeChange("chain")}>
-                  <span className="mode-select-item-icon">🔗</span>
-                  <span className="mode-select-item-content">
-                    <span className="mode-select-item-label">Chain</span>
-                    <span className="mode-select-item-desc">Sequential tasks</span>
-                  </span>
-                </button>
+                {MODE_ORDER.map((mode) => (
+                  <button
+                    key={mode}
+                    className={`mode-select-item mode-item-${mode} ${agentMode === mode ? "active" : ""}`}
+                    onClick={() => handleModeChange(mode)}
+                  >
+                    <span className="mode-select-item-icon">{MODE_META[mode].icon}</span>
+                    <span className="mode-select-item-content">
+                      <span className="mode-select-item-label">{MODE_META[mode].label}</span>
+                      <span className="mode-select-item-desc">{MODE_META[mode].desc}</span>
+                    </span>
+                  </button>
+                ))}
               </div>
             )}
           </div>

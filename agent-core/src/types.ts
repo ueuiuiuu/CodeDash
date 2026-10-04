@@ -3,7 +3,8 @@
 // ============================================================
 
 // --- 项目类型 ---
-export type ProjectType = "standard" | "info" | "clean";
+// learn：全局单例的知识库项目（题库 + 资料目录），只在 Learn 模式下出现
+export type ProjectType = "standard" | "info" | "clean" | "learn";
 
 export type ProjectConfig = {
   type: ProjectType;

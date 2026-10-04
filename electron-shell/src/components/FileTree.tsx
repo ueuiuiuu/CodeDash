@@ -52,10 +52,11 @@ function saveExpandedPaths(root: string, paths: Set<string>): void {
   } catch { /* ignore */ }
 }
 
-/** 根据已打开文件推断需要展开的目录 */
+/** 根据已打开文件推断需要展开的目录（跳过 learn:// 这类虚拟文档） */
 function inferExpandedFromOpenFiles(root: string): Set<string> {
   const paths = new Set<string>();
   for (const f of editorStore.state.openFiles) {
+    if (f.startsWith("learn://")) continue;
     let p = f.substring(0, f.lastIndexOf("/"));
     while (p && p !== root.replace(/\\/g, "/")) {
       paths.add(p);
@@ -258,7 +259,11 @@ function filterTree(nodes: FileNode[], query: string): FileNode[] {
 
 // ==================== TreeNode ====================
 
-function TreeNode({
+/**
+ * 文件树节点。
+ * 导出给 learn 模式的左栏「文件夹」段复用（不需要右键菜单与重命名/新建态）。
+ */
+export function TreeNode({
   node,
   depth,
   onSelect,

@@ -53,6 +53,7 @@ const require$$1$1 = require("util");
 const require$$0 = require("os");
 const child_process = require("child_process");
 const nutJs = require("@nut-tree/nut-js");
+const Database = require("better-sqlite3");
 class AgentBridge extends node_events.EventEmitter {
   constructor(agentEntry) {
     var _a2, _b;
@@ -238,13 +239,13 @@ function requireMs() {
       "val is not a non-empty string or a valid number. val=" + JSON.stringify(val)
     );
   };
-  function parse(str) {
-    str = String(str);
-    if (str.length > 100) {
+  function parse(str2) {
+    str2 = String(str2);
+    if (str2.length > 100) {
       return;
     }
     var match = /^(-?(?:\d+)?\.?\d+) *(milliseconds?|msecs?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h|days?|d|weeks?|w|years?|yrs?|y)?$/i.exec(
-      str
+      str2
     );
     if (!match) {
       return;
@@ -965,7 +966,7 @@ function requireNode() {
     const { formatters } = module2.exports;
     formatters.o = function(v) {
       this.inspectOpts.colors = this.useColors;
-      return util.inspect(v, this.inspectOpts).split("\n").map((str) => str.trim()).join(" ");
+      return util.inspect(v, this.inspectOpts).split("\n").map((str2) => str2.trim()).join(" ");
     };
     formatters.O = function(v) {
       this.inspectOpts.colors = this.useColors;
@@ -1662,8 +1663,8 @@ function remove(target, item) {
 function asArray(source) {
   return Array.isArray(source) ? source : [source];
 }
-function asCamelCase(str) {
-  return str.replace(/[\s-]+(.)/g, (_all, chr) => {
+function asCamelCase(str2) {
+  return str2.replace(/[\s-]+(.)/g, (_all, chr) => {
     return chr.toUpperCase();
   });
 }
@@ -6170,6 +6171,1155 @@ class GitService {
   }
 }
 const gitService = new GitService();
+const DDL = `
+CREATE TABLE IF NOT EXISTS folders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  parent_id INTEGER REFERENCES folders(id) ON DELETE CASCADE,
+  folder_type TEXT DEFAULT 'normal',
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS questions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+  question_type TEXT DEFAULT 'text',
+  question_text TEXT NOT NULL,
+  order_index INTEGER DEFAULT 0,
+  options TEXT,
+  answer TEXT,
+  explanation TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS question_status (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL UNIQUE REFERENCES questions(id) ON DELETE CASCADE,
+  collection_level INTEGER DEFAULT 0,
+  mastered INTEGER DEFAULT 0,
+  times_correct INTEGER DEFAULT 0,
+  times_wrong INTEGER DEFAULT 0,
+  last_practiced_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS practice_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  result TEXT NOT NULL,
+  created_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS daily_stats (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  date TEXT NOT NULL UNIQUE,
+  count INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS learn_artifacts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  format TEXT DEFAULT 'markdown',
+  content TEXT,
+  created_at TEXT
+);
+`;
+const DDL_INDEXES = `
+CREATE INDEX IF NOT EXISTS idx_questions_folder ON questions(folder_id);
+CREATE INDEX IF NOT EXISTS idx_questions_order ON questions(folder_id, order_index, id);
+CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);
+CREATE INDEX IF NOT EXISTS idx_records_date ON practice_records(date);
+`;
+const EXPECTED_COLUMNS = {
+  folders: { folder_type: "TEXT DEFAULT 'normal'" },
+  questions: { order_index: "INTEGER DEFAULT 0" },
+  question_status: { collection_level: "INTEGER DEFAULT 0" }
+};
+const RECOVERY_FOLDER_NAME = "恢复文件夹";
+function localDate(d = /* @__PURE__ */ new Date()) {
+  const y2 = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y2}-${m}-${day}`;
+}
+function nowIso() {
+  return (/* @__PURE__ */ new Date()).toISOString();
+}
+function withForeignKeys(db, on, fn) {
+  db.pragma(`foreign_keys = ${"OFF"}`);
+  try {
+    fn();
+  } finally {
+    db.pragma("foreign_keys = ON");
+  }
+}
+function openLearnDb(dbPath) {
+  const dir = path.dirname(dbPath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const db = new Database(dbPath);
+  db.pragma("journal_mode = WAL");
+  db.pragma("foreign_keys = ON");
+  db.exec(DDL);
+  migrate(db);
+  db.exec(DDL_INDEXES);
+  recoverOrphanQuestions(db);
+  return db;
+}
+function migrate(db) {
+  for (const [table, columns] of Object.entries(EXPECTED_COLUMNS)) {
+    const existing = new Set(
+      db.pragma(`table_info(${table})`).map((c2) => c2.name)
+    );
+    for (const [col, type] of Object.entries(columns)) {
+      if (!existing.has(col)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+      }
+    }
+  }
+}
+function recoverOrphanQuestions(db) {
+  const orphans = db.prepare(
+    `SELECT id FROM questions
+       WHERE folder_id IS NULL
+          OR folder_id NOT IN (SELECT id FROM folders)`
+  ).all();
+  if (orphans.length === 0) return;
+  withForeignKeys(db, false, () => {
+    let folder = db.prepare(`SELECT id FROM folders WHERE name = ? AND parent_id IS NULL`).get(RECOVERY_FOLDER_NAME);
+    if (!folder) {
+      const info = db.prepare(`INSERT INTO folders (name, parent_id, folder_type, created_at) VALUES (?, NULL, 'normal', ?)`).run(RECOVERY_FOLDER_NAME, nowIso());
+      folder = { id: Number(info.lastInsertRowid) };
+    }
+    const stmt = db.prepare(`UPDATE questions SET folder_id = ? WHERE id = ?`);
+    const tx = db.transaction((ids) => {
+      for (const id of ids) stmt.run(folder.id, id);
+    });
+    tx(orphans.map((o2) => o2.id));
+  });
+}
+function ensureStatus(db, questionId) {
+  db.prepare(
+    `INSERT OR IGNORE INTO question_status (question_id, collection_level, mastered, times_correct, times_wrong)
+     VALUES (?, 0, 0, 0, 0)`
+  ).run(questionId);
+}
+function listFolders(db, parentId) {
+  const rows = db.prepare(
+    `SELECT f.id, f.name, f.parent_id, f.folder_type, f.created_at,
+              (SELECT COUNT(*) FROM questions q WHERE q.folder_id = f.id) AS question_count,
+              (SELECT COUNT(*) FROM folders c WHERE c.parent_id = f.id) AS child_count
+       FROM folders f
+       WHERE ${parentId === null ? "f.parent_id IS NULL" : "f.parent_id = ?"}
+       ORDER BY f.name COLLATE NOCASE`
+  ).all(...parentId === null ? [] : [parentId]);
+  return rows;
+}
+function getFolderTree(db) {
+  const all = db.prepare(
+    `SELECT f.id, f.name, f.parent_id, f.folder_type, f.created_at,
+              (SELECT COUNT(*) FROM questions q WHERE q.folder_id = f.id) AS question_count,
+              (SELECT COUNT(*) FROM folders c WHERE c.parent_id = f.id) AS child_count
+       FROM folders f
+       ORDER BY f.name COLLATE NOCASE`
+  ).all();
+  return all;
+}
+function getFolder(db, id) {
+  const row = db.prepare(
+    `SELECT f.id, f.name, f.parent_id, f.folder_type, f.created_at,
+              (SELECT COUNT(*) FROM questions q WHERE q.folder_id = f.id) AS question_count,
+              (SELECT COUNT(*) FROM folders c WHERE c.parent_id = f.id) AS child_count
+       FROM folders f WHERE f.id = ?`
+  ).get(id);
+  return row ?? null;
+}
+function getFolderPath(db, id) {
+  const chain = [];
+  let cur = id;
+  let guard = 0;
+  while (cur !== null && guard++ < 100) {
+    const row = db.prepare(`SELECT id, name, parent_id FROM folders WHERE id = ?`).get(cur);
+    if (!row) break;
+    chain.unshift({ id: row.id, name: row.name });
+    cur = row.parent_id;
+  }
+  return chain;
+}
+function createFolder(db, name, parentId) {
+  const info = db.prepare(`INSERT INTO folders (name, parent_id, folder_type, created_at) VALUES (?, ?, 'normal', ?)`).run(name, parentId, nowIso());
+  return Number(info.lastInsertRowid);
+}
+function updateFolder(db, id, name) {
+  db.prepare(`UPDATE folders SET name = ? WHERE id = ?`).run(name, id);
+}
+function deleteFolder(db, id) {
+  db.prepare(`DELETE FROM folders WHERE id = ?`).run(id);
+}
+const QUESTION_SELECT = `
+  SELECT q.id, q.folder_id, q.question_type, q.question_text, q.order_index,
+         q.options, q.answer, q.explanation, q.created_at, q.updated_at,
+         COALESCE(s.collection_level, 0) AS collection_level,
+         COALESCE(s.mastered, 0) AS mastered,
+         COALESCE(s.times_correct, 0) AS times_correct,
+         COALESCE(s.times_wrong, 0) AS times_wrong,
+         s.last_practiced_at
+  FROM questions q
+  LEFT JOIN question_status s ON s.question_id = q.id
+`;
+function listQuestions(db, folderId) {
+  return db.prepare(`${QUESTION_SELECT} WHERE q.folder_id = ? ORDER BY q.order_index, q.id`).all(folderId);
+}
+function getQuestion(db, id) {
+  const row = db.prepare(`${QUESTION_SELECT} WHERE q.id = ?`).get(id);
+  return row ?? null;
+}
+function createQuestion(db, data) {
+  let orderIndex = data.order_index;
+  if (orderIndex === void 0) {
+    const max = db.prepare(`SELECT COALESCE(MAX(order_index), 0) AS m FROM questions WHERE folder_id = ?`).get(data.folder_id);
+    orderIndex = max.m + 1;
+  }
+  const ts = nowIso();
+  const info = db.prepare(
+    `INSERT INTO questions
+         (folder_id, question_type, question_text, order_index, options, answer, explanation, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    data.folder_id,
+    data.question_type ?? "text",
+    data.question_text,
+    orderIndex,
+    data.options ?? null,
+    data.answer ?? null,
+    data.explanation ?? null,
+    ts,
+    ts
+  );
+  const id = Number(info.lastInsertRowid);
+  ensureStatus(db, id);
+  return id;
+}
+const UPDATABLE_FIELDS = [
+  "question_text",
+  "question_type",
+  "options",
+  "answer",
+  "explanation",
+  "folder_id",
+  "order_index"
+];
+function updateQuestion(db, id, patch) {
+  const sets = [];
+  const values = [];
+  for (const key of UPDATABLE_FIELDS) {
+    if (patch[key] !== void 0) {
+      sets.push(`${key} = ?`);
+      values.push(patch[key]);
+    }
+  }
+  if (sets.length === 0) return;
+  sets.push("updated_at = ?");
+  values.push(nowIso());
+  values.push(id);
+  db.prepare(`UPDATE questions SET ${sets.join(", ")} WHERE id = ?`).run(...values);
+}
+function deleteQuestion(db, id) {
+  db.prepare(`DELETE FROM questions WHERE id = ?`).run(id);
+}
+function shuffleFolder(db, folderId) {
+  const ids = db.prepare(`SELECT id FROM questions WHERE folder_id = ? ORDER BY order_index, id`).all(folderId).map((r2) => r2.id);
+  for (let i2 = ids.length - 1; i2 > 0; i2--) {
+    const j2 = Math.floor(Math.random() * (i2 + 1));
+    [ids[i2], ids[j2]] = [ids[j2], ids[i2]];
+  }
+  const stmt = db.prepare(`UPDATE questions SET order_index = ? WHERE id = ?`);
+  const tx = db.transaction(() => {
+    ids.forEach((id, idx) => stmt.run(idx + 1, id));
+  });
+  tx();
+  return ids.length;
+}
+function batchImport(db, folderId, items) {
+  const tx = db.transaction(() => items.map((it) => createQuestion(db, { ...it, folder_id: folderId })));
+  return tx();
+}
+function bumpDailyStats(db, d) {
+  db.prepare(
+    `INSERT INTO daily_stats (date, count) VALUES (?, 1)
+     ON CONFLICT(date) DO UPDATE SET count = count + 1`
+  ).run(d);
+}
+function recordPractice(db, questionId, result, date) {
+  const exists = db.prepare(`SELECT id FROM questions WHERE id = ?`).get(questionId);
+  if (!exists) throw new Error(`Question ${questionId} not found`);
+  ensureStatus(db, questionId);
+  const d = date ?? localDate();
+  db.prepare(`INSERT INTO practice_records (question_id, date, result, created_at) VALUES (?, ?, ?, ?)`).run(
+    questionId,
+    d,
+    result,
+    nowIso()
+  );
+  const col = result === "correct" ? "times_correct" : "times_wrong";
+  db.prepare(`UPDATE question_status SET ${col} = ${col} + 1, last_practiced_at = ? WHERE question_id = ?`).run(
+    nowIso(),
+    questionId
+  );
+  bumpDailyStats(db, d);
+}
+function markQuestion(db, questionId, knows) {
+  const exists = db.prepare(`SELECT id FROM questions WHERE id = ?`).get(questionId);
+  if (!exists) throw new Error(`Question ${questionId} not found`);
+  ensureStatus(db, questionId);
+  const st = db.prepare(`SELECT collection_level, mastered FROM question_status WHERE question_id = ?`).get(questionId);
+  let level = st.collection_level;
+  let mastered = st.mastered;
+  if (knows) {
+    if (level === 3) mastered = 1;
+    else if (level === 2) level = 1;
+    else if (level === 1) mastered = 1;
+    else mastered = 1;
+  } else {
+    if (level === 0) level = 1;
+    else if (level === 1) level = 2;
+  }
+  db.prepare(`UPDATE question_status SET collection_level = ?, mastered = ? WHERE question_id = ?`).run(
+    level,
+    mastered,
+    questionId
+  );
+  return { collection_level: level, mastered };
+}
+function setCollectionLevel(db, questionId, level) {
+  const exists = db.prepare(`SELECT id FROM questions WHERE id = ?`).get(questionId);
+  if (!exists) throw new Error(`Question ${questionId} not found`);
+  ensureStatus(db, questionId);
+  db.prepare(`UPDATE question_status SET collection_level = ? WHERE question_id = ?`).run(level, questionId);
+  return level;
+}
+const collectQuestion = (db, id) => setCollectionLevel(db, id, 1);
+const uncollectQuestion = (db, id) => setCollectionLevel(db, id, 0);
+const favoriteQuestion = (db, id) => setCollectionLevel(db, id, 3);
+const unfavoriteQuestion = (db, id) => setCollectionLevel(db, id, 0);
+function setMastered(db, questionId, mastered) {
+  const exists = db.prepare(`SELECT id FROM questions WHERE id = ?`).get(questionId);
+  if (!exists) throw new Error(`Question ${questionId} not found`);
+  ensureStatus(db, questionId);
+  db.prepare(`UPDATE question_status SET mastered = ? WHERE question_id = ?`).run(mastered ? 1 : 0, questionId);
+  return mastered;
+}
+function resetFolderMastered(db, folderId) {
+  const rows = db.prepare(`SELECT id FROM questions WHERE folder_id = ?`).all(folderId);
+  const stmt = db.prepare(`UPDATE question_status SET mastered = 0 WHERE question_id = ?`);
+  const tx = db.transaction(() => {
+    for (const r2 of rows) {
+      ensureStatus(db, r2.id);
+      stmt.run(r2.id);
+    }
+  });
+  tx();
+  return rows.length;
+}
+function listByCollectionLevel(db, level) {
+  return db.prepare(
+    `${QUESTION_SELECT}
+       JOIN folders f ON f.id = q.folder_id
+       WHERE s.collection_level = ?
+       ORDER BY s.mastered ASC, q.id DESC`
+  ).all(level);
+}
+function collectionCounts(db) {
+  const rows = db.prepare(`SELECT collection_level AS level, COUNT(*) AS n FROM question_status GROUP BY collection_level`).all();
+  const out = { "0": 0, "1": 0, "2": 0, "3": 0 };
+  for (const r2 of rows) out[String(r2.level)] = r2.n;
+  return out;
+}
+function searchQuestions(db, query, topK = 20) {
+  const q2 = query.trim();
+  if (!q2) return [];
+  const rows = db.prepare(`${QUESTION_SELECT}`).all();
+  const terms = buildSearchTerms(q2);
+  const scored = rows.map((r2) => {
+    const hay = `${r2.question_text}
+${r2.answer ?? ""}
+${r2.explanation ?? ""}`.toLowerCase();
+    let score = 0;
+    for (const t2 of terms) {
+      if (!t2) continue;
+      let idx = hay.indexOf(t2);
+      while (idx !== -1) {
+        score += t2.length >= 2 ? 2 : 1;
+        idx = hay.indexOf(t2, idx + t2.length);
+      }
+    }
+    return { row: r2, score };
+  }).filter((s) => s.score > 0).sort((a, b2) => b2.score - a.score).slice(0, topK);
+  return scored.map((s) => s.row);
+}
+function buildSearchTerms(input) {
+  const lower = input.toLowerCase();
+  const terms = /* @__PURE__ */ new Set();
+  for (const w of lower.match(/[a-z0-9_]+/g) ?? []) {
+    terms.add(w);
+  }
+  const cjk = lower.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+/g) ?? [];
+  for (const run of cjk) {
+    if (run.length === 1) {
+      terms.add(run);
+      continue;
+    }
+    for (let i2 = 0; i2 + 2 <= run.length; i2++) terms.add(run.slice(i2, i2 + 2));
+  }
+  if (lower.length >= 2) terms.add(lower);
+  return [...terms];
+}
+function statsSummary(db) {
+  const one = (sql, ...args) => db.prepare(sql).get(...args);
+  return {
+    total_questions: one(`SELECT COUNT(*) AS n FROM questions`).n,
+    total_practiced: one(`SELECT COUNT(*) AS n FROM practice_records`).n,
+    today_count: one(`SELECT COUNT(*) AS n FROM practice_records WHERE date = ?`, localDate()).n,
+    mastered_count: one(`SELECT COUNT(*) AS n FROM question_status WHERE mastered = 1`).n,
+    collection_count: one(`SELECT COUNT(*) AS n FROM question_status WHERE collection_level > 0`).n
+  };
+}
+function practiceRangeStats(db, start, end) {
+  const rows = db.prepare(
+    `SELECT date, result, COUNT(*) AS n FROM practice_records
+       WHERE date >= ? AND date <= ?
+       GROUP BY date, result`
+  ).all(start, end);
+  const byDate = {};
+  for (const r2 of rows) {
+    const slot = byDate[r2.date] ?? (byDate[r2.date] = { correct: 0, wrong: 0 });
+    if (r2.result === "correct") slot.correct += r2.n;
+    else slot.wrong += r2.n;
+  }
+  const candidates = db.prepare(`SELECT created_at FROM questions WHERE created_at IS NOT NULL`).all();
+  let created = 0;
+  for (const c2 of candidates) {
+    const d = new Date(c2.created_at);
+    if (Number.isNaN(d.getTime())) continue;
+    const day = localDate(d);
+    if (day >= start && day <= end) created += 1;
+  }
+  return { byDate, created };
+}
+function heatmapData(db, days = 365, year) {
+  let rows;
+  if (year !== void 0) {
+    rows = db.prepare(`SELECT date, count FROM daily_stats WHERE date >= ? AND date <= ? ORDER BY date`).all(`${year}-01-01`, `${year}-12-31`);
+  } else {
+    const start = /* @__PURE__ */ new Date();
+    start.setDate(start.getDate() - days);
+    rows = db.prepare(`SELECT date, count FROM daily_stats WHERE date >= ? ORDER BY date`).all(localDate(start));
+  }
+  const out = {};
+  for (const r2 of rows) out[r2.date] = r2.count;
+  return out;
+}
+function dailyStats(db, days = 365) {
+  const start = /* @__PURE__ */ new Date();
+  start.setDate(start.getDate() - days);
+  return db.prepare(`SELECT date, count FROM daily_stats WHERE date >= ? ORDER BY date`).all(localDate(start));
+}
+function createArtifact(db, title, format, content) {
+  const info = db.prepare(`INSERT INTO learn_artifacts (title, format, content, created_at) VALUES (?, ?, ?, ?)`).run(title, format, content, nowIso());
+  return Number(info.lastInsertRowid);
+}
+function getArtifact(db, id) {
+  const row = db.prepare(`SELECT id, title, format, content, created_at FROM learn_artifacts WHERE id = ?`).get(id);
+  return row ?? null;
+}
+function listArtifacts(db, limit = 50) {
+  return db.prepare(`SELECT id, title, format, content, created_at FROM learn_artifacts ORDER BY id DESC LIMIT ?`).all(limit);
+}
+function deleteArtifact(db, id) {
+  db.prepare(`DELETE FROM learn_artifacts WHERE id = ?`).run(id);
+}
+const TIME_OF_DAY_ORDER = ["早上", "中午", "晚上"];
+const PIE_COLORS = [
+  // 红
+  "#FF6384",
+  "#FF9FA4",
+  "#FF6347",
+  "#DC143C",
+  // 蓝
+  "#36A2EB",
+  "#4682B4",
+  "#6495ED",
+  "#1E90FF",
+  // 黄
+  "#FFCE56",
+  "#FFD700",
+  "#FFC125",
+  "#EECBAD",
+  // 绿
+  "#4BC0C0",
+  "#2E8B57",
+  "#3CB371",
+  "#20B2AA",
+  // 紫
+  "#9966FF",
+  "#8A2BE2",
+  "#9370DB",
+  "#BA55D3",
+  // 橙
+  "#FF9F40",
+  "#FF8C00",
+  "#FFA500",
+  "#FF7F50",
+  // 粉
+  "#FFB6C1",
+  "#FF69B4",
+  "#DB7093",
+  "#FF1493",
+  // 青
+  "#00CED1",
+  "#40E0D0",
+  "#48D1CC",
+  "#7FFFD4",
+  // 棕
+  "#D2691E",
+  "#B8860B",
+  "#CD853F",
+  "#F4A460",
+  // 灰
+  "#808080",
+  "#A9A9A9",
+  "#C0C0C0",
+  "#696969"
+];
+const HEATMAP_COLORS = [
+  "#E6E6E6",
+  // 无记录 (230,230,230)
+  "#D2F0D2",
+  // <1h
+  "#A0E6A0",
+  // 1-3h
+  "#64D264",
+  // 3-5h
+  "#32BE32",
+  // 5-8h
+  "#00A000"
+  // >8h
+];
+const HEATMAP_LEGEND = ["无记录", "<1小时", "1-3小时", "3-5小时", "5-8小时", ">8小时"];
+const DEFAULT_QUOTES = ["欢迎使用快捷记录器", "记录生活的每一个瞬间"];
+function defaultConfig(dir) {
+  return {
+    recordPath: path.join(dir, "便携记录.txt"),
+    quotesPath: path.join(dir, "语录.txt"),
+    todoPath: path.join(dir, "待办.txt"),
+    heatmapPath: path.join(dir, "热力图数据.txt")
+  };
+}
+const DATE_LINE_RE = /^\d{1,2}\.\d{1,2}$/;
+function isDateLine(line) {
+  return DATE_LINE_RE.test(line.trim());
+}
+function dateSortKey(date) {
+  const m = /^(\d{1,2})\.(\d{1,2})$/.exec(date.trim());
+  if (!m) return 0;
+  return Number(m[1]) * 100 + Number(m[2]);
+}
+function formatMinutes(minutes) {
+  if (!Number.isFinite(minutes)) return "0.0";
+  return Number.isInteger(minutes) ? `${minutes}.0` : String(minutes);
+}
+const CLASS_HOUR_RE = /(\d+)\[([^\]]*)\]/g;
+const ENTRY_RE = /(\d+(?:\.\d+)?)\(([^)]*)\)/g;
+function parseTimeEntries(rest) {
+  const out = [];
+  CLASS_HOUR_RE.lastIndex = 0;
+  let group;
+  while ((group = CLASS_HOUR_RE.exec(rest)) !== null) {
+    const classHour = Number(group[1]);
+    const inner = group[2] ?? "";
+    ENTRY_RE.lastIndex = 0;
+    let entry;
+    while ((entry = ENTRY_RE.exec(inner)) !== null) {
+      const minutes = Number(entry[1]);
+      const raw = (entry[2] ?? "").trim();
+      const colon = raw.indexOf(":");
+      let label = null;
+      let content = raw;
+      if (colon > 0) {
+        label = raw.slice(0, colon).trim() || null;
+        content = raw.slice(colon + 1).trim();
+      }
+      if (!Number.isFinite(minutes) || minutes <= 0) continue;
+      out.push({ classHour, minutes, label, content });
+    }
+  }
+  return out;
+}
+function serializeTimeEntries(entries) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const e of entries) {
+    const list = groups.get(e.classHour);
+    if (list) list.push(e);
+    else groups.set(e.classHour, [e]);
+  }
+  const hours = [...groups.keys()].sort((a, b2) => a - b2);
+  return hours.map((h2) => {
+    const items = groups.get(h2).map((e) => {
+      const labelPrefix = e.label ? `${e.label}: ` : "";
+      return `${formatMinutes(e.minutes)}(${labelPrefix}${e.content})`;
+    });
+    return `${h2}[${items.join(" ")}]`;
+  }).join(" ");
+}
+function parseDoc(text) {
+  const byDate = /* @__PURE__ */ new Map();
+  let current = null;
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.replace(/\t/g, "").trim();
+    if (!line) continue;
+    if (isDateLine(line)) {
+      const date = line;
+      let day = byDate.get(date);
+      if (!day) {
+        day = { date, times: {}, contents: {} };
+        byDate.set(date, day);
+      }
+      current = day;
+      continue;
+    }
+    const todMatch = /^(早上|中午|晚上)\s*:(.*)$/.exec(line);
+    if (todMatch) {
+      if (!current) continue;
+      const timeOfDay = todMatch[1];
+      const entries = parseTimeEntries(todMatch[2] ?? "");
+      const list = current.times[timeOfDay] ?? [];
+      current.times[timeOfDay] = list.concat(entries);
+      continue;
+    }
+    const colon = line.indexOf(":");
+    if (colon > 0) {
+      if (!current) continue;
+      const key = line.slice(0, colon).trim();
+      const content = line.slice(colon + 1).trim();
+      if (!key) continue;
+      current.contents[key] = content;
+    }
+  }
+  return { days: sortDays([...byDate.values()]) };
+}
+function sortDays(days) {
+  return [...days].sort((a, b2) => dateSortKey(b2.date) - dateSortKey(a.date));
+}
+function serializeDoc(doc, opts = {}) {
+  const tab = opts.tabContent ? "	" : "";
+  const chunks = [];
+  for (const day of sortDays(doc.days)) {
+    const lines = [day.date];
+    for (const timeOfDay of TIME_OF_DAY_ORDER) {
+      const entries = day.times[timeOfDay];
+      if (!entries || entries.length === 0) continue;
+      const body = serializeTimeEntries(entries);
+      lines.push(`${timeOfDay}: ${body}`);
+    }
+    for (const key of Object.keys(day.contents).sort()) {
+      lines.push(`${tab}${key}: ${day.contents[key]}`);
+    }
+    chunks.push(`${lines.join("\n")}
+`);
+  }
+  return chunks.join("\n");
+}
+function renderText(doc) {
+  return serializeDoc(doc, { tabContent: true });
+}
+function emptyStats() {
+  return { daily: {}, byTimeOfDay: {}, byLabel: {}, totalMinutes: 0, dayCount: 0 };
+}
+function computeStats(doc) {
+  const stats = emptyStats();
+  for (const day of doc.days) {
+    let dayTotal = 0;
+    for (const timeOfDay of TIME_OF_DAY_ORDER) {
+      for (const e of day.times[timeOfDay] ?? []) {
+        dayTotal += e.minutes;
+        stats.byTimeOfDay[timeOfDay] = (stats.byTimeOfDay[timeOfDay] ?? 0) + e.minutes;
+        if (e.label) stats.byLabel[e.label] = (stats.byLabel[e.label] ?? 0) + e.minutes;
+      }
+    }
+    if (dayTotal > 0) {
+      stats.daily[day.date] = dayTotal;
+      stats.totalMinutes += dayTotal;
+      stats.dayCount += 1;
+    }
+  }
+  return stats;
+}
+function formatDuration(minutes) {
+  const total = Math.round(minutes);
+  const h2 = Math.floor(total / 60);
+  const m = total % 60;
+  return `${h2}h${m}m`;
+}
+function readTextSafe(filePath) {
+  try {
+    return fs.readFileSync(filePath, "utf-8");
+  } catch {
+    return "";
+  }
+}
+function writeText(filePath, content) {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(filePath, content, "utf-8");
+}
+function readRecordText(config) {
+  return readTextSafe(config.recordPath);
+}
+function loadDoc(config) {
+  return parseDoc(readRecordText(config));
+}
+function loadConfig(configPath, dir) {
+  const fallback = defaultConfig(dir);
+  const raw = readTextSafe(configPath);
+  if (!raw.trim()) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return {
+      recordPath: str(parsed.recordPath, fallback.recordPath),
+      quotesPath: str(parsed.quotesPath, fallback.quotesPath),
+      todoPath: str(parsed.todoPath, fallback.todoPath),
+      heatmapPath: str(parsed.heatmapPath, fallback.heatmapPath)
+    };
+  } catch {
+    return fallback;
+  }
+}
+function str(value, fallback) {
+  return typeof value === "string" && value.trim() ? value : fallback;
+}
+function saveConfig(configPath, config) {
+  writeText(configPath, `${JSON.stringify(config, null, 2)}
+`);
+}
+const HEATMAP_HEADER = "# 热力图数据格式: 年份,月.日,学习分钟数";
+function loadHeatmap(filePath) {
+  const out = {};
+  const raw = readTextSafe(filePath);
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed2 = line.trim();
+    if (!trimmed2 || trimmed2.startsWith("#")) continue;
+    const parts = trimmed2.split(",");
+    if (parts.length < 3) continue;
+    const year = Number(parts[0]);
+    const date = parts[1].trim();
+    const minutes = Number(parts[2]);
+    if (!Number.isFinite(year) || !date || !Number.isFinite(minutes) || minutes <= 0) continue;
+    const key = String(year);
+    if (!out[key]) out[key] = {};
+    out[key][date] = minutes;
+  }
+  return out;
+}
+function saveHeatmap(filePath, data) {
+  const lines = [HEATMAP_HEADER];
+  for (const year of Object.keys(data).sort()) {
+    for (const date of Object.keys(data[year]).sort()) {
+      const minutes = data[year][date];
+      if (minutes > 0) lines.push(`${year},${date},${minutes}`);
+    }
+  }
+  writeText(filePath, `${lines.join("\n")}
+`);
+}
+function mergeHeatmap(config, stats, year = (/* @__PURE__ */ new Date()).getFullYear()) {
+  const data = loadHeatmap(config.heatmapPath);
+  const key = String(year);
+  if (!data[key]) data[key] = {};
+  const next = {};
+  for (const [date, minutes] of Object.entries(stats.daily)) {
+    if (minutes > 0) next[date] = minutes;
+  }
+  data[key] = next;
+  saveHeatmap(config.heatmapPath, data);
+  return data;
+}
+function loadQuotes(config) {
+  if (!fs.existsSync(config.quotesPath)) {
+    saveQuotes(config, DEFAULT_QUOTES);
+    return [...DEFAULT_QUOTES];
+  }
+  return readTextSafe(config.quotesPath).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+}
+function saveQuotes(config, quotes) {
+  writeText(config.quotesPath, quotes.length ? `${quotes.join("\n")}
+` : "");
+}
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+function isValidDeadline(value) {
+  if (!DATE_ONLY_RE.test(value.trim())) return false;
+  const [y2, m, d] = value.trim().split("-").map(Number);
+  const dt = new Date(y2, m - 1, d);
+  return dt.getFullYear() === y2 && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+function loadTodos(config) {
+  const raw = readTextSafe(config.todoPath);
+  const out = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed2 = line.trim();
+    if (!trimmed2) continue;
+    const idx = trimmed2.indexOf("|");
+    if (idx <= 0) continue;
+    const content = trimmed2.slice(0, idx).trim();
+    const deadline = trimmed2.slice(idx + 1).trim();
+    if (!content || !isValidDeadline(deadline)) continue;
+    out.push({ content, deadline });
+  }
+  return sortTodos(out);
+}
+function saveTodos(config, todos) {
+  const body = sortTodos(todos).map((t2) => `${t2.content}|${t2.deadline}`).join("\n");
+  writeText(config.todoPath, body ? `${body}
+` : "");
+}
+function sortTodos(todos) {
+  return [...todos].sort((a, b2) => a.deadline.localeCompare(b2.deadline));
+}
+function todoStatus(deadline, now = /* @__PURE__ */ new Date()) {
+  if (!isValidDeadline(deadline)) return "日期无效";
+  const [y2, m, d] = deadline.split("-").map(Number);
+  const deadlineMs = new Date(y2, m - 1, d, 0, 0, 0, 0).getTime();
+  const days = Math.trunc((deadlineMs - now.getTime()) / 864e5);
+  if (days === 0) return "今天截止";
+  if (days > 0) return `${days}天后截止`;
+  return `已逾期${-days}天`;
+}
+function ensureDay(doc, date) {
+  let day = doc.days.find((d) => d.date === date);
+  if (!day) {
+    day = { date, times: {}, contents: {} };
+    doc.days.push(day);
+  }
+  return day;
+}
+function sameEntry(a, target) {
+  return a.classHour === target.classHour && Math.abs(a.minutes - target.minutes) < 1e-9 && (a.label ?? null) === (target.label ?? null) && a.content === target.content;
+}
+function pruneDoc(doc) {
+  for (const day of doc.days) {
+    for (const timeOfDay of Object.keys(day.times)) {
+      const list = day.times[timeOfDay].filter((e) => e.content.trim() || e.minutes > 0);
+      if (list.length === 0) delete day.times[timeOfDay];
+      else day.times[timeOfDay] = list;
+    }
+  }
+  doc.days = sortDays(doc.days);
+}
+function removeDayIfEmpty(doc, date) {
+  const day = doc.days.find((d) => d.date === date);
+  if (!day) return;
+  const hasTimes = Object.values(day.times).some((list) => list.length > 0);
+  const hasContents = Object.keys(day.contents).length > 0;
+  if (!hasTimes && !hasContents) doc.days = doc.days.filter((d) => d.date !== date);
+}
+function upsertTimeEntry(doc, date, timeOfDay, value, target) {
+  var _a2;
+  if (target) {
+    const fromDay = doc.days.find((d) => d.date === target.date);
+    if (fromDay) {
+      const list2 = fromDay.times[target.timeOfDay];
+      if (list2) {
+        const idx = list2.findIndex((e) => sameEntry(e, target));
+        if (idx >= 0) list2.splice(idx, 1);
+      }
+      removeDayIfEmpty(doc, target.date);
+    }
+  }
+  const day = ensureDay(doc, date);
+  const entry = {
+    classHour: value.classHour,
+    minutes: value.minutes,
+    label: ((_a2 = value.label) == null ? void 0 : _a2.trim()) ? value.label.trim() : null,
+    content: value.content.trim()
+  };
+  const list = day.times[timeOfDay] ?? [];
+  list.push(entry);
+  day.times[timeOfDay] = list;
+  pruneDoc(doc);
+}
+function deleteTimeEntry(doc, target) {
+  const day = doc.days.find((d) => d.date === target.date);
+  if (!day) return false;
+  const list = day.times[target.timeOfDay];
+  if (!list) return false;
+  const idx = list.findIndex((e) => sameEntry(e, target));
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  if (list.length === 0) delete day.times[target.timeOfDay];
+  removeDayIfEmpty(doc, target.date);
+  pruneDoc(doc);
+  return true;
+}
+function upsertContent(doc, date, key, content, target) {
+  if (target) {
+    const fromDay = doc.days.find((d) => d.date === target.date);
+    if (fromDay) {
+      delete fromDay.contents[target.key];
+      removeDayIfEmpty(doc, target.date);
+    }
+  }
+  const day = ensureDay(doc, date);
+  day.contents[key.trim()] = content.trim();
+  pruneDoc(doc);
+}
+function deleteContent(doc, target) {
+  const day = doc.days.find((d) => d.date === target.date);
+  if (!day) return false;
+  if (!(target.key in day.contents)) return false;
+  delete day.contents[target.key];
+  removeDayIfEmpty(doc, target.date);
+  pruneDoc(doc);
+  return true;
+}
+function todayLabel(now = /* @__PURE__ */ new Date()) {
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${m}.${d}`;
+}
+function snapshot(config) {
+  const doc = loadDoc(config);
+  return {
+    config,
+    text: renderText(doc),
+    doc,
+    stats: computeStats(doc),
+    quotes: loadQuotes(config),
+    todos: loadTodos(config),
+    heatmap: loadHeatmap(config.heatmapPath),
+    pieColors: PIE_COLORS,
+    heatmapColors: HEATMAP_COLORS,
+    heatmapLegend: HEATMAP_LEGEND,
+    today: todayLabel()
+  };
+}
+function saveDoc(config, doc) {
+  writeText(config.recordPath, serializeDoc(doc, { tabContent: false }));
+  mergeHeatmap(config, computeStats(doc));
+}
+function isoDate(d) {
+  const y2 = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y2}-${m}-${day}`;
+}
+function isoToMd(iso) {
+  const [, m, d] = iso.split("-");
+  return `${m}.${d}`;
+}
+function weekRange(offsetWeeks = 0, now = /* @__PURE__ */ new Date()) {
+  const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const dow = (base.getDay() + 6) % 7;
+  const monday = new Date(base);
+  monday.setDate(base.getDate() - dow + offsetWeeks * 7);
+  const days = [];
+  for (let i2 = 0; i2 < 7; i2++) {
+    const d = new Date(monday);
+    d.setDate(monday.getDate() + i2);
+    days.push(isoDate(d));
+  }
+  return { start: days[0], end: days[6], days };
+}
+const WEEKDAY_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+function totalsOf(stats, practice) {
+  let p2 = 0;
+  let c2 = 0;
+  for (const v of Object.values(practice.byDate)) {
+    p2 += v.correct + v.wrong;
+    c2 += v.correct;
+  }
+  return {
+    minutes: stats.totalMinutes,
+    days: stats.dayCount,
+    avgMinutes: stats.dayCount > 0 ? stats.totalMinutes / stats.dayCount : 0,
+    practice: p2,
+    correct: c2,
+    accuracy: p2 > 0 ? c2 / p2 * 100 : null,
+    created: practice.created
+  };
+}
+function pct(part, whole) {
+  if (whole <= 0) return "0.0%";
+  return `${(part / whole * 100).toFixed(1)}%`;
+}
+function deltaDuration(now, prev) {
+  const diff = now - prev;
+  if (Math.abs(diff) < 0.5) return "持平";
+  return `${diff > 0 ? "+" : "−"}${formatDuration(Math.abs(diff))}`;
+}
+function deltaNumber(now, prev, unit = "") {
+  const diff = now - prev;
+  if (diff === 0) return "持平";
+  return `${diff > 0 ? "+" : "−"}${Math.abs(diff)}${unit}`;
+}
+function cell(text) {
+  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+function accuracyText(accuracy) {
+  return accuracy === null ? "—" : `${accuracy.toFixed(1)}%`;
+}
+function entryLine(e) {
+  const label = e.label ? `**${e.label}**：` : "";
+  return `${formatDuration(e.minutes)}（课时 ${e.classHour}）${label}${e.content}`;
+}
+function dayDetail(day) {
+  const lines = [];
+  for (const tod of TIME_OF_DAY_ORDER) {
+    for (const e of day.times[tod] ?? []) {
+      lines.push(`- ${tod}　${entryLine(e)}`);
+    }
+  }
+  for (const [key, content] of Object.entries(day.contents).sort()) {
+    lines.push(`- 备注　**${key}**：${content}`);
+  }
+  return lines;
+}
+function dayMinutes(day) {
+  let total = 0;
+  for (const tod of TIME_OF_DAY_ORDER) {
+    for (const e of day.times[tod] ?? []) total += e.minutes;
+  }
+  return total;
+}
+function buildWeeklyReport(input) {
+  const { doc, todos, practice, prevPractice, range, prevRange } = input;
+  const generatedAt = input.generatedAt ?? /* @__PURE__ */ new Date();
+  const dayByMd = /* @__PURE__ */ new Map();
+  for (const d of doc.days) dayByMd.set(d.date, d);
+  const weekDays = range.days.map((iso) => dayByMd.get(isoToMd(iso))).filter((d) => Boolean(d));
+  const thisStats = computeStats({ days: sortDays(weekDays) });
+  const prevMonthDays = prevRange.days.map((iso) => dayByMd.get(isoToMd(iso))).filter((d) => Boolean(d));
+  const prevStats = computeStats({ days: sortDays(prevMonthDays) });
+  const now = totalsOf(thisStats, practice);
+  const prev = totalsOf(prevStats, prevPractice);
+  const hasData = now.minutes > 0 || now.practice > 0;
+  const md = [];
+  isoToMd(range.start);
+  isoToMd(range.end);
+  md.push(`# 学习周报 ${range.start} ~ ${range.end}`, "");
+  md.push(
+    `> 生成时间：${isoDate(generatedAt)} ${String(generatedAt.getHours()).padStart(2, "0")}:${String(
+      generatedAt.getMinutes()
+    ).padStart(2, "0")}　·　数据来源：便携记录（学习时长）+ 题库练习记录`,
+    "",
+    ""
+  );
+  md.push("## 一、总览", "");
+  md.push("| 指标 | 本周 | 上周 | 变化 |");
+  md.push("| --- | ---: | ---: | ---: |");
+  md.push(`| 学习时长 | ${formatDuration(now.minutes)} | ${formatDuration(prev.minutes)} | ${deltaDuration(now.minutes, prev.minutes)} |`);
+  md.push(`| 有记录天数 | ${now.days} 天 | ${prev.days} 天 | ${deltaNumber(now.days, prev.days, " 天")} |`);
+  md.push(
+    `| 日均时长 | ${formatDuration(now.avgMinutes)} | ${formatDuration(prev.avgMinutes)} | ${deltaDuration(
+      now.avgMinutes,
+      prev.avgMinutes
+    )} |`
+  );
+  md.push(`| 做题数 | ${now.practice} | ${prev.practice} | ${deltaNumber(now.practice, prev.practice)} |`);
+  md.push(
+    `| 正确率 | ${accuracyText(now.accuracy)} | ${accuracyText(prev.accuracy)} | ${now.accuracy === null || prev.accuracy === null ? "—" : `${now.accuracy - prev.accuracy >= 0 ? "+" : "−"}${Math.abs(now.accuracy - prev.accuracy).toFixed(1)} 个百分点`} |`
+  );
+  md.push(`| 新增题目 | ${now.created} | ${prev.created} | ${deltaNumber(now.created, prev.created)} |`);
+  md.push("");
+  if (!hasData) {
+    md.push("> 本周没有记录任何学习时长，也没有练习记录。", "");
+  }
+  md.push("## 二、每日明细", "");
+  md.push("| 日期 | 星期 | 时长 | 做题数 | 主要投入 |");
+  md.push("| --- | --- | ---: | ---: | --- |");
+  range.days.forEach((iso, i2) => {
+    const day = dayByMd.get(isoToMd(iso));
+    const practiceOfDay = practice.byDate[iso];
+    const practiceCount = practiceOfDay ? practiceOfDay.correct + practiceOfDay.wrong : 0;
+    const minutes = day ? dayMinutes(day) : 0;
+    const labels = /* @__PURE__ */ new Map();
+    for (const tod of TIME_OF_DAY_ORDER) {
+      for (const e of (day == null ? void 0 : day.times[tod]) ?? []) {
+        if (e.label) labels.set(e.label, (labels.get(e.label) ?? 0) + e.minutes);
+      }
+    }
+    const top = [...labels.entries()].sort((a, b2) => b2[1] - a[1])[0];
+    const main = top ? `${top[0]}（${formatDuration(top[1])}）` : "—";
+    md.push(
+      `| ${isoToMd(iso)} | ${WEEKDAY_NAMES[i2]} | ${minutes > 0 ? formatDuration(minutes) : "—"} | ${practiceCount > 0 ? String(practiceCount) : "—"} | ${main} |`
+    );
+  });
+  md.push("");
+  md.push("## 三、时段分布", "");
+  const todTotal = TIME_OF_DAY_ORDER.reduce((sum, k2) => sum + (thisStats.byTimeOfDay[k2] ?? 0), 0);
+  if (todTotal <= 0) {
+    md.push("本周没有可统计的时段数据。", "");
+  } else {
+    for (const tod of TIME_OF_DAY_ORDER) {
+      const v = thisStats.byTimeOfDay[tod] ?? 0;
+      md.push(`- **${tod}**：${formatDuration(v)}（${pct(v, todTotal)}）`);
+    }
+    md.push("");
+  }
+  md.push("## 四、标签投入", "");
+  const labelEntries = Object.entries(thisStats.byLabel).sort((a, b2) => b2[1] - a[1]);
+  const labelTotal = labelEntries.reduce((sum, [, v]) => sum + v, 0);
+  if (labelEntries.length === 0) {
+    md.push(
+      "本周没有带标签的记录。",
+      "",
+      "> 提示：便携记录里的 `60.0(数学: 第一章)` 这种写法会被算作「数学」标签；",
+      "> 写成 `60.0(第一章)` 则只有内容、不进标签统计。",
+      ""
+    );
+  } else {
+    md.push("| 标签 | 时长 | 占比 |");
+    md.push("| --- | ---: | ---: |");
+    for (const [name, v] of labelEntries) {
+      md.push(`| ${cell(name)} | ${formatDuration(v)} | ${pct(v, labelTotal)} |`);
+    }
+    md.push("");
+    const untagged = thisStats.totalMinutes - labelTotal;
+    if (untagged > 0.5) {
+      md.push(`> 另有 ${formatDuration(untagged)} 的记录没有标签，未计入上表。`, "");
+    }
+  }
+  md.push("## 五、本周记录", "");
+  if (weekDays.length === 0) {
+    md.push("本周没有记录条目。", "");
+  } else {
+    for (const day of sortDays(weekDays)) {
+      const lines = dayDetail(day);
+      md.push(`### ${day.date}（${formatDuration(dayMinutes(day))}）`, "");
+      md.push(...lines.length > 0 ? lines : ["- （空）"]);
+      md.push("");
+    }
+  }
+  md.push("## 六、待办事项", "");
+  if (todos.length === 0) {
+    md.push("没有待办事项。", "");
+  } else {
+    md.push("| # | 内容 | 截止日期 | 状态 |");
+    md.push("| ---: | --- | --- | --- |");
+    todos.forEach((t2, i2) => {
+      md.push(`| ${i2 + 1} | ${cell(t2.content)} | ${t2.deadline} | ${todoStatus(t2.deadline, generatedAt)} |`);
+    });
+    md.push("");
+  }
+  return {
+    markdown: `${md.join("\n").trimEnd()}
+`,
+    hasData,
+    minutes: now.minutes,
+    practice: now.practice
+  };
+}
+function reportFileName(range) {
+  return `学习周报 ${range.start} ~ ${range.end}.md`;
+}
 let mainWindow = null;
 let agentBridge = null;
 let browserView = null;
@@ -7204,6 +8354,597 @@ function registerGitHandlers() {
     return gitService.getCommitDetail(commitHash);
   });
 }
+let learnDbInstance = null;
+function getLearnRoot() {
+  return path.join(electron.app.getPath("userData"), "learn");
+}
+function ensureLearnReady() {
+  const root = getLearnRoot();
+  const filesDir = path.join(root, "files");
+  for (const dir of [root, filesDir, path.join(root, ".udash")]) {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  }
+  const configPath = path.join(root, ".udash", "project.json");
+  let needWrite = true;
+  try {
+    if (fs.existsSync(configPath)) {
+      const cfg = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+      if (cfg && cfg.type === "learn") needWrite = false;
+    }
+  } catch {
+  }
+  if (needWrite) {
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ type: "learn", metadata: { singleton: true } }, null, 2),
+      "utf-8"
+    );
+  }
+  if (!learnDbInstance) {
+    learnDbInstance = openLearnDb(path.join(root, "bank.db"));
+  }
+  return { root, db: learnDbInstance, filesDir };
+}
+function registerLearnIpc() {
+  const handle = (channel, fn) => {
+    electron.ipcMain.handle(channel, async (_event, ...args) => {
+      const { db } = ensureLearnReady();
+      return fn(db, ...args);
+    });
+  };
+  electron.ipcMain.handle("learn:init", async () => {
+    const { root, filesDir } = ensureLearnReady();
+    return { root, filesDir };
+  });
+  electron.ipcMain.handle("learn:root", async () => {
+    const { root, filesDir } = ensureLearnReady();
+    return { root, filesDir };
+  });
+  handle("learn:bank:children", (db, parentId) => listFolders(db, parentId));
+  handle("learn:bank:tree", (db) => getFolderTree(db));
+  handle("learn:bank:folder", (db, id) => getFolder(db, id));
+  handle("learn:bank:folderPath", (db, id) => getFolderPath(db, id));
+  handle(
+    "learn:bank:addFolder",
+    (db, name, parentId) => createFolder(db, name, parentId)
+  );
+  handle("learn:bank:updateFolder", (db, id, name) => {
+    updateFolder(db, id, name);
+    return true;
+  });
+  handle("learn:bank:deleteFolder", (db, id) => {
+    deleteFolder(db, id);
+    return true;
+  });
+  handle("learn:bank:questions", (db, folderId) => listQuestions(db, folderId));
+  handle("learn:bank:question", (db, id) => getQuestion(db, id));
+  handle("learn:bank:addQuestion", (db, data) => createQuestion(db, data));
+  handle("learn:bank:updateQuestion", (db, id, patch) => {
+    updateQuestion(db, id, patch);
+    return getQuestion(db, id);
+  });
+  handle("learn:bank:deleteQuestion", (db, id) => {
+    deleteQuestion(db, id);
+    return true;
+  });
+  handle("learn:bank:shuffle", (db, folderId) => shuffleFolder(db, folderId));
+  handle(
+    "learn:bank:batchImport",
+    (db, folderId, items) => batchImport(db, folderId, items)
+  );
+  handle(
+    "learn:bank:search",
+    (db, query, topK) => searchQuestions(db, query, topK ?? 20)
+  );
+  handle("learn:bank:byCollection", (db, level) => listByCollectionLevel(db, level));
+  handle("learn:bank:collectionCounts", (db) => collectionCounts(db));
+  handle("learn:practice:record", (db, questionId, result, date) => {
+    recordPractice(db, questionId, result, date);
+    return true;
+  });
+  handle(
+    "learn:practice:mark",
+    (db, questionId, knows) => markQuestion(db, questionId, knows)
+  );
+  handle("learn:practice:collect", (db, id) => collectQuestion(db, id));
+  handle("learn:practice:uncollect", (db, id) => uncollectQuestion(db, id));
+  handle("learn:practice:favorite", (db, id) => favoriteQuestion(db, id));
+  handle("learn:practice:unfavorite", (db, id) => unfavoriteQuestion(db, id));
+  handle(
+    "learn:practice:setMastered",
+    (db, id, mastered) => setMastered(db, id, mastered)
+  );
+  handle("learn:practice:resetFolder", (db, folderId) => resetFolderMastered(db, folderId));
+  handle("learn:stats:summary", (db) => statsSummary(db));
+  handle("learn:stats:heatmap", (db, days, year) => heatmapData(db, days ?? 365, year));
+  handle("learn:stats:daily", (db, days) => dailyStats(db, days ?? 365));
+  handle("learn:artifact:get", (db, id) => getArtifact(db, id));
+  handle("learn:artifact:list", (db, limit) => listArtifacts(db, limit ?? 50));
+  handle("learn:artifact:delete", (db, id) => {
+    deleteArtifact(db, id);
+    return true;
+  });
+  electron.ipcMain.handle("learn:openDoc", async (_event, key, title) => {
+    mainWindow == null ? void 0 : mainWindow.webContents.send("learn:open-doc", { key, title });
+    return true;
+  });
+}
+const pendingAsks = /* @__PURE__ */ new Map();
+let askSeq = 0;
+function registerAskHandlers(bridge) {
+  bridge.onHostRequest("ui/ask", async (params) => {
+    const questions = Array.isArray(params == null ? void 0 : params.questions) ? params.questions : [];
+    if (questions.length === 0) throw new Error("ui/ask: questions is required");
+    const requestId = `ask_${Date.now()}_${askSeq++}`;
+    const payload = {
+      requestId,
+      title: String((params == null ? void 0 : params.title) ?? "需要你确认"),
+      questions
+    };
+    return new Promise((resolve) => {
+      let timer = null;
+      const webContents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+      const finish = (result) => {
+        if (!pendingAsks.has(requestId)) return;
+        pendingAsks.delete(requestId);
+        if (timer) clearTimeout(timer);
+        try {
+          webContents == null ? void 0 : webContents.removeListener("destroyed", onDestroyed);
+        } catch {
+        }
+        try {
+          mainWindow == null ? void 0 : mainWindow.webContents.send("agent:ask-resolved", { requestId, ...result });
+        } catch {
+        }
+        resolve(result);
+      };
+      const onDestroyed = () => finish({ answered: false, answers: [], reason: "no_window" });
+      if (!webContents) {
+        resolve({ answered: false, answers: [], reason: "no_window" });
+        return;
+      }
+      pendingAsks.set(requestId, finish);
+      timer = setTimeout(() => finish({ answered: false, answers: [], reason: "timeout" }), 10 * 60 * 1e3);
+      try {
+        webContents.once("destroyed", onDestroyed);
+      } catch {
+      }
+      webContents.send("agent:ask", payload);
+    });
+  });
+  electron.ipcMain.handle("agent:ask-answer", async (_event, requestId, answers) => {
+    const finish = pendingAsks.get(requestId);
+    if (!finish) return false;
+    const list = Array.isArray(answers) ? answers.map((a) => ({
+      id: String((a == null ? void 0 : a.id) ?? ""),
+      selected: Array.isArray(a == null ? void 0 : a.selected) ? a.selected.map((s) => String(s)) : void 0,
+      text: typeof (a == null ? void 0 : a.text) === "string" ? a.text : void 0
+    })) : [];
+    finish({ answered: list.length > 0, answers: list, reason: list.length > 0 ? void 0 : "skipped" });
+    return true;
+  });
+}
+function registerLearnHostHandlers(bridge) {
+  const mutating = (method, fn) => {
+    bridge.onHostRequest(method, async (params) => {
+      const result = await fn(params);
+      mainWindow == null ? void 0 : mainWindow.webContents.send("learn:bank-changed");
+      return result;
+    });
+  };
+  bridge.onHostRequest("learn/bank/folders", async () => {
+    const { db } = ensureLearnReady();
+    return { folders: getFolderTree(db) };
+  });
+  bridge.onHostRequest("learn/bank/search", async (params) => {
+    const { db } = ensureLearnReady();
+    const results = searchQuestions(db, String((params == null ? void 0 : params.query) ?? ""), (params == null ? void 0 : params.topK) ?? 20);
+    return { count: results.length, questions: results };
+  });
+  bridge.onHostRequest("learn/bank/get", async (params) => {
+    const { db } = ensureLearnReady();
+    const q2 = getQuestion(db, Number(params == null ? void 0 : params.id));
+    if (!q2) throw new Error(`题目 ${params == null ? void 0 : params.id} 不存在`);
+    return { question: q2 };
+  });
+  mutating("learn/bank/add", async (params) => {
+    const { db } = ensureLearnReady();
+    let folderId = (params == null ? void 0 : params.folder_id) != null ? Number(params.folder_id) : null;
+    if (folderId == null) {
+      const name = String((params == null ? void 0 : params.folder_name) ?? "默认题库");
+      const found = getFolderTree(db).find(
+        (f) => f.name === name
+      );
+      folderId = found ? found.id : createFolder(db, name, null);
+    }
+    const id = createQuestion(db, {
+      folder_id: folderId,
+      question_type: (params == null ? void 0 : params.question_type) ?? "text",
+      question_text: String((params == null ? void 0 : params.question_text) ?? ""),
+      options: (params == null ? void 0 : params.options) ?? null,
+      answer: (params == null ? void 0 : params.answer) ?? null,
+      explanation: (params == null ? void 0 : params.explanation) ?? null
+    });
+    return { id, folder_id: folderId };
+  });
+  mutating("learn/bank/update", async (params) => {
+    const { db } = ensureLearnReady();
+    const id = Number(params == null ? void 0 : params.id);
+    updateQuestion(db, id, {
+      question_text: params == null ? void 0 : params.question_text,
+      question_type: params == null ? void 0 : params.question_type,
+      options: params == null ? void 0 : params.options,
+      answer: params == null ? void 0 : params.answer,
+      explanation: params == null ? void 0 : params.explanation
+    });
+    return { question: getQuestion(db, id) };
+  });
+  mutating("learn/bank/delete", async (params) => {
+    const { db } = ensureLearnReady();
+    const id = Number(params == null ? void 0 : params.id);
+    const before = getQuestion(db, id);
+    if (!before) throw new Error(`题目 ${id} 不存在`);
+    deleteQuestion(db, id);
+    return { deleted: id };
+  });
+  mutating("learn/bank/folder/add", async (params) => {
+    const { db } = ensureLearnReady();
+    const id = createFolder(
+      db,
+      String((params == null ? void 0 : params.name) ?? "新文件夹"),
+      (params == null ? void 0 : params.parent_id) != null ? Number(params.parent_id) : null
+    );
+    return { id };
+  });
+  mutating("learn/bank/saveExplanation", async (params) => {
+    const { db } = ensureLearnReady();
+    const id = Number(params == null ? void 0 : params.id);
+    const q2 = getQuestion(db, id);
+    if (!q2) throw new Error(`题目 ${id} 不存在`);
+    const content = String((params == null ? void 0 : params.content) ?? "");
+    const mode = (params == null ? void 0 : params.mode) === "append" ? "append" : "overwrite";
+    const next = mode === "append" && q2.explanation ? `${q2.explanation}
+
+${content}` : content;
+    updateQuestion(db, id, { explanation: next });
+    return { id, mode, explanation: next };
+  });
+  bridge.onHostRequest("learn/artifact/show", async (params) => {
+    const { db } = ensureLearnReady();
+    const id = createArtifact(
+      db,
+      String((params == null ? void 0 : params.title) ?? "提取产物"),
+      (params == null ? void 0 : params.format) === "questions" ? "questions" : "markdown",
+      String((params == null ? void 0 : params.content) ?? "")
+    );
+    const key = `learn://artifact/${id}`;
+    mainWindow == null ? void 0 : mainWindow.webContents.send("learn:open-doc", { key, title: String((params == null ? void 0 : params.title) ?? "提取产物") });
+    return { id, key };
+  });
+  mutating("learn/artifact/saveToBank", async (params) => {
+    const { db } = ensureLearnReady();
+    const items = (params == null ? void 0 : params.questions) ?? [];
+    const folderId = Number(params == null ? void 0 : params.folder_id);
+    const ids = batchImport(db, folderId, items);
+    return { saved: ids.length, ids };
+  });
+}
+function getRecordDir() {
+  return path.join(getLearnRoot(), "record");
+}
+function ensureRecordConfig() {
+  const dir = getRecordDir();
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  const configPath = path.join(dir, "config.json");
+  return { dir, configPath, config: loadConfig(configPath, dir) };
+}
+function readRecordSnapshot() {
+  const { config } = ensureRecordConfig();
+  return snapshot(config);
+}
+function notifyRecordChanged() {
+  if (!mainWindow || mainWindow.webContents.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send("learn:record-changed");
+  } catch {
+  }
+}
+function mutateRecord(fn) {
+  const { config } = ensureRecordConfig();
+  fn(config);
+  notifyRecordChanged();
+  return snapshot(config);
+}
+function pickOpenFile(title, defaultPath) {
+  const options = {
+    title,
+    defaultPath,
+    properties: ["openFile"],
+    filters: [{ name: "文本文件", extensions: ["txt"] }]
+  };
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  return (win ? electron.dialog.showOpenDialog(win, options) : electron.dialog.showOpenDialog(options)).then(
+    (r2) => r2.canceled || r2.filePaths.length === 0 ? null : r2.filePaths[0]
+  );
+}
+function pickSaveFile(title, defaultPath) {
+  const options = {
+    title,
+    defaultPath,
+    filters: [{ name: "文本文件", extensions: ["txt"] }]
+  };
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  return (win ? electron.dialog.showSaveDialog(win, options) : electron.dialog.showSaveDialog(options)).then(
+    (r2) => r2.canceled || !r2.filePath ? null : r2.filePath
+  );
+}
+function asTimeTarget(raw) {
+  if (!raw || typeof raw !== "object" || !raw.date || !raw.timeOfDay) return void 0;
+  return {
+    date: String(raw.date),
+    timeOfDay: String(raw.timeOfDay),
+    classHour: Number(raw.classHour) || 0,
+    minutes: Number(raw.minutes) || 0,
+    label: raw.label ?? null,
+    content: String(raw.content ?? "")
+  };
+}
+function asContentTarget(raw) {
+  if (!raw || typeof raw !== "object" || !raw.date || !raw.key) return void 0;
+  return { date: String(raw.date), key: String(raw.key) };
+}
+function applyEntryUpsert(config, payload) {
+  const doc = loadDoc(config);
+  const value = (payload == null ? void 0 : payload.value) ?? {};
+  if ((payload == null ? void 0 : payload.kind) === "content") {
+    upsertContent(
+      doc,
+      String(value.date ?? ""),
+      String(value.key ?? ""),
+      String(value.content ?? ""),
+      asContentTarget(payload == null ? void 0 : payload.target)
+    );
+  } else {
+    upsertTimeEntry(
+      doc,
+      String(value.date ?? ""),
+      String(value.timeOfDay ?? ""),
+      {
+        classHour: Number(value.classHour) || 1,
+        minutes: Number(value.minutes) || 0,
+        label: value.label ?? null,
+        content: String(value.content ?? "")
+      },
+      asTimeTarget(payload == null ? void 0 : payload.target)
+    );
+  }
+  saveDoc(config, doc);
+}
+function applyEntryDelete(config, payload) {
+  const doc = loadDoc(config);
+  const deleted = (payload == null ? void 0 : payload.kind) === "content" ? (() => {
+    const target = asContentTarget(payload == null ? void 0 : payload.target);
+    return target ? deleteContent(doc, target) : false;
+  })() : (() => {
+    const target = asTimeTarget(payload == null ? void 0 : payload.target);
+    return target ? deleteTimeEntry(doc, target) : false;
+  })();
+  if (deleted) saveDoc(config, doc);
+  return { deleted };
+}
+function applyTodoUpsert(config, payload) {
+  const todos = loadTodos(config);
+  const value = (payload == null ? void 0 : payload.value) ?? {};
+  const item = {
+    content: String(value.content ?? "").trim(),
+    deadline: String(value.deadline ?? "").trim()
+  };
+  const index = Number.isFinite(Number(payload == null ? void 0 : payload.index)) ? Number(payload.index) : -1;
+  if (index >= 0 && index < todos.length) todos[index] = item;
+  else todos.push(item);
+  saveTodos(config, todos);
+}
+function applyTodoDelete(config, payload) {
+  const todos = loadTodos(config);
+  const index = Number(payload == null ? void 0 : payload.index);
+  if (!Number.isFinite(index) || index < 0 || index >= todos.length) return { deleted: false };
+  todos.splice(index, 1);
+  saveTodos(config, todos);
+  return { deleted: true };
+}
+function registerRecordIpc() {
+  electron.ipcMain.handle("record:load", async () => readRecordSnapshot());
+  electron.ipcMain.handle(
+    "record:saveText",
+    async (_e, text) => mutateRecord((config) => {
+      saveDoc(config, parseDoc(String(text ?? "")));
+    })
+  );
+  electron.ipcMain.handle(
+    "record:entry/upsert",
+    async (_e, payload) => mutateRecord((config) => applyEntryUpsert(config, payload))
+  );
+  electron.ipcMain.handle(
+    "record:entry/delete",
+    async (_e, payload) => mutateRecord((config) => applyEntryDelete(config, payload))
+  );
+  electron.ipcMain.handle(
+    "record:todo/upsert",
+    async (_e, payload) => mutateRecord((config) => applyTodoUpsert(config, payload))
+  );
+  electron.ipcMain.handle(
+    "record:todo/delete",
+    async (_e, payload) => mutateRecord((config) => applyTodoDelete(config, payload))
+  );
+  electron.ipcMain.handle(
+    "record:quotes/save",
+    async (_e, quotes) => mutateRecord((config) => {
+      saveQuotes(
+        config,
+        (Array.isArray(quotes) ? quotes : []).map((q2) => String(q2).trim()).filter(Boolean)
+      );
+    })
+  );
+  electron.ipcMain.handle(
+    "record:config/save",
+    async (_e, patch) => mutateRecord((config) => {
+      const { configPath } = ensureRecordConfig();
+      const next = {
+        ...config,
+        recordPath: typeof (patch == null ? void 0 : patch.recordPath) === "string" && patch.recordPath.trim() ? patch.recordPath : config.recordPath,
+        quotesPath: typeof (patch == null ? void 0 : patch.quotesPath) === "string" && patch.quotesPath.trim() ? patch.quotesPath : config.quotesPath,
+        todoPath: typeof (patch == null ? void 0 : patch.todoPath) === "string" && patch.todoPath.trim() ? patch.todoPath : config.todoPath,
+        heatmapPath: typeof (patch == null ? void 0 : patch.heatmapPath) === "string" && patch.heatmapPath.trim() ? patch.heatmapPath : config.heatmapPath
+      };
+      saveConfig(configPath, next);
+      Object.assign(config, next);
+    })
+  );
+  electron.ipcMain.handle("record:weeklyReport", async (_e, weekOffset = 0) => {
+    try {
+      const { config } = ensureRecordConfig();
+      const { filesDir, db } = ensureLearnReady();
+      const offset = Number(weekOffset) || 0;
+      const range = weekRange(offset);
+      const prevRange = weekRange(offset - 1);
+      const snap = snapshot(config);
+      const practice = practiceRangeStats(db, range.start, range.end);
+      const prevPractice = practiceRangeStats(db, prevRange.start, prevRange.end);
+      const report = buildWeeklyReport({
+        doc: snap.doc,
+        todos: snap.todos,
+        practice,
+        prevPractice,
+        range,
+        prevRange
+      });
+      if (!report.hasData) {
+        return { ok: false, reason: "empty", start: range.start, end: range.end };
+      }
+      const dir = path.join(filesDir, "周报");
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const target = path.join(dir, reportFileName(range));
+      fs.writeFileSync(target, report.markdown, "utf-8");
+      return {
+        ok: true,
+        path: target,
+        markdown: report.markdown,
+        start: range.start,
+        end: range.end,
+        minutes: report.minutes,
+        practice: report.practice
+      };
+    } catch (e) {
+      return { ok: false, reason: "error", message: e instanceof Error ? e.message : String(e) };
+    }
+  });
+  electron.ipcMain.handle("record:pickFile", async (_e, mode) => {
+    const { config, configPath } = ensureRecordConfig();
+    if (mode === "new") {
+      const picked2 = await pickSaveFile("新建记录文件", path.join(electron.app.getPath("home"), "便携记录.txt"));
+      if (!picked2) return { ok: false };
+      const target = picked2.toLowerCase().endsWith(".txt") ? picked2 : `${picked2}.txt`;
+      saveConfig(configPath, { ...config, recordPath: target });
+      notifyRecordChanged();
+      return { ok: true, path: target };
+    }
+    const picked = await pickOpenFile("选择记录文件", config.recordPath);
+    if (!picked) return { ok: false };
+    saveConfig(configPath, { ...config, recordPath: picked });
+    notifyRecordChanged();
+    return { ok: true, path: picked };
+  });
+  electron.ipcMain.handle("record:pickAuxFile", async (_e, kind) => {
+    const { config, configPath } = ensureRecordConfig();
+    const current = kind === "quotes" ? config.quotesPath : kind === "todo" ? config.todoPath : config.heatmapPath;
+    const picked = await pickOpenFile("选择文件", current);
+    if (!picked) return { ok: false };
+    const next = { ...config };
+    if (kind === "quotes") next.quotesPath = picked;
+    else if (kind === "todo") next.todoPath = picked;
+    else next.heatmapPath = picked;
+    saveConfig(configPath, next);
+    notifyRecordChanged();
+    return { ok: true, path: picked };
+  });
+  electron.ipcMain.handle("record:importJava", async () => {
+    const { config, configPath } = ensureRecordConfig();
+    const picked = await pickOpenFile("选择 QuickRecorder 的主记录文件（快捷记录器.txt）", electron.app.getPath("home"));
+    if (!picked) return { ok: false };
+    const dir = path.dirname(picked);
+    const next = { ...config, recordPath: picked };
+    const javaCfgPath = path.join(dir, "QuickRecordConfig.txt");
+    const javaCfg = /* @__PURE__ */ new Map();
+    try {
+      for (const line of fs.readFileSync(javaCfgPath, "utf-8").split(/\r?\n/)) {
+        const idx = line.indexOf("=");
+        if (idx > 0) javaCfg.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+      }
+    } catch {
+    }
+    const pickSibling = (fromConfig, fallbackName) => {
+      if (fromConfig && fs.existsSync(fromConfig)) return fromConfig;
+      const sibling = path.join(dir, fallbackName);
+      return fs.existsSync(sibling) ? sibling : null;
+    };
+    const quotes = pickSibling(javaCfg.get("quotesStoragePath"), "语录录存储.txt");
+    if (quotes) next.quotesPath = quotes;
+    const todos = pickSibling(javaCfg.get("todoStoragePath"), "待办事项.txt");
+    if (todos) next.todoPath = todos;
+    const heatmap = pickSibling(void 0, "热力图数据.txt");
+    if (heatmap) next.heatmapPath = heatmap;
+    saveConfig(configPath, next);
+    notifyRecordChanged();
+    return {
+      ok: true,
+      path: picked,
+      linked: {
+        quotes: quotes ?? null,
+        todos: todos ?? null,
+        heatmap: heatmap ?? null
+      }
+    };
+  });
+  electron.ipcMain.handle("record:revealPath", async () => {
+    const { config } = ensureRecordConfig();
+    const { shell } = await import("electron");
+    shell.showItemInFolder(config.recordPath);
+    return true;
+  });
+}
+function registerRecordHostHandlers(bridge) {
+  bridge.onHostRequest("record/get", async () => {
+    const { config } = ensureRecordConfig();
+    const snap = snapshot(config);
+    return {
+      path: config.recordPath,
+      text: serializeDoc(snap.doc, { tabContent: false }),
+      doc: snap.doc,
+      stats: snap.stats,
+      todos: snap.todos
+    };
+  });
+  bridge.onHostRequest("record/entry/upsert", async (params) => {
+    const snap = mutateRecord((config) => applyEntryUpsert(config, params));
+    return { doc: snap.doc, text: serializeDoc(snap.doc, { tabContent: false }) };
+  });
+  bridge.onHostRequest("record/entry/delete", async (params) => {
+    const { config } = ensureRecordConfig();
+    const result = applyEntryDelete(config, params);
+    if (result.deleted) notifyRecordChanged();
+    return result;
+  });
+  bridge.onHostRequest("record/todo/upsert", async (params) => {
+    const snap = mutateRecord((config) => applyTodoUpsert(config, params));
+    return { todos: snap.todos };
+  });
+  bridge.onHostRequest("record/todo/delete", async (params) => {
+    const { config } = ensureRecordConfig();
+    const result = applyTodoDelete(config, params);
+    if (result.deleted) notifyRecordChanged();
+    return result;
+  });
+}
 function createWindow() {
   electron.session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     const headers = { ...details.responseHeaders };
@@ -7241,6 +8982,11 @@ function createWindow() {
   agentBridge = new AgentBridge(agentPath);
   registerHostHandlers(agentBridge);
   registerGitHandlers();
+  registerLearnHostHandlers(agentBridge);
+  registerLearnIpc();
+  registerRecordIpc();
+  registerRecordHostHandlers(agentBridge);
+  registerAskHandlers(agentBridge);
   agentBridge.on("notification", (method, params) => {
     if (!mainWindow || mainWindow.webContents.isDestroyed()) return;
     try {

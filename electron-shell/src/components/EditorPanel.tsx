@@ -3,13 +3,17 @@ import { useRef, useState, useCallback, useEffect, useMemo } from "react";
 import Editor, { type OnMount } from "@monaco-editor/react";
 import type { editor } from "monaco-editor";
 import BrowserPanel from "./BrowserPanel";
+import LearnDocHost from "./learn/LearnDocHost";
 import { gitStore } from "../store/git";
 import { editorStore } from "../store/editor";
+import { isLearnDoc } from "../store/virtual-docs";
 
 type Props = {
   openFiles: string[];
   activeFile: string | null;
   fileContents: Record<string, string>;
+  /** 虚拟文档（learn://...）的标签标题 */
+  tabTitles?: Record<string, string>;
   onSelectTab: (path: string) => void;
   onCloseTab: (path: string) => void;
   onAddToChat?: (display: string, fullMessage: string) => void;
@@ -85,6 +89,7 @@ export default function EditorPanel({
   openFiles,
   activeFile,
   fileContents,
+  tabTitles,
   onSelectTab,
   onCloseTab,
   onAddToChat,
@@ -93,6 +98,14 @@ export default function EditorPanel({
   onBrowserNavigated,
 }: Props) {
   const activeContent = activeFile ? fileContents[activeFile] ?? "" : "";
+  /** 当前活动标签是否是 learn 虚拟文档（非磁盘路径） */
+  const activeIsVirtual = isLearnDoc(activeFile);
+
+  /** 标签显示名：虚拟文档用 tabTitles，真实文件取文件名 */
+  const tabLabel = useCallback(
+    (f: string) => tabTitles?.[f] ?? f.split(/[/\\]/).pop() ?? f,
+    [tabTitles],
+  );
 
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<any>(null);
@@ -122,10 +135,12 @@ export default function EditorPanel({
 
   // When entering split mode, default right file to the next open file
   const nextFile = useMemo(() => {
-    if (!activeFile || openFiles.length < 2) return null;
-    const idx = openFiles.indexOf(activeFile);
-    if (idx < 0) return openFiles[0];
-    return openFiles[(idx + 1) % openFiles.length];
+    // 虚拟文档（learn://）不是磁盘文件，不能进分屏编辑器
+    const realFiles = openFiles.filter((f) => !isLearnDoc(f));
+    if (!activeFile || realFiles.length < 2 || isLearnDoc(activeFile)) return null;
+    const idx = realFiles.indexOf(activeFile);
+    if (idx < 0) return realFiles[0];
+    return realFiles[(idx + 1) % realFiles.length];
   }, [activeFile, openFiles]);
 
   const handleToggleSplit = useCallback(() => {
@@ -265,6 +280,8 @@ export default function EditorPanel({
 
     const filePath = activeFileRef.current;
     if (!filePath || value === undefined) return;
+    // learn:// 是虚拟文档，不是磁盘路径（正常也不会走到这里，因为虚拟文档渲染 LearnDocHost 而非 Monaco）
+    if (isLearnDoc(filePath)) return;
 
     // 实时更新 store
     editorStore.updateFileContent(filePath, value);
@@ -298,11 +315,11 @@ export default function EditorPanel({
     }
   }, []);
 
-  // 当活动文件变更时，获取 git diff 并应用装饰
+  // 当活动文件变更时，获取 git diff 并应用装饰（虚拟文档跳过）
   useEffect(() => {
     const ed = editorRef.current;
     const monaco = monacoRef.current;
-    if (!ed || !monaco || !activeFile) return;
+    if (!ed || !monaco || !activeFile || isLearnDoc(activeFile)) return;
 
     let cancelled = false;
 
@@ -408,6 +425,7 @@ export default function EditorPanel({
       // 防抖写盘
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = setTimeout(() => {
+        if (isLearnDoc(filePath)) return;
         window.udash.fileWrite(filePath, content).catch(() => {});
       }, 1000);
     });
@@ -419,7 +437,7 @@ export default function EditorPanel({
       keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
       run: async () => {
         const filePath = activeFileRef.current;
-        if (!filePath) return;
+        if (!filePath || isLearnDoc(filePath)) return;
         const content = editorInstance.getModel()?.getValue();
         if (content === undefined) return;
 
@@ -508,10 +526,10 @@ export default function EditorPanel({
         {openFiles.map((f) => (
           <div
             key={f}
-            className={`editor-tab ${f === activeFile && activeBrowserId === null ? "active" : ""}`}
+            className={`editor-tab ${isLearnDoc(f) ? "editor-tab-virtual" : ""} ${f === activeFile && activeBrowserId === null ? "active" : ""}`}
             onClick={() => { setActiveBrowserId(null); onSelectTab(f); }}
           >
-            {f.split(/[/\\]/).pop()}
+            {tabLabel(f)}
             <button
               className="editor-tab-close"
               onClick={(e) => {
@@ -543,7 +561,7 @@ export default function EditorPanel({
           </div>
         ))}
         <div className="editor-tabs-spacer" />
-        {openFiles.length > 0 && (
+        {openFiles.length > 0 && !activeIsVirtual && (
           <button
             className={`editor-tab-action${splitMode ? " active" : ""}`}
             onClick={handleToggleSplit}
@@ -589,7 +607,11 @@ export default function EditorPanel({
         ))}
         {activeBrowserId === null && (
           activeFile ? (
-        splitMode ? (
+        activeIsVirtual ? (
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+            <LearnDocHost docKey={activeFile} />
+          </div>
+        ) : splitMode ? (
           <div className="editor-split-container">
             <div className="editor-split-left">
               <Editor
@@ -655,7 +677,7 @@ export default function EditorPanel({
             </div>
             <div className="editor-split-divider" />
             <div className="editor-split-right">
-              {rightFile ? (
+              {rightFile && !isLearnDoc(rightFile) ? (
                 <Editor
                   key={`split-right-${rightFile}`}
                   height="100%"

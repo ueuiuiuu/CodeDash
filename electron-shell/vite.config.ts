@@ -14,7 +14,16 @@ export default defineConfig({
           build: {
             outDir: "dist-electron",
             rollupOptions: {
-              external: ["electron", "node:child_process", "node:path", "node:fs", "node-pty", "@nut-tree/nut-js", "screenshot-desktop"],
+              external: [
+                "electron",
+                "node:child_process",
+                "node:path",
+                "node:fs",
+                "node-pty",
+                "@nut-tree/nut-js",
+                "screenshot-desktop",
+                "better-sqlite3",
+              ],
             },
           },
         },

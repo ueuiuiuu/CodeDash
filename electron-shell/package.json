@@ -6,16 +6,20 @@
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
-    "build": "cd ../agent-core && npx tsc && cd ../electron-shell && tsc && vite build && electron-builder",
+    "prepare:sqlite": "node scripts/fetch-sqlite-electron.cjs",
+    "postinstall": "node scripts/fetch-sqlite-electron.cjs --soft",
+    "build": "npm run prepare:sqlite && cd ../agent-core && npx tsc && cd ../electron-shell && tsc && vite build && electron-builder",
     "preview": "vite preview",
-    "electron:dev": "vite build && electron .",
-    "package:win": "cd ../agent-core && npx tsc && cd ../electron-shell && tsc && vite build && electron-builder --win"
+    "electron:dev": "npm run prepare:sqlite && vite build && electron .",
+    "package:win": "npm run prepare:sqlite && cd ../agent-core && npx tsc && cd ../electron-shell && tsc && vite build && electron-builder --win"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.6.0",
     "@nut-tree/nut-js": "^3.1.2",
+    "@types/better-sqlite3": "^9.6.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.4.0",
+    "better-sqlite3": "^12.11.1",
     "katex": "^0.17.0",
     "monaco-editor": "^0.50.0",
     "node-pty": "^1.0.0",
@@ -57,7 +61,10 @@
       {
         "from": "../agent-core",
         "to": "agent-core",
-        "filter": ["dist/**/*", "package.json"]
+        "filter": [
+          "dist/**/*",
+          "package.json"
+        ]
       }
     ],
     "files": [

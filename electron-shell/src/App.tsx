@@ -28,6 +28,7 @@ import {
 } from "./store/projects";
 import CreateProjectDialog from "./components/CreateProjectDialog";
 import CleanLayout from "./components/CleanLayout";
+import LearnLayout from "./components/LearnLayout";
 import NotificationToast from "./components/NotificationToast";
 import BrowserOverlay from "./components/BrowserOverlay";
 import { initLocale, registerPack, t, useT } from "./i18n";
@@ -263,7 +264,24 @@ export default function App() {
       setProjectType(type);
       setWorkspaceRoot(folderPath);
       editorStore.setWorkspaceRoot(folderPath);
-      agent.setWorkspace(folderPath);
+      // learn 的虚拟文档只在 learn 项目里有效，切走时清掉，避免残留失效标签
+      if (type !== "learn") editorStore.closeAllVirtualDocs();
+
+      // Agent 的工作目录：
+      //  - learn 项目 → 左栏「文件夹」那一段的资料目录（<root>/files）。
+      //    否则模型建资料文件（尤其是相对路径）会落在知识库根目录，
+      //    用户在左栏的文件夹里怎么刷新都看不到。题库数据库等内部文件仍在根目录。
+      //  - 其它项目 → 项目根目录。
+      let agentRoot = folderPath;
+      if (type === "learn") {
+        try {
+          const { filesDir } = await window.udash.learnRoot();
+          if (filesDir) agentRoot = filesDir;
+        } catch {
+          // 目录还没初始化时忽略，保持根目录
+        }
+      }
+      agent.setWorkspace(agentRoot, type);
 
       // 扫描目录
       const tree = await window.udash.scanDir(folderPath);
@@ -321,6 +339,16 @@ export default function App() {
   // 从欢迎页打开项目（接收路径，无需弹框）
   const handleOpenProject = useCallback(async (folderPath: string) => {
     await openProject(folderPath);
+  }, []);
+
+  // 打开 learn 模式（全局单例：先幂等初始化固定目录，再按 learn 类型打开）
+  const handleOpenLearn = useCallback(async () => {
+    try {
+      const { root } = await window.udash.learnInit();
+      await openProject(root, "learn", { singleton: true });
+    } catch {
+      // 初始化失败则停留在欢迎页
+    }
   }, []);
 
   // Clean 模式：从文件树选择文件后读取并显示
@@ -401,11 +429,48 @@ export default function App() {
           <WelcomeScreen
             onOpenProject={handleOpenProject}
             onCreateProject={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
+            onOpenLearn={handleOpenLearn}
             onOpenSettings={() => setSettingsOpen(true)}
             opening={openingProject}
           />
         )}
       </div>
+    );
+  }
+
+  // learn 项目：使用 LearnLayout
+  if (projectType === "learn") {
+    return (
+      <LearnLayout
+        workspaceRoot={workspaceRoot}
+        currentSessionId={currentSessionId}
+        projectType={projectType}
+        agentStatus={agentStatus}
+        codeIndexStatus={codeIndexStatus}
+        windowMaximized={windowMaximized}
+        isActive={isActive}
+        sessionPanelOpen={sessionPanelOpen}
+        browserFollow={browserFollow}
+        navigateBrowserTo={navigateBrowserTo}
+        onSelectSession={setCurrentSessionId}
+        onOpenProject={handleOpenProject}
+        onRefreshTree={handleRefreshTree}
+        onOpenDiff={(d) => setDiffPanel(d)}
+        onBrowserNavigate={(url) => setNavigateBrowserTo(url)}
+        onBrowserNavigated={() => setNavigateBrowserTo(null)}
+        onToggleSessions={() => setSessionPanelOpen((v) => !v)}
+        onExitProject={() => {
+          editorStore.closeAllVirtualDocs();
+          setWorkspaceRoot("");
+          editorStore.setWorkspaceRoot("");
+          gitStore.close();
+          clearLastProject();
+        }}
+        onCreateProject={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
+        onWindowMinimize={() => window.udash.windowMinimize()}
+        onWindowMaximize={() => window.udash.windowMaximize()}
+        onWindowClose={() => window.udash.windowClose()}
+      />
     );
   }
 

@@ -138,6 +138,199 @@ const api = {
     return ipcRenderer.invoke("dir:isEmpty", dirPath);
   },
 
+  // ---- learn 模式 (题库 / 收藏 / 文件夹) ----
+
+  /** 初始化 learn 目录与数据库（幂等），返回根目录 */
+  learnInit: (): Promise<{ root: string; filesDir: string }> => ipcRenderer.invoke("learn:init"),
+
+  /** 读取 learn 根目录（不重复初始化） */
+  learnRoot: (): Promise<{ root: string; filesDir: string }> => ipcRenderer.invoke("learn:root"),
+
+  // 文件夹
+  learnBankChildren: (parentId: number | null): Promise<unknown> =>
+    ipcRenderer.invoke("learn:bank:children", parentId),
+  learnBankTree: (): Promise<unknown> => ipcRenderer.invoke("learn:bank:tree"),
+  learnBankFolder: (id: number): Promise<unknown> => ipcRenderer.invoke("learn:bank:folder", id),
+  learnBankFolderPath: (id: number): Promise<unknown> => ipcRenderer.invoke("learn:bank:folderPath", id),
+  learnBankAddFolder: (name: string, parentId: number | null): Promise<number> =>
+    ipcRenderer.invoke("learn:bank:addFolder", name, parentId),
+  learnBankUpdateFolder: (id: number, name: string): Promise<boolean> =>
+    ipcRenderer.invoke("learn:bank:updateFolder", id, name),
+  learnBankDeleteFolder: (id: number): Promise<boolean> =>
+    ipcRenderer.invoke("learn:bank:deleteFolder", id),
+
+  // 题目
+  learnBankQuestions: (folderId: number): Promise<unknown> =>
+    ipcRenderer.invoke("learn:bank:questions", folderId),
+  learnBankQuestion: (id: number): Promise<unknown> => ipcRenderer.invoke("learn:bank:question", id),
+  learnBankAddQuestion: (data: Record<string, unknown>): Promise<number> =>
+    ipcRenderer.invoke("learn:bank:addQuestion", data),
+  learnBankUpdateQuestion: (id: number, patch: Record<string, unknown>): Promise<unknown> =>
+    ipcRenderer.invoke("learn:bank:updateQuestion", id, patch),
+  learnBankDeleteQuestion: (id: number): Promise<boolean> =>
+    ipcRenderer.invoke("learn:bank:deleteQuestion", id),
+  learnBankShuffle: (folderId: number): Promise<number> =>
+    ipcRenderer.invoke("learn:bank:shuffle", folderId),
+  learnBankBatchImport: (folderId: number, items: Record<string, unknown>[]): Promise<number[]> =>
+    ipcRenderer.invoke("learn:bank:batchImport", folderId, items),
+  learnBankSearch: (query: string, topK?: number): Promise<unknown> =>
+    ipcRenderer.invoke("learn:bank:search", query, topK),
+
+  // 收藏
+  learnBankByCollection: (level: number): Promise<unknown> =>
+    ipcRenderer.invoke("learn:bank:byCollection", level),
+  learnBankCollectionCounts: (): Promise<Record<string, number>> =>
+    ipcRenderer.invoke("learn:bank:collectionCounts"),
+
+  // 练习
+  learnPracticeRecord: (questionId: number, result: "correct" | "wrong", date?: string): Promise<boolean> =>
+    ipcRenderer.invoke("learn:practice:record", questionId, result, date),
+  learnPracticeMark: (questionId: number, knows: boolean): Promise<{ collection_level: number; mastered: number }> =>
+    ipcRenderer.invoke("learn:practice:mark", questionId, knows),
+  learnPracticeCollect: (id: number): Promise<number> => ipcRenderer.invoke("learn:practice:collect", id),
+  learnPracticeUncollect: (id: number): Promise<number> => ipcRenderer.invoke("learn:practice:uncollect", id),
+  learnPracticeFavorite: (id: number): Promise<number> => ipcRenderer.invoke("learn:practice:favorite", id),
+  learnPracticeUnfavorite: (id: number): Promise<number> => ipcRenderer.invoke("learn:practice:unfavorite", id),
+  learnPracticeSetMastered: (id: number, mastered: boolean): Promise<boolean> =>
+    ipcRenderer.invoke("learn:practice:setMastered", id, mastered),
+  learnPracticeResetFolder: (folderId: number): Promise<number> =>
+    ipcRenderer.invoke("learn:practice:resetFolder", folderId),
+
+  // 统计
+  learnStatsSummary: (): Promise<unknown> => ipcRenderer.invoke("learn:stats:summary"),
+  learnStatsHeatmap: (days?: number, year?: number): Promise<Record<string, number>> =>
+    ipcRenderer.invoke("learn:stats:heatmap", days, year),
+  learnStatsDaily: (days?: number): Promise<unknown> => ipcRenderer.invoke("learn:stats:daily", days),
+
+  // 提取产物
+  learnArtifactGet: (id: number): Promise<unknown> => ipcRenderer.invoke("learn:artifact:get", id),
+  learnArtifactList: (limit?: number): Promise<unknown> => ipcRenderer.invoke("learn:artifact:list", limit),
+  learnArtifactDelete: (id: number): Promise<boolean> => ipcRenderer.invoke("learn:artifact:delete", id),
+
+  /** 请求在中间区域打开一个 learn 窗口 */
+  learnOpenDoc: (key: string, title: string): Promise<boolean> =>
+    ipcRenderer.invoke("learn:openDoc", key, title),
+
+  /** 监听 learn 窗口打开请求（Agent 工具或主进程触发） */
+  onLearnOpenDoc: (callback: (payload: { key: string; title: string }) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: { key: string; title: string }) => callback(payload);
+    ipcRenderer.on("learn:open-doc", handler);
+    return () => ipcRenderer.removeListener("learn:open-doc", handler);
+  },
+
+  /** 监听题库变更（Agent 经 host RPC 写库后主进程广播） */
+  onLearnBankChanged: (callback: () => void): (() => void) => {
+    const handler = () => callback();
+    ipcRenderer.on("learn:bank-changed", handler);
+    return () => ipcRenderer.removeListener("learn:bank-changed", handler);
+  },
+
+  // ---- 便携记录（QuickRecorder 移植） ----
+
+  /** 读取便携记录快照（正文/统计/语录/待办/热力图/配置） */
+  recordLoad: (): Promise<unknown> => ipcRenderer.invoke("record:load"),
+
+  /** 正文区手改后保存（先解析回结构再规范化写回） */
+  recordSaveText: (text: string): Promise<unknown> => ipcRenderer.invoke("record:saveText", text),
+
+  /** 新增或修改一条时间块 / 内容块 */
+  recordUpsertEntry: (payload: unknown): Promise<unknown> => ipcRenderer.invoke("record:entry/upsert", payload),
+
+  /** 删除一条时间块 / 内容块 */
+  recordDeleteEntry: (payload: unknown): Promise<unknown> => ipcRenderer.invoke("record:entry/delete", payload),
+
+  /** 新增或修改一条待办 */
+  recordUpsertTodo: (payload: unknown): Promise<unknown> => ipcRenderer.invoke("record:todo/upsert", payload),
+
+  /** 删除一条待办 */
+  recordDeleteTodo: (index: number): Promise<unknown> => ipcRenderer.invoke("record:todo/delete", { index }),
+
+  /** 保存语录（每行一条） */
+  recordSaveQuotes: (quotes: string[]): Promise<unknown> => ipcRenderer.invoke("record:quotes/save", quotes),
+
+  /** 保存配置（四个存储路径） */
+  recordSaveConfig: (patch: unknown): Promise<unknown> => ipcRenderer.invoke("record:config/save", patch),
+
+  /** 新建或切换正文文件 */
+  recordPickFile: (mode: "new" | "open"): Promise<{ ok: boolean; path?: string }> =>
+    ipcRenderer.invoke("record:pickFile", mode),
+
+  /** 单独指定某个附属文件（语录 / 待办 / 热力图） */
+  recordPickAuxFile: (kind: "quotes" | "todo" | "heatmap"): Promise<{ ok: boolean; path?: string }> =>
+    ipcRenderer.invoke("record:pickAuxFile", kind),
+
+  /** 一键指向 Java 版 QuickRecorder 的数据文件 */
+  recordImportJava: (): Promise<{
+    ok: boolean;
+    path?: string;
+    linked?: { quotes: string | null; todos: string | null; heatmap: string | null };
+  }> => ipcRenderer.invoke("record:importJava"),
+
+  /** 在系统文件管理器里定位记录文件 */
+  recordRevealPath: (): Promise<boolean> => ipcRenderer.invoke("record:revealPath"),
+
+  /**
+   * 一键生成学习周报：把这一周的学习时长（便携记录）与做题量（题库）汇总成
+   * Markdown，落到资料文件夹的 `周报/` 下。返回 ok=false 时看 reason：
+   * `empty` 表示本周没有任何数据，`error` 才是真失败。
+   */
+  recordWeeklyReport: (weekOffset?: number): Promise<{
+    ok: boolean;
+    path?: string;
+    markdown?: string;
+    start?: string;
+    end?: string;
+    minutes?: number;
+    practice?: number;
+    reason?: "empty" | "error";
+    message?: string;
+  }> => ipcRenderer.invoke("record:weeklyReport", weekOffset ?? 0),
+
+  /** 监听便携记录变更（自己写的或 Agent 写的都会广播） */
+  onRecordChanged: (callback: () => void): (() => void) => {
+    const handler = () => callback();
+    ipcRenderer.on("learn:record-changed", handler);
+    return () => ipcRenderer.removeListener("learn:record-changed", handler);
+  },
+
+  // ---- ask_user 交互式提问 ----
+
+  /** 监听 Agent 的交互式提问（ask_user 工具）→ 在聊天区渲染选择卡片 */
+  onAgentAsk: (
+    callback: (payload: {
+      requestId: string;
+      title: string;
+      questions: Array<{
+        id: string;
+        header: string;
+        question: string;
+        type: "single" | "multi" | "text";
+        options: Array<{ id: string; label: string; description?: string }>;
+        allowOther: boolean;
+        placeholder: string;
+      }>;
+    }) => void,
+  ): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: any) => callback(payload);
+    ipcRenderer.on("agent:ask", handler);
+    return () => ipcRenderer.removeListener("agent:ask", handler);
+  },
+
+  /** 提交卡片作答；返回 false 表示这次提问已超时/失效 */
+  agentAskAnswer: (
+    requestId: string,
+    answers: Array<{ id: string; selected?: string[]; text?: string }>,
+  ): Promise<boolean> => ipcRenderer.invoke("agent:ask-answer", requestId, answers),
+
+  /** 监听提问被关闭（超时 / 窗口销毁 / 已在别处作答） */
+  onAgentAskResolved: (
+    callback: (payload: { requestId: string; answered: boolean; reason?: string }) => void,
+  ): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: any) => callback(payload);
+    ipcRenderer.on("agent:ask-resolved", handler);
+    return () => ipcRenderer.removeListener("agent:ask-resolved", handler);
+  },
+
   // ---- 浏览器新标签页 ----
 
   /** 监听主进程拦截到的新窗口请求 → 在渲染进程中转为浏览器新标签 */

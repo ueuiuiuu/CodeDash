@@ -10,11 +10,13 @@ const RECENT_KEY = "udash_recent_projects";
 const LAST_KEY = "udash_last_project";
 const MAX_RECENT = 10;
 
-export type ProjectType = "standard" | "info" | "clean";
+export type ProjectType = "standard" | "info" | "clean" | "learn";
 
 export type ProjectMetadata = {
   /** Info 项目的向量化模型配置 */
   vectorizationModel?: "local" | "external" | "none";
+  /** learn 项目：唯一根目录标记（全局单例） */
+  singleton?: boolean;
 };
 
 export type RecentProject = {
