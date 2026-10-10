@@ -85,7 +85,7 @@ function main() {
 
   const shaBlock = assets.map((a) => `${a.sha}  ${a.name}`).join("\n");
 
-  const notes = `# CodeDash ${tag} — 新增 macOS 版本
+  const notes = `# CodeDash ${tag} — macOS 修复版
 
 - 应用官网：[点击前往](https://ueuiuiuu.github.io/ueui/codedash/)
 - 使用文档：[点击前往](https://ueuiuiuu.github.io/ueui/codedash/docs.html)
@@ -124,18 +124,32 @@ function main() {
 
 ---
 
-## 本次更新
+## 本次更新（修复版）
 
-### 主要更新
+这一版集中修复 v0.2.0 在使用中暴露的四个问题，建议所有 macOS 用户升级。
 
-1. **macOS 版本发布** — 正式支持 Apple Silicon 与 Intel 芯片，提供 \`.dmg\` 安装包，与 Windows 版功能完全一致
-2. **不再依赖系统 Node.js** — Agent 引擎改用应用内置运行时启动，用户机器上无需预装 Node.js
-3. **Agent 引擎随包分发** — agent-core 及其全部原生依赖（代码解析、向量检索、嵌入式数据库、终端）一起打包，装完即用
-4. **安装包体积优化** — 剔除与当前平台无关的预编译产物，体积减少约 40%
+### 修复
+
+1. **填完 API Key 不生效** — 在设置里填好 Base URL / API Key 后直接开始对话，会报
+   \`You didn't provide an API key\`，日志显示 \`Key: (empty)\`。原因是模型配置只写进了本地存储，
+   没有推送给 Agent 引擎，必须重启应用才生效。现在保存后立即生效，新添加的模型也会马上
+   出现在聊天面板的模型下拉里。
+
+2. **关掉窗口再打开会报错** — macOS 上关闭窗口不会退出应用，再点 Dock 图标重新打开时窗口
+   起不来（\`Attempted to register a second handler\`）。原因是重建窗口时重复注册了内部通信通道。
+   现在可以反复关闭、重开。
+
+3. **左上角图标显示成占位图** — 标题栏的 CodeDash 图标加载失败，显示为碎图。原因是图标用了
+   绝对路径，打包后走 \`file://\` 协议会解析到文件系统根目录。已改为相对路径。
+
+4. **数据被写进应用包内部** — 会话历史与代码索引原先写在 app 包里的
+   \`Contents/Resources/agent-core/dist\` 下，导致每次更新或重装应用都会丢失历史记录，且索引
+   会持续撑大应用包。现已统一改到 \`~/Library/Application Support/udash-electron-shell/\`。
 
 ### 说明
 
 - Windows 版本次未改动，仍为 v0.1.0，可从该版本继续下载
+- 从 v0.2.0 升级无需卸载，直接用新包替换「应用程序」里的 CodeDash 即可
 - macOS 版语音转文字依赖的 \`ffi-napi\` 在 Apple Silicon 上暂无预编译产物，该功能会自动不可用，不影响其余功能
 - 启动日志中若出现 \`Cannot find module '@nut-tree/node-mac-permissions'\` 或 \`EGL Driver message\` 警告，均为无害提示
 
@@ -171,12 +185,23 @@ certificate, so macOS will refuse to open it the first time. To allow it:
    xattr -dr com.apple.quarantine /Applications/CodeDash.app
    \`\`\`
 
-**What's new**
+**What's new (bug-fix release)**
 
-1. **macOS release** — native support for Apple Silicon and Intel Macs, feature-complete with the Windows build
-2. **No system Node.js required** — the Agent engine now runs on the app's bundled runtime
-3. **Agent engine ships with the app** — agent-core and all its native dependencies are bundled
-4. **Smaller installer** — platform-irrelevant prebuilt binaries removed (~40% smaller)
+This release fixes four issues found in v0.2.0. macOS users are encouraged to upgrade.
+
+1. **API key not taking effect after saving** — entering a Base URL / API key in Settings and
+   chatting right away failed with \`You didn't provide an API key\` (log showed \`Key: (empty)\`),
+   because the model config was only written to local storage and never pushed to the Agent engine.
+   It now applies immediately after saving, and newly added models appear in the chat dropdown.
+2. **Error when reopening the window** — on macOS, closing the window keeps the app running;
+   clicking the Dock icon then failed to reopen it (\`Attempted to register a second handler\`)
+   because the internal IPC channels were registered twice. Closing and reopening now works
+   repeatedly.
+3. **Placeholder instead of the app icon** — the title-bar logo used an absolute path, which
+   resolves to the filesystem root under \`file://\` in the packaged app. Changed to a relative path.
+4. **App data written inside the app bundle** — session history and the code index were written under
+   \`Contents/Resources/agent-core/dist\` inside the bundle, so they were lost on every update and kept
+   growing the bundle. They now live in \`~/Library/Application Support/udash-electron-shell/\`.
 `;
 
   const notesFile = path.join(releaseDir, `RELEASE-NOTES-${tag}.md`);
@@ -205,7 +230,7 @@ certificate, so macOS will refuse to open it the first time. To allow it:
       "--repo",
       OWNER_REPO,
       "--title",
-      `CodeDash ${tag} — 新增 macOS 版本`,
+      `CodeDash ${tag} — macOS 修复版`,
       "--notes-file",
       notesFile,
       "--target",
