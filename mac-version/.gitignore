@@ -1,0 +1,13 @@
+# mac-version 是 macOS 版源码的完整副本。
+#
+# 根目录的 .gitignore 里那些忽略规则是以仓库根为基准写的（例如
+# /electron-shell/node_modules/），套不到本目录上，所以这里单独补一份，
+# 避免在 mac-version/electron-shell 下 npm install 之后误把依赖提交上去。
+
+node_modules/
+release/
+build/agent-core/
+agent-core/dist/
+agent-core/sessions/
+agent-core/.code-index/
+.DS_Store

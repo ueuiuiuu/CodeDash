@@ -1,0 +1,39 @@
+
+  [32m[1mVITE[22m v5.4.21[39m  [2mready in [0m[1m1292[22m[2m[0m ms[22m
+
+  [32m➜[39m  [1mLocal[22m:   [36mhttp://localhost:[1m5173[22m/[39m
+[2m  [32m➜[39m  [1mNetwork[22m[2m: use [22m[1m--host[22m[2m to expose[22m
+[36mvite v5.4.21 [32mbuilding for development...[36m[39m
+[36m
+watching for file changes...[39m
+[36mvite v5.4.21 [32mbuilding for development...[36m[39m
+[36m
+watching for file changes...[39m
+[36m
+build started...[39m
+[36m
+build started...[39m
+transforming...
+[32m✓[39m 1 modules transformed.
+transforming...
+rendering chunks...
+computing gzip size...
+[2mdist-electron/[22m[36mpreload.js  [39m[1m[2m8.33 kB[22m[1m[22m[2m │ gzip: 2.58 kB[22m
+[36mbuilt in 411ms.[39m
+[32m✓[39m 29 modules transformed.
+rendering chunks...
+computing gzip size...
+[2mdist-electron/[22m[36mmain.js  [39m[1m[2m246.53 kB[22m[1m[22m[2m │ gzip: 57.24 kB[22m
+[36mbuilt in 2260ms.[39m
+
+[2m21:26:24[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.css[22m
+[2m21:26:45[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/ChatPanel.tsx[22m
+[2m21:27:20[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/PlanMessageCard.tsx[22m
+[2m21:27:20[22m [36m[1m[vite][22m[39m [33mhmr invalidate [39m[2m/src/components/PlanMessageCard.tsx[22m Could not Fast Refresh ("hasPlanStructure" export is incompatible). Learn more at https://github.com/vitejs/vite-plugin-react/tree/main/packages/plugin-react#consistent-components-exports
+[2m21:27:20[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/ChatPanel.tsx[22m
+[2m21:27:37[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/PlanTodos.tsx[22m
+[2m21:28:09[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.css[22m
+[2m21:28:59[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.css[22m
+[2m21:29:14[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.css[22m
+[2m21:29:47[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/components/ChatPanel.tsx[22m
+[2m21:30:39[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.css[22m

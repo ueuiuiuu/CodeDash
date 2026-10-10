@@ -1,0 +1,139 @@
+{
+  "name": "udash-electron-shell",
+  "version": "0.2.1",
+  "description": "CodeDash Electron Shell — desktop IDE with Agent chat",
+  "author": "CodeDash",
+  "private": true,
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "prepare:sqlite": "node scripts/fetch-sqlite-electron.cjs",
+    "postinstall": "node scripts/fetch-sqlite-electron.cjs --soft",
+    "build": "npm run prepare:sqlite && cd ../agent-core && npx tsc && cd ../electron-shell && tsc && vite build && electron-builder",
+    "preview": "vite preview",
+    "electron:dev": "npm run prepare:sqlite && vite build && electron .",
+
+    "build:agent-core": "cd ../agent-core && npx tsc",
+    "build:renderer": "tsc && vite build",
+    "stage:agent-core": "node scripts/stage-agent-core.cjs",
+    "natives:mac:arm64": "node scripts/prepare-natives-mac.cjs arm64",
+    "natives:mac:x64": "node scripts/prepare-natives-mac.cjs x64",
+
+    "package:mac:arm64": "npm run build:agent-core && npm run build:renderer && npm run natives:mac:arm64 && npm run stage:agent-core && electron-builder --mac --arm64",
+    "package:mac:x64": "npm run build:agent-core && npm run build:renderer && npm run natives:mac:x64 && npm run stage:agent-core && electron-builder --mac --x64",
+    "package:mac": "npm run package:mac:arm64 && npm run package:mac:x64",
+
+    "package:win": "npm run prepare:sqlite && cd ../agent-core && npx tsc && cd ../electron-shell && tsc && vite build && electron-builder --win",
+    "verify:mac": "node scripts/verify-mac-build.cjs"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "^4.6.0",
+    "@nut-tree/nut-js": "^3.1.2",
+    "@types/better-sqlite3": "^9.6.0",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.4.0",
+    "better-sqlite3": "^12.11.1",
+    "katex": "^0.17.0",
+    "monaco-editor": "^0.50.0",
+    "node-pty": "^1.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-resizable-panels": "^2.0.0",
+    "screenshot-desktop": "^1.15.4",
+    "simple-git": "^3.36.0",
+    "vosk": "^0.3.39"
+  },
+  "devDependencies": {
+    "@types/katex": "^0.16.8",
+    "@types/react": "^18.3.0",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.0",
+    "electron": "^32.0.0",
+    "electron-builder": "^25.0.0",
+    "typescript": "^5.6.0",
+    "vite": "^5.4.0",
+    "vite-plugin-electron": "^0.28.0",
+    "vite-plugin-electron-renderer": "^0.14.0"
+  },
+  "build": {
+    "appId": "com.codedash.shell",
+    "productName": "CodeDash",
+    "npmRebuild": false,
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "artifactName": "${productName}-${version}-${arch}.${ext}",
+    "afterPack": "scripts/after-pack-mac.cjs",
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*"
+    ],
+    "asarUnpack": [
+      "**/*.node",
+      "**/node_modules/node-pty/**",
+      "**/node_modules/better-sqlite3/**",
+      "**/node_modules/@nut-tree/**",
+      "**/node_modules/vosk/**",
+      "**/node_modules/ffi-napi/**",
+      "**/node_modules/ref-napi/**"
+    ],
+    "extraResources": [
+      {
+        "from": "build/agent-core",
+        "to": "agent-core"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "public/icon-codedash.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.icns",
+      "darkModeSupport": true,
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "extendInfo": {
+        "LSMinimumSystemVersion": "11.0",
+        "NSMicrophoneUsageDescription": "CodeDash 需要使用麦克风进行语音转文字输入。",
+        "NSCameraUsageDescription": "CodeDash 需要使用摄像头进行截图与视觉分析。",
+        "NSAppleEventsUsageDescription": "CodeDash 需要通过 AppleScript 自动化控制其他应用。",
+        "NSScreenCaptureUsageDescription": "CodeDash 需要屏幕录制权限以进行截图与视觉分析。",
+        "NSAccessibilityUsageDescription": "CodeDash 需要辅助功能权限以模拟鼠标键盘操作。"
+      }
+    },
+    "dmg": {
+      "title": "CodeDash ${version}",
+      "contents": [
+        {
+          "x": 140,
+          "y": 200
+        },
+        {
+          "x": 400,
+          "y": 200,
+          "type": "link",
+          "path": "/Applications"
+        },
+        {
+          "x": 270,
+          "y": 400,
+          "type": "file",
+          "path": "build/安装说明.txt"
+        }
+      ]
+    }
+  }
+}
