@@ -106,6 +106,167 @@ interface UDashAPI {
   /** 监听题库变更（Agent 经 host RPC 写库后由主进程广播） */
   onLearnBankChanged(callback: () => void): () => void;
 
+  // ---- Langfuse 单例项目（评测集 / 评测器 / 评测规则 / 任务 / 评分 / 追踪） ----
+
+  /** 初始化 Langfuse 目录与数据库（幂等），返回根目录与导出目录 */
+  langfuseInit(): Promise<{ root: string; exportDir: string }>;
+  /** 读取 Langfuse 根目录（不重复初始化） */
+  langfuseRoot(): Promise<{ root: string; exportDir: string }>;
+  /** 选择要导入的文件并返回其内容（CSV / TSV / JSON） */
+  langfusePickImportFile(
+    title?: string,
+  ): Promise<{ path: string; name: string; content: string } | null>;
+
+  langfuseDatasetsList(): Promise<import("./store/langfuse-types").DatasetWithCount[]>;
+  langfuseDatasetsGet(id: string): Promise<import("./store/langfuse-types").Dataset | null>;
+  langfuseDatasetsCreate(
+    input: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").Dataset>;
+  langfuseDatasetsUpdate(
+    id: string,
+    patch: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").Dataset | null>;
+  langfuseDatasetsDelete(id: string): Promise<boolean>;
+
+  langfuseDatasetItemsList(
+    opts?: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").DatasetItem[]>;
+  langfuseDatasetItemsGet(id: string): Promise<import("./store/langfuse-types").DatasetItem | null>;
+  langfuseDatasetItemsCreate(
+    input: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").DatasetItem>;
+  langfuseDatasetItemsCreateMany(
+    datasetId: string,
+    items: Record<string, unknown>[],
+  ): Promise<import("./store/langfuse-types").DatasetItem[]>;
+  langfuseDatasetItemsUpdate(
+    id: string,
+    patch: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").DatasetItem | null>;
+  langfuseDatasetItemsDelete(id: string): Promise<boolean>;
+
+  langfuseEvaluatorsList(): Promise<import("./store/langfuse-types").EvaluatorWithLatest[]>;
+  langfuseEvaluatorsGet(id: string): Promise<import("./store/langfuse-types").Evaluator | null>;
+  langfuseEvaluatorsCreate(
+    input: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").Evaluator>;
+  langfuseEvaluatorsUpdate(
+    id: string,
+    patch: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").Evaluator | null>;
+  langfuseEvaluatorsDelete(id: string): Promise<boolean>;
+  langfuseEvaluatorsCreateVersion(
+    input: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").EvaluatorVersion>;
+  langfuseEvaluatorsVersions(
+    evaluatorId: string,
+  ): Promise<import("./store/langfuse-types").EvaluatorVersion[]>;
+  langfuseEvaluatorsLatest(
+    evaluatorId: string,
+  ): Promise<import("./store/langfuse-types").EvaluatorVersion | null>;
+
+  langfuseRulesList(): Promise<import("./store/langfuse-types").RuleWithEvaluators[]>;
+  langfuseRulesCreate(
+    input: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").EvaluationRule>;
+  langfuseRulesUpdate(
+    id: string,
+    patch: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").EvaluationRule | null>;
+  langfuseRulesDelete(id: string): Promise<boolean>;
+  langfuseRulesAssign(
+    ruleId: string,
+    evaluatorId: string,
+    mapping?: import("./store/langfuse-types").VariableMapping[] | null,
+  ): Promise<import("./store/langfuse-types").EvaluationRuleAssignment>;
+  langfuseRulesUnassign(ruleId: string, evaluatorId: string): Promise<boolean>;
+
+  langfuseRunsList(opts?: Record<string, unknown>): Promise<import("./store/langfuse-types").Run[]>;
+  langfuseRunsGet(id: string): Promise<import("./store/langfuse-types").Run | null>;
+  langfuseRunsCreate(input: Record<string, unknown>): Promise<import("./store/langfuse-types").Run>;
+  langfuseRunsUpdate(
+    id: string,
+    patch: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").Run | null>;
+  langfuseRunsDelete(id: string): Promise<boolean>;
+  /** 重跑：克隆一次执行，parent_run_id 指向原任务 */
+  langfuseRunsRerun(id: string): Promise<import("./store/langfuse-types").Run | null>;
+  /** 执行一个任务：驱动 agent-core 跑一轮对话。立即返回，进度通过通知推送 */
+  langfuseRunsExecute(payload: Record<string, unknown>): Promise<{ started: boolean; reason?: string }>;
+  /** 串行执行队列里所有待执行任务。立即返回，实际执行在后台 */
+  langfuseRunsExecuteQueue(payload?: Record<string, unknown>): Promise<{
+    started: boolean;
+    reason?: string;
+    processed: number;
+    results: Array<{ runId: string; sessionId: string | null; status: string; error?: string }>;
+  }>;
+  /** 监听任务状态变化（执行过程中持续推送） */
+  onLangfuseRunChanged(callback: (payload: { runId: string }) => void): () => void;
+
+  langfuseScoresList(opts?: Record<string, unknown>): Promise<import("./store/langfuse-types").Score[]>;
+  langfuseScoresAggregate(
+    opts?: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").ScoreAggregateRow[]>;
+  langfuseScoresCategories(
+    opts?: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").ScoreCategoryCount[]>;
+
+  langfuseTraceSessions(
+    opts?: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").TraceSessionSummary[]>;
+  langfuseTracesList(opts?: Record<string, unknown>): Promise<import("./store/langfuse-types").Trace[]>;
+  langfuseTracesGet(id: string): Promise<import("./store/langfuse-types").Trace | null>;
+  langfuseTracesObservations(
+    traceId: string,
+  ): Promise<import("./store/langfuse-types").Observation[]>;
+  langfuseTracesDeleteSession(sessionId: string): Promise<number>;
+  /** 从 agent-core 的会话记录补建追踪数据（历史会话没有追踪数据时用） */
+  langfuseTracesBackfill(sessionId: string): Promise<{
+    turns: number;
+    observations: number;
+    skippedTurns: number;
+    message: string;
+  }>;
+
+  langfuseTraceSettingsList(): Promise<import("./store/langfuse-types").TraceSetting[]>;
+  langfuseTraceSettingsSet(
+    workspaceRoot: string,
+    enabled: boolean,
+  ): Promise<import("./store/langfuse-types").TraceSetting>;
+  langfuseTraceSettingsIsEnabled(workspaceRoot: string | null): Promise<boolean>;
+
+  langfuseEvalModelGet(): Promise<import("./store/langfuse-types").EvalModelConfig | null>;
+  langfuseEvalModelSet(
+    input: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").EvalModelConfig>;
+
+  // ---- 评测执行 ----
+
+  /** 试跑一个评测器，只返回判定结果不写库 */
+  langfuseEvalPreview(payload: Record<string, unknown>): Promise<import("./store/langfuse-types").EvalPreviewResult>;
+
+  /** 查询评测实际会用的模型（含继承自 UDASH 对话模型的情形） */
+  langfuseEvalResolvedConnection(): Promise<import("./store/langfuse-types").ResolvedEvalConnection>;
+
+  /** 对已保存会话执行评测 */
+  langfuseEvalRunOnSession(
+    payload: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").EvalRunSummary>;
+
+  /** 对单条 trace 执行评测 */
+  langfuseEvalRunOnTrace(
+    payload: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").EvalRunSummary>;
+
+  /** 把内容写到 <langfuse 根>/exports 下，返回落盘路径 */
+  langfuseWriteExport(
+    fileName: string,
+    content: string,
+    subdir?: string,
+  ): Promise<{ path: string; dir: string; bytes: number }>;
+  /** 监听追踪数据更新（agent-core 每完成一轮会上报） */
+  onLangfuseTraceChanged(callback: (payload: { traceId: string }) => void): () => void;
+
   // ---- 便携记录（QuickRecorder 移植） ----
 
   /** 读取便携记录快照（正文 / 统计 / 语录 / 待办 / 热力图 / 配置） */

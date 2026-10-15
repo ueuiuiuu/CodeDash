@@ -13,6 +13,23 @@
     "outDir": "dist",
     "baseUrl": ".",
     "paths": {
+      "@/src/*": ["src/langfuse/vendor/web/src/*"],
+      "@langfuse/shared": ["src/langfuse/vendor/packages/shared/src/index.ts"],
+      "@langfuse/shared/*": ["src/langfuse/vendor/packages/shared/*"],
+      "@udash/stub-runtime": ["src/langfuse/vendor/next-stubs/stub-runtime.ts"],
+      "@udash/trpc-stub": ["src/langfuse/vendor/next-stubs/trpc-api.ts"],
+      "@prisma/client": ["src/langfuse/vendor/prisma-client-stub/index.ts"],
+      "next/link": ["src/langfuse/vendor/next-stubs/link.tsx"],
+      "next/router": ["src/langfuse/vendor/next-stubs/router.ts"],
+      "next/navigation": ["src/langfuse/vendor/next-stubs/navigation.ts"],
+      "next/image": ["src/langfuse/vendor/next-stubs/image.tsx"],
+      "next/head": ["src/langfuse/vendor/next-stubs/head.tsx"],
+      "next-auth/react": ["src/langfuse/vendor/next-stubs/next-auth-react.ts"],
+      "next-query-params": ["src/langfuse/vendor/next-stubs/next-query-params.tsx"],
+      "@sentry/nextjs": ["src/langfuse/vendor/next-stubs/sentry-nextjs.tsx"],
+      "posthog-js": ["src/langfuse/vendor/next-stubs/posthog-js.ts"],
+      "posthog-node": ["src/langfuse/vendor/next-stubs/posthog-js.ts"],
+      "@/src/utils/api": ["src/langfuse/vendor/next-stubs/trpc-api.ts"],
       "@/*": ["src/*"]
     }
   },

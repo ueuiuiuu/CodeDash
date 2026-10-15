@@ -11770,3 +11770,7 @@
 /electron-shell/release/win-unpacked/
 /electron-shell/release/
 /electron-shell/release/
+
+# Cloned reference repositories (nested git repos, each tracked by its own .git)
+/langfuse-js/
+/langfuse/

@@ -33,6 +33,7 @@ import { SessionManager } from "../session/session.js";
 import { SessionStore } from "../session/session-store.js";
 import { LlmClient } from "../llm/client.js";
 import { ToolRegistry } from "../tools/registry.js";
+import { addSpan, beginTurn, endSpan, endTurn, isCollecting, rootSpanId } from "../trace/tracer.js";
 import { ToolExecutor, parallelWithLimit } from "../tools/executor.js";
 import { PermissionManager } from "../tools/permission.js";
 import { ContextManager, type CompressionExecutor, type CompressionTask } from "../context/context-manager.js";
@@ -132,6 +133,58 @@ const WORKFLOW_TOOL_SETS: Record<string, Set<string>> = {
 
 /** MCP 插件工具的统一前缀：McpManager 以 `mcp_{插件名}_{工具名}` 注册 */
 const MCP_TOOL_PREFIX = "mcp_";
+
+// ============================================================
+// 追踪埋点辅助
+// ============================================================
+
+/** 单个字段在追踪里的最大留存长度，防止把整份上下文塞进 SQLite */
+const TRACE_FIELD_LIMIT = 8000;
+/** 最多留存多少条消息（保留最近的） */
+const TRACE_MESSAGE_LIMIT = 20;
+
+function truncateForTrace(value: string): string {
+  if (value.length <= TRACE_FIELD_LIMIT) return value;
+  return value.slice(0, TRACE_FIELD_LIMIT) + `\n…（已截断，原长 ${value.length} 字符）`;
+}
+
+/**
+ * 把发给模型的 messages 压成一个适合落库的形状。
+ *
+ * 为什么不原样存：一轮对话的上下文常常有几百 KB（含工具定义与历史），
+ * 每次模型调用都存全量会让追踪库迅速膨胀；而追踪的用途是"看清发生了什么"，
+ * 不是"完整归档"。所以保留最近若干条、每条截断，并记下总数与总字符数。
+ */
+function compactMessages(messages: Message[]): unknown {
+  const kept = messages.slice(-TRACE_MESSAGE_LIMIT).map((m) => ({
+    role: m.role,
+    content: typeof m.content === "string" ? truncateForTrace(m.content) : "[多模态内容]",
+    tool_calls: m.tool_calls?.map((tc) => ({
+      name: tc.function.name,
+      arguments: truncateForTrace(tc.function.arguments),
+    })),
+    tool_call_id: m.tool_call_id,
+  }));
+  return {
+    messageCount: messages.length,
+    totalChars: messages.reduce(
+      (sum, m) => sum + (typeof m.content === "string" ? m.content.length : 0),
+      0,
+    ),
+    keptFromIndex: Math.max(0, messages.length - kept.length),
+    messages: kept,
+  };
+}
+
+/** 解析工具参数；失败时原样返回字符串，便于排查 */
+function safeJsonParse(raw: string | undefined): unknown {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return truncateForTrace(raw);
+  }
+}
 
 /** 是否为 MCP 插件注册的工具 */
 function isMcpTool(name: string): boolean {
@@ -1342,6 +1395,23 @@ export class MainAgent {
     // 1. 添加用户消息
     turn.messages.push({ role: "user", content: userMessage });
 
+    // 追踪：开始采集本轮。开关判定在主进程（这里问一次并缓存），
+    // 关掉的项目连树都不会构造。失败不影响对话。
+    const tracingOn = await beginTurn({
+      sessionId: sessionId ?? sess.session.id,
+      workspaceRoot: workspaceRoot ?? null,
+      turnId: turn.id,
+      name: userMessage.slice(0, 80),
+      input: { text: userMessage },
+    });
+    // 追踪：本轮采集期间的异常记在这里，由 finally 负责在异常路径上也提交观测树。
+    // 为什么不直接在 catch 里提交：runTurn 里有多个 return 分支（Plan 模式、提前返回等），
+    // 用 finally 才能保证"只要开始了采集，就一定会提交"，不会因为某条退出路径漏掉。
+    let turnTraceError: string | null = null;
+    try {
+    /** 本轮工具调用 span 的 id，按 tool call id 索引，供结果回填 */
+    const toolSpanIds = new Map<string, string>();
+
     // 提前计算模式，后续多处用到
     const allTurns = sess.session.turns;
     const isManualMode = sess.session.compressionMode === "manual";
@@ -1444,6 +1514,8 @@ export class MainAgent {
       const errMsg = e instanceof Error ? e.message : String(e);
       console.error("[MainAgent] buildSystemPrompt failed:", errMsg);
       send({ type: "error", message: `System prompt error: ${errMsg}` });
+      // 追踪的提交交给下面的 finally（它覆盖所有退出路径），这里不再单独调用
+      turnTraceError = `System prompt error: ${errMsg}`;
       return turn;
     }
 
@@ -1564,14 +1636,27 @@ export class MainAgent {
         }
       }
 
-      const assistantMsg = await this.#llm.chatStream(
-        messages,
-        chatTools,
-        (event) => {
-          // 过滤 SseParser 的 done 事件，只让 runTurn 末尾的最终 done 到达前端
-          if (event.type !== "done") {
-            send(event);
-          }
+      // 追踪：每次模型调用记一个 GENERATION span，并把真实 token 用量带上去
+      // （用量需要请求体里的 stream_options 才会返回，见 llm/client.ts）
+      const genSpanId = addSpan({
+        parentId: rootSpanId(),
+        type: "GENERATION",
+        name: `模型调用 ${maxToolLoops}`,
+        model: this.#llm.modelName,
+        input: compactMessages(messages),
+        toolDefinitions: chatTools?.map((t) => t.name) ?? null,
+      });
+
+      let assistantMsg: Message;
+      try {
+        assistantMsg = await this.#llm.chatStream(
+          messages,
+          chatTools,
+          (event) => {
+            // 过滤 SseParser 的 done 事件，只让 runTurn 末尾的最终 done 到达前端
+            if (event.type !== "done") {
+              send(event);
+            }
           switch (event.type) {
             case "thinking_delta":
               thinkingText += event.content;
@@ -1591,7 +1676,21 @@ export class MainAgent {
             }
           }
         },
-      );
+        );
+
+        // 追踪：回填这一轮模型调用的输出与真实用量
+        endSpan(genSpanId, {
+          output: { text: responseText, toolCalls: toolCalls.map((t) => t.function.name) },
+          usage: this.#llm.lastUsage,
+        });
+      } catch (err) {
+        // 追踪：模型调用失败也要在树上留痕，否则失败的一轮看起来像是"什么都没发生"
+        endSpan(genSpanId, {
+          level: "ERROR",
+          statusMessage: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
 
       // 构建 assistant message（含 reasoning_content，DeepSeek 思考模式要求回传）
       const asstMsg: Message = {
@@ -1699,17 +1798,38 @@ export class MainAgent {
         }
       }
 
-      // 2. 再执行其他工具
+      // 2. 执行其他工具
       // 分离 subagent_explore 与普通工具
       const subAgentCalls = otherCalls.filter((c) => c.function?.name === "subagent_explore");
       const normalCalls = otherCalls.filter((c) => c.function?.name !== "subagent_explore");
 
       // 执行 subagent_explore（并行，受 maxParallelTools 约束）
       if (subAgentCalls.length > 0) {
+        // 追踪：子 Agent 是嵌套的 AGENT span（它内部还会有自己的模型调用与工具）
+        for (const call of subAgentCalls) {
+          const spanId = addSpan({
+            parentId: rootSpanId(),
+            type: "AGENT",
+            name: call.function?.name ?? "subagent",
+            input: safeJsonParse(call.function?.arguments),
+          });
+          toolSpanIds.set(call.id, spanId);
+        }
         const subResults = await parallelWithLimit(
           subAgentCalls.map((call) => () => this.#runSubAgent(call, send)),
           config.tools.maxParallelTools,
         );
+        for (const call of subAgentCalls) {
+          const spanId = toolSpanIds.get(call.id);
+          if (spanId) {
+            const result = subResults[subAgentCalls.indexOf(call)];
+            endSpan(spanId, {
+              output: result?.output ?? null,
+              level: result?.success ? "DEFAULT" : "ERROR",
+              statusMessage: result?.error ?? null,
+            });
+          }
+        }
         processResults(subAgentCalls, subResults);
       }
 
@@ -1717,12 +1837,34 @@ export class MainAgent {
       if (normalCalls.length > 0) {
         const isAsk = config.tools.permissionMode === "ask";
         const taskFns = normalCalls.map((call) => async () => {
-          const [result] = await this.#executor.execute(
-            [call],
-            config.tools.permissionMode,
-            (ev) => send({ type: "tool_progress", callId: call.id, filePath: ev.filePath, preview: ev.preview }),
-          );
-          processResults([call], [result]);
+          // 追踪：每个工具执行一个 TOOL span。放在执行之前登记，
+          // 这样耗时是真实的工作耗时，而不是"事后补记"。
+          const spanId = addSpan({
+            parentId: rootSpanId(),
+            type: "TOOL",
+            name: call.function?.name ?? "tool",
+            input: safeJsonParse(call.function?.arguments),
+            toolCallNames: call.function?.name ? [call.function.name] : null,
+          });
+          try {
+            const [result] = await this.#executor.execute(
+              [call],
+              config.tools.permissionMode,
+              (ev) => send({ type: "tool_progress", callId: call.id, filePath: ev.filePath, preview: ev.preview }),
+            );
+            endSpan(spanId, {
+              output: result?.output ?? null,
+              level: result?.success ? "DEFAULT" : "ERROR",
+              statusMessage: result?.error ?? null,
+            });
+            processResults([call], [result]);
+          } catch (err) {
+            endSpan(spanId, {
+              level: "ERROR",
+              statusMessage: err instanceof Error ? err.message : String(err),
+            });
+            throw err;
+          }
         });
         // ask 模式：顺序执行避免多个权限弹窗同时出现
         // yolo 模式：并行执行但受 maxParallelTools 约束
@@ -1799,6 +1941,22 @@ export class MainAgent {
       (worker?.turnLayer ?? this.#turnLayer).serialize(),
     );
 
+    // 追踪：提交本轮的观测树。
+    // 放在 send(done) 之前并 await：这是一次本地 SQLite 写入（毫秒级），
+    // 而它保证了前端收到 done 之后立刻去刷新追踪页就能看到这一轮，
+    // 不会出现"对话结束了但树还没出来"的空窗。
+    if (tracingOn) {
+      await endTurn({
+        output: {
+          text: turn.messages
+            .filter((m) => m.role === "assistant")
+            .map((m) => (typeof m.content === "string" ? m.content : ""))
+            .join("\n")
+            .slice(0, TRACE_FIELD_LIMIT),
+        },
+      });
+    }
+
     // 9. 先通知 turn 完成（重置 sending 状态），再发 Plan 事件（渲染按钮）
     send({ type: "done" });
 
@@ -1846,6 +2004,33 @@ export class MainAgent {
     }
 
     return turn;
+    } catch (turnErr) {
+      // 记下异常，让 finally 以"失败轮次"的形式提交观测树。
+      // 这条路径以前是漏的：LLM 调用抛错（没配 Key、网络不通等）会直接穿出 runTurn，
+      // 于是这一轮在追踪里完全不存在 —— 用户看到的正是"任务跑了但追踪里没东西"。
+      turnTraceError = turnErr instanceof Error ? turnErr.message : String(turnErr);
+      throw turnErr;
+    } finally {
+      // 判据是"采集是否还在进行"，而不是"有没有出错"：
+      // runTurn 里有多个提前 return 的分支（Plan 模式满足条件就直接返回等），
+      // 那些路径不会走到上面的显式提交。用 isCollecting() 才能覆盖全部退出方式。
+      // 成功路径已提交过（那时 currentTurn 已清空），这里自然跳过，不会重复写。
+      if (tracingOn && isCollecting()) {
+        await endTurn(
+          turnTraceError
+            ? { error: turnTraceError }
+            : {
+                output: {
+                  text: turn.messages
+                    .filter((m) => m.role === "assistant")
+                    .map((m) => (typeof m.content === "string" ? m.content : ""))
+                    .join("\n")
+                    .slice(0, TRACE_FIELD_LIMIT),
+                },
+              },
+        );
+      }
+    }
   }
 
   /**

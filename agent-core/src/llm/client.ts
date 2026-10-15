@@ -25,6 +25,27 @@ export class LlmClient {
   readonly #overrides: Partial<LlmConfig>;
   #abortController: AbortController | null = null;
 
+  /**
+   * 服务端是否接受 `stream_options: { include_usage: true }`。
+   *
+   * 绝大多数 OpenAI 兼容服务端接受；少数网关对未知字段直接返回 400。
+   * 一旦遇到 400 就永久关掉这个字段（本次进程内），避免每次请求都白试一遍。
+   */
+  #streamUsageSupported = true;
+
+  /** 最近一次流式/非流式调用拿到的真实 token 用量（没拿到为 null） */
+  #lastUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | null = null;
+
+  /** 供调用方读取最后一次调用的用量，用于追踪埋点 */
+  get lastUsage() {
+    return this.#lastUsage;
+  }
+
+  /** 当前生效的模型名（追踪埋点用） */
+  get modelName(): string {
+    return this.#effectiveCfg.model;
+  }
+
   constructor(cfg?: Partial<LlmConfig>) {
     this.#overrides = cfg ?? {};
   }
@@ -56,14 +77,32 @@ export class LlmClient {
 
     const body = this.buildRequestBody(messages, tools, true);
     const url = this.#effectiveUrl();
-    let response: Response;
-    try {
-      response = await fetch(url, {
+
+    /**
+     * 发一次流式请求。
+     *
+     * 抽出成内部函数是为了实现"服务端拒绝 stream_options 时去掉它重试一次"：
+     * 少数网关对未知字段直接 400，而用量上报是可选优化，不该让整个请求失败。
+     */
+    const sendStream = async (payload: Record<string, unknown>): Promise<Response> =>
+      fetch(url, {
         method: "POST",
         headers: this.#headers(),
-        body: JSON.stringify(body),
-        signal: this.#abortController.signal,
+        body: JSON.stringify(payload),
+        signal: this.#abortController!.signal,
       });
+
+    let response: Response;
+    try {
+      response = await sendStream(body);
+
+      // 400 且请求体里带了 stream_options → 判定为服务端不支持该字段，去掉后重试一次
+      if (response.status === 400 && body.stream_options) {
+        this.#streamUsageSupported = false;
+        const withoutUsage = { ...body };
+        delete withoutUsage.stream_options;
+        response = await sendStream(withoutUsage);
+      }
     } catch (fetchErr) {
       const reason = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
       const keyStatus = this.#effectiveCfg.apiKey
@@ -121,6 +160,8 @@ export class LlmClient {
     }
 
     // 从 parser 内部状态重建最终的 assistant message
+    // 用量在 parser 里累积（需要请求体带 stream_options 才会出现）
+    this.#lastUsage = parser.usage;
     return this.#buildResponseMessage(parser);
   }
 
@@ -171,6 +212,14 @@ export class LlmClient {
     }
 
     const json: any = await response.json();
+    // 非流式响应本身就带 usage，直接记下来供追踪埋点使用
+    this.#lastUsage = json?.usage
+      ? {
+          promptTokens: Number(json.usage.prompt_tokens ?? 0),
+          completionTokens: Number(json.usage.completion_tokens ?? 0),
+          totalTokens: Number(json.usage.total_tokens ?? 0),
+        }
+      : null;
     const choice = json.choices?.[0];
     if (!choice) throw new Error("LLM API: empty response");
 
@@ -244,6 +293,14 @@ export class LlmClient {
 
     if (tools && tools.length === 0) {
       delete body.tools;
+    }
+
+    // 开启流式用量上报：不显式要求的话，OpenAI 兼容的流式响应里**不会**带 usage，
+    // 于是 token 数只能按字符估算，追踪里也就没有真实用量。
+    // 绝大多数服务端支持这个字段；少数网关对未知字段直接 400，
+    // chatStream 里对那种情况做了"去掉该字段重试一次"的兜底（见 #streamUsageSupported）。
+    if (body.stream === true && this.#streamUsageSupported) {
+      body.stream_options = { include_usage: true };
     }
 
     return body;

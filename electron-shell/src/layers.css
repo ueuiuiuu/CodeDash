@@ -1,0 +1,22 @@
+/**
+ * 全局 CSS 层序声明（必须在 main.tsx 的第一行导入）
+ *
+ * 为什么单独成一个文件：CSS 的层序由「首次声明」决定，而 Vite 按模块导入顺序
+ * 拼接 CSS。main.tsx 里 `import App from "./App"` 排在 `import "./App.css"` 之前，
+ * 因此 App.tsx 的传递依赖（含 langfuse/index.css 里的 Tailwind）会先于 App.css
+ * 求值。若把层序声明写在 App.css 里，Tailwind 自己的
+ * `@layer theme, base, components, utilities;` 就会抢先注册层序，
+ * 导致 udash 层被追加到 utilities 之后，反而让 App.css 重新压住工具类。
+ *
+ * 层序含义：
+ *   theme       Tailwind 设计令牌变量
+ *   base        Tailwind 基础重置（本项目刻意不导入 preflight，此处仅占位）
+ *   udash       UDASH 原有全部样式（App.css）
+ *               - 排在 base 之后  → 仍能压过 Tailwind 的 base 层
+ *               - 排在 utilities 之前 → 会被 Tailwind 工具类压过，
+ *                 于是 langfuse 子树里的 p-4 / mt-2 等间距类不会被
+ *                 App.css 开头那条 `* { margin:0; padding:0 }` 通配重置吃掉
+ *   components  Tailwind 组件层
+ *   utilities   Tailwind 工具类
+ */
+@layer theme, base, udash, components, utilities;

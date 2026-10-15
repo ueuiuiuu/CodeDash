@@ -1,3 +1,14 @@
+/* ────────────────────────────────────────────────────────────────
+   App.css 整体位于 udash 层，层序见 ./layers.css（由 main.tsx 最先导入）。
+
+   为什么要包层：下面这条通配重置 `* { margin:0; padding:0; box-sizing:border-box }`
+   是未分层时优先级最高的规则，而 Tailwind v4 的 utilities 位于 @layer 内。
+   未分层 CSS 优先级高于任何分层 CSS，所以不包层的话，这条重置会把
+   langfuse 子树里所有间距工具类（p-4 / mt-2 / gap-3 …）直接压掉。
+   放进 udash 层后，Tailwind 工具类即可正常生效。
+   ──────────────────────────────────────────────────────────────── */
+@layer udash {
+
 * {
   margin: 0;
   padding: 0;
@@ -8039,3 +8050,5 @@ div.learn-list-text {
   border: 1px solid var(--border);
   box-sizing: border-box;
 }
+
+} /* end @layer udash */

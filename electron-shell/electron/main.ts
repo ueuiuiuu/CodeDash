@@ -21,6 +21,11 @@ import { gitService } from "./git-service";
 import { mouse, keyboard } from "@nut-tree/nut-js";
 import * as learnRepo from "./learn-db";
 import type { LearnDb } from "./learn-db";
+import * as langfuseRepo from "./langfuse-db";
+import type { LangfuseDb } from "./langfuse-db";
+import * as langfuseEval from "./langfuse-eval";
+import * as langfuseBackfill from "./langfuse-backfill";
+import { chatCompletion, type LlmConnection } from "./langfuse-llm";
 import * as recordRepo from "./record-store";
 import * as reportRepo from "./record-report";
 
@@ -1688,6 +1693,1107 @@ function registerLearnHostHandlers(bridge: AgentBridge): void {
 }
 
 // ============================================================
+// Langfuse 单例项目（评测集 / 评测器 / 评测规则 / 会话评测 / 追踪）
+// ============================================================
+//
+// 与 learn 同样是全局单例：固定根目录 <userData>/langfuse。
+// 数据全部落在 <userData>/langfuse/langfuse.db 单个 SQLite 文件里，
+// 不引入 Docker、不引入任何额外常驻服务。
+//
+// 与 learn 的关键差异：这里的数据库同时被"渲染层 UI"和"agent-core 的追踪采集"
+// 写入，两条路径都要经过 ensureLangfuseReady()。
+
+let langfuseDbInstance: LangfuseDb | null = null;
+
+/** Langfuse 项目的唯一根目录：<userData>/langfuse */
+function getLangfuseRoot(): string {
+  return path.join(app.getPath("userData"), "langfuse");
+}
+
+/** 会话导出目录（任务面板的"导出对话"产物落在这里） */
+function getLangfuseExportDir(): string {
+  return path.join(getLangfuseRoot(), "exports");
+}
+
+/**
+ * 幂等初始化 Langfuse 目录与数据库。
+ * 创建 {root}/.udash/project.json（让 agent-core 能识别项目类型）、
+ * {root}/exports（会话导出）、以及 {root}/langfuse.db。
+ */
+function ensureLangfuseReady(): { root: string; db: LangfuseDb; exportDir: string } {
+  const root = getLangfuseRoot();
+  const exportDir = getLangfuseExportDir();
+  for (const dir of [root, exportDir, path.join(root, ".udash")]) {
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const configPath = path.join(root, ".udash", "project.json");
+  let needWrite = true;
+  try {
+    if (fs.existsSync(configPath)) {
+      const cfg = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+      if (cfg && cfg.type === "langfuse") needWrite = false;
+    }
+  } catch {
+    // 配置损坏则重写
+  }
+  if (needWrite) {
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({ type: "langfuse", metadata: { singleton: true } }, null, 2),
+      "utf-8",
+    );
+  }
+
+  if (!langfuseDbInstance) {
+    langfuseDbInstance = langfuseRepo.openLangfuseDb(path.join(root, "langfuse.db"));
+  }
+  return { root, db: langfuseDbInstance, exportDir };
+}
+
+/** 注册 Langfuse 相关的 IPC handler（渲染进程调用） */
+function registerLangfuseIpc(): void {
+  const handle = (channel: string, fn: (db: LangfuseDb, ...args: any[]) => unknown) => {
+    ipcMain.handle(channel, async (_event, ...args: any[]) => {
+      const { db } = ensureLangfuseReady();
+      return fn(db, ...args);
+    });
+  };
+
+  // --- 初始化 / 路径 ---
+  ipcMain.handle("langfuse:init", async () => {
+    const { root, exportDir } = ensureLangfuseReady();
+    return { root, exportDir };
+  });
+  ipcMain.handle("langfuse:root", async () => {
+    const { root, exportDir } = ensureLangfuseReady();
+    return { root, exportDir };
+  });
+
+  // --- 导入文件选择 ---
+  //
+  // 直接返回文件内容：数据集 CSV 都很小（几百行），一次读回来比"给个路径、
+  // 渲染层再调 fileRead"少一次往返，也少一处路径拼接出错的机会。
+  // 不复用 pickOpenFile 是因为它的 filters 被硬编码成只接受 .txt。
+  ipcMain.handle("langfuse:pickImportFile", async (_event, title?: string) => {
+    const options: Electron.OpenDialogOptions = {
+      title: String(title ?? "选择要导入的文件"),
+      properties: ["openFile"],
+      filters: [
+        { name: "表格 / 数据文件", extensions: ["csv", "tsv", "txt", "json"] },
+        { name: "全部文件", extensions: ["*"] },
+      ],
+    };
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const filePath = result.filePaths[0];
+    const content = await fsp.readFile(filePath, "utf-8");
+    return { path: filePath, name: path.basename(filePath), content };
+  });
+
+  // --- 数据集 ---
+  handle("langfuse:datasets:list", (db) => langfuseRepo.listDatasets(db));
+  handle("langfuse:datasets:get", (db, id: string) => langfuseRepo.getDataset(db, id));
+  handle("langfuse:datasets:create", (db, input: Parameters<typeof langfuseRepo.createDataset>[1]) =>
+    langfuseRepo.createDataset(db, input),
+  );
+  handle(
+    "langfuse:datasets:update",
+    (db, id: string, patch: Parameters<typeof langfuseRepo.updateDataset>[2]) =>
+      langfuseRepo.updateDataset(db, id, patch),
+  );
+  handle("langfuse:datasets:delete", (db, id: string) => langfuseRepo.deleteDataset(db, id));
+
+  // --- 数据集条目 ---
+  handle("langfuse:datasetItems:list", (db, opts: object) => langfuseRepo.listDatasetItems(db, opts));
+  handle("langfuse:datasetItems:get", (db, id: string) => langfuseRepo.getDatasetItem(db, id));
+  handle(
+    "langfuse:datasetItems:create",
+    (db, input: Parameters<typeof langfuseRepo.createDatasetItem>[1]) =>
+      langfuseRepo.createDatasetItem(db, input),
+  );
+  handle("langfuse:datasetItems:createMany", (db, datasetId: string, items: any[]) =>
+    langfuseRepo.createManyDatasetItems(db, datasetId, items),
+  );
+  handle(
+    "langfuse:datasetItems:update",
+    (db, id: string, patch: Parameters<typeof langfuseRepo.updateDatasetItem>[2]) =>
+      langfuseRepo.updateDatasetItem(db, id, patch),
+  );
+  handle("langfuse:datasetItems:delete", (db, id: string) => langfuseRepo.deleteDatasetItem(db, id));
+
+  // --- 评测器 ---
+  handle("langfuse:evaluators:list", (db) => langfuseRepo.listEvaluatorsWithLatest(db));
+  handle("langfuse:evaluators:get", (db, id: string) => langfuseRepo.getEvaluator(db, id));
+  handle(
+    "langfuse:evaluators:create",
+    (db, input: Parameters<typeof langfuseRepo.createEvaluator>[1]) =>
+      langfuseRepo.createEvaluator(db, input),
+  );
+  handle(
+    "langfuse:evaluators:update",
+    (db, id: string, patch: Parameters<typeof langfuseRepo.updateEvaluator>[2]) =>
+      langfuseRepo.updateEvaluator(db, id, patch),
+  );
+  handle("langfuse:evaluators:delete", (db, id: string) => langfuseRepo.deleteEvaluator(db, id));
+  handle(
+    "langfuse:evaluators:createVersion",
+    (db, input: Parameters<typeof langfuseRepo.createEvaluatorVersion>[1]) =>
+      langfuseRepo.createEvaluatorVersion(db, input),
+  );
+  handle("langfuse:evaluators:versions", (db, evaluatorId: string) =>
+    langfuseRepo.listEvaluatorVersions(db, evaluatorId),
+  );
+  handle("langfuse:evaluators:latest", (db, evaluatorId: string) =>
+    langfuseRepo.getLatestEvaluatorVersion(db, evaluatorId),
+  );
+
+  // --- 评测规则 ---
+  handle("langfuse:rules:list", (db) => langfuseRepo.listRulesWithEvaluators(db));
+  handle("langfuse:rules:create", (db, input: Parameters<typeof langfuseRepo.createEvaluationRule>[1]) =>
+    langfuseRepo.createEvaluationRule(db, input),
+  );
+  handle(
+    "langfuse:rules:update",
+    (db, id: string, patch: Parameters<typeof langfuseRepo.updateEvaluationRule>[2]) =>
+      langfuseRepo.updateEvaluationRule(db, id, patch),
+  );
+  handle("langfuse:rules:delete", (db, id: string) => langfuseRepo.deleteEvaluationRule(db, id));
+  handle("langfuse:rules:assign", (db, ruleId: string, evaluatorId: string, mapping: any) =>
+    langfuseRepo.assignEvaluatorToRule(db, ruleId, evaluatorId, mapping ?? null),
+  );
+  handle("langfuse:rules:unassign", (db, ruleId: string, evaluatorId: string) =>
+    langfuseRepo.unassignEvaluatorFromRule(db, ruleId, evaluatorId),
+  );
+
+  // --- 任务 ---
+  handle("langfuse:runs:list", (db, opts: object) => langfuseRepo.listRuns(db, opts));
+  handle("langfuse:runs:get", (db, id: string) => langfuseRepo.getRun(db, id));
+  handle("langfuse:runs:create", (db, input: Parameters<typeof langfuseRepo.createRun>[1]) =>
+    langfuseRepo.createRun(db, input),
+  );
+  handle("langfuse:runs:update", (db, id: string, patch: Parameters<typeof langfuseRepo.updateRun>[2]) =>
+    langfuseRepo.updateRun(db, id, patch),
+  );
+  handle("langfuse:runs:delete", (db, id: string) => langfuseRepo.deleteRun(db, id));
+  handle("langfuse:runs:rerun", (db, id: string) => langfuseRepo.rerunRun(db, id));
+
+  // --- 评分 ---
+  handle("langfuse:scores:list", (db, opts: object) => langfuseRepo.listScores(db, opts));
+  handle("langfuse:scores:aggregate", (db, opts: object) => langfuseRepo.aggregateScores(db, opts));
+  handle("langfuse:scores:categories", (db, opts: object) =>
+    langfuseRepo.aggregateCategoricalScores(db, opts),
+  );
+
+  // --- 追踪 ---
+  handle("langfuse:traces:sessions", (db, opts: object) => langfuseRepo.listTraceSessions(db, opts));
+  handle("langfuse:traces:list", (db, opts: object) => langfuseRepo.listTraces(db, opts));
+  handle("langfuse:traces:get", (db, id: string) => langfuseRepo.getTrace(db, id));
+  handle("langfuse:traces:observations", (db, traceId: string) =>
+    langfuseRepo.listObservations(db, traceId),
+  );
+  handle("langfuse:traces:deleteSession", (db, sessionId: string) =>
+    langfuseRepo.deleteTracesBySession(db, sessionId),
+  );
+
+  // --- 采集开关 ---
+  handle("langfuse:traceSettings:list", (db) => langfuseRepo.listTraceSettings(db));
+  handle("langfuse:traceSettings:set", (db, workspaceRoot: string, enabled: boolean) =>
+    langfuseRepo.setTraceEnabled(db, workspaceRoot, enabled),
+  );
+  handle("langfuse:traceSettings:isEnabled", (db, workspaceRoot: string | null) =>
+    langfuseRepo.isTraceEnabled(db, workspaceRoot),
+  );
+
+  // --- 评测模型配置 ---
+  handle("langfuse:evalModel:get", (db) => langfuseRepo.getEvalModelConfig(db));
+  handle("langfuse:evalModel:set", (db, input: Parameters<typeof langfuseRepo.setEvalModelConfig>[1]) =>
+    langfuseRepo.setEvalModelConfig(db, input),
+  );
+
+  // --- 评测执行 ---
+  //
+  // 这几个通道都直接跑评测引擎（electron/langfuse-eval.ts），不做额外抽象：
+  // 引擎本来就是"读库 → 调用/判定 → 写库"，加到中间层只会让错误信息更难追。
+
+  /**
+   * 读取 UDASH **当前**的对话模型配置。
+   *
+   * 来源是 agent-core 的实时 config（`config/get`），不是渲染层 localStorage 的副本：
+   * 这样用户在 UDASH 设置里换了模型或 Key，评测自动跟着换，不需要回来重新填一遍。
+   * agent-core 未启动时返回 null，由调用方给出可读的错误提示。
+   */
+  const readUdashLlmConfig = async (): Promise<{
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+  } | null> => {
+    const bridge = agentBridge;
+    if (!bridge) return null;
+    try {
+      const cfg = (await bridge.request("config/get")) as {
+        llm?: { baseUrl?: string; apiKey?: string; model?: string };
+      } | null;
+      const llm = cfg?.llm;
+      if (!llm) return null;
+      return {
+        baseUrl: (llm.baseUrl ?? "").trim(),
+        apiKey: (llm.apiKey ?? "").trim(),
+        model: (llm.model ?? "").trim(),
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  type ResolvedConnection = { connection: LlmConnection; source: "override" | "custom" | "inherit" };
+
+  /**
+   * 解析评测用的 LLM 连接。
+   *
+   * 优先级（与面板上展示的"实际会用哪个"一致）：
+   *   1. 请求里的显式覆盖（试跑时临时指定）
+   *   2. mode=custom → 库里存的自定义配置
+   *   3. mode=inherit（默认）→ 实时读 UDASH 的对话模型
+   *
+   * custom 模式下即使配置不完整也**不**静默回退到 inherit：那会让用户以为
+   * "我指定了独立评测模型"，实际却用了对话模型，分数口径就悄悄变了。
+   */
+  const resolveEvalConnection = async (
+    db: LangfuseDb,
+    override?: { baseUrl?: string; apiKey?: string; model?: string } | null,
+  ): Promise<ResolvedConnection> => {
+    const cfg = langfuseRepo.getEvalModelConfig(db);
+
+    if (override?.baseUrl && override?.model) {
+      return {
+        connection: {
+          baseUrl: override.baseUrl,
+          apiKey: override.apiKey ?? "",
+          model: override.model,
+          params: langfuseRepo.json.parse<Record<string, unknown> | undefined>(
+            cfg?.model_params ?? null,
+            undefined,
+          ),
+        },
+        source: "override",
+      };
+    }
+
+    const mode = cfg?.mode ?? "inherit";
+    const params = langfuseRepo.json.parse<Record<string, unknown> | undefined>(
+      cfg?.model_params ?? null,
+      undefined,
+    );
+
+    if (mode === "custom") {
+      const baseUrl = (cfg?.base_url ?? "").trim();
+      const model = (cfg?.model ?? "").trim();
+      if (!baseUrl) throw new Error("评测模型设为「自定义」但没填接口地址：请到「设置」里补全，或改回「跟随 UDASH 的对话模型」");
+      if (!model) throw new Error("评测模型设为「自定义」但没填模型名称：请到「设置」里补全，或改回「跟随 UDASH 的对话模型」");
+      return {
+        connection: { baseUrl, apiKey: (cfg?.api_key ?? "").trim(), model, params },
+        source: "custom",
+      };
+    }
+
+    const udash = await readUdashLlmConfig();
+    if (!udash?.baseUrl || !udash.model) {
+      throw new Error(
+        "评测要用的模型还没着落：当前是「跟随 UDASH 的对话模型」，但读不到 UDASH 的模型配置。" +
+          "请先在 UDASH 的设置里配好对话模型，或到「设置」里为评测单独指定一个模型。",
+      );
+    }
+    return {
+      connection: { baseUrl: udash.baseUrl, apiKey: udash.apiKey, model: udash.model, params },
+      source: "inherit",
+    };
+  };
+
+  /**
+   * 面板用它展示"评测实际会用哪个模型"。
+   * 不返回完整 apiKey，只给掩码后的形态 —— 设置页面上没有理由显示明文 Key。
+   */
+  ipcMain.handle("langfuse:eval:resolvedConnection", async () => {
+    const { db } = ensureLangfuseReady();
+    const cfg = langfuseRepo.getEvalModelConfig(db);
+    const mask = (key: string) =>
+      !key ? "" : key.length <= 8 ? "••••" : key.slice(0, 4) + "…" + key.slice(-4);
+    try {
+      const { connection, source } = await resolveEvalConnection(db, null);
+      return {
+        ok: true as const,
+        mode: cfg?.mode ?? "inherit",
+        source,
+        baseUrl: connection.baseUrl,
+        model: connection.model,
+        apiKeyMasked: mask(connection.apiKey),
+      };
+    } catch (e) {
+      return {
+        ok: false as const,
+        mode: cfg?.mode ?? "inherit",
+        error: e instanceof Error ? e.message : String(e),
+      };
+    }
+  });
+
+
+  /** 试跑：不写库，只把判定结果返回给面板预览 */
+  ipcMain.handle(
+    "langfuse:eval:preview",
+    async (
+      _event,
+      payload: {
+        evaluatorId: string;
+        target: {
+          input?: unknown;
+          output?: unknown;
+          metadata?: unknown;
+          toolCalls?: string[] | null;
+          name?: string | null;
+          expectedOutput?: unknown;
+        };
+        connectionOverride?: { baseUrl?: string; apiKey?: string; model?: string } | null;
+      },
+    ) => {
+      const { db } = ensureLangfuseReady();
+      const resolved = langfuseEval.resolveEvaluator(db, payload.evaluatorId);
+      const invalid = langfuseEval.validateResolvedEvaluator(resolved);
+      if (invalid) throw new Error(invalid);
+
+      const target: langfuseEval.EvalTarget = {
+        input: payload.target.input ?? null,
+        output: payload.target.output ?? null,
+        metadata: payload.target.metadata ?? null,
+        toolCalls: payload.target.toolCalls ?? null,
+        name: payload.target.name ?? null,
+        expectedOutput: payload.target.expectedOutput,
+      };
+
+      if (resolved.type === "RULE") {
+        // 规则型不需要连接，直接把分数草稿返回
+        return {
+          kind: "RULE" as const,
+          drafts: langfuseEval.evaluateRule(resolved.ruleConfig!, target),
+          variables: null as Record<string, string> | null,
+        };
+      }
+
+      const { connection } = await resolveEvalConnection(db, payload.connectionOverride);
+      const variables = langfuseEval.extractVariables(resolved.variableMapping, target);
+      const drafts = await langfuseEval.evaluateLlm(
+        resolved.outputDefinition!,
+        resolved.promptMessages!,
+        resolved.variableMapping,
+        resolved.evaluatorName,
+        target,
+        { ...connection, ...(resolved.model ? { model: resolved.model } : {}) },
+      );
+      return { kind: "LLM_AS_JUDGE" as const, drafts, variables };
+    },
+  );
+
+  /**
+   * 对一批被评测对象跑一批评测器，写库并记一次执行。
+   * 会话评测与单条 trace 评测都走这里，只是传进来的 targets 不同。
+   */
+  const runEvaluation = async (
+    db: LangfuseDb,
+    payload: {
+      targets: langfuseEval.EvalTarget[];
+      evaluatorIds: string[];
+      sessionId?: string | null;
+      datasetId?: string | null;
+      ruleId?: string | null;
+      workspaceRoot?: string | null;
+      /** 幂等键：重跑同一任务时传入原 runId 可覆盖旧分而不是产生新的一批 */
+      reuseRunId?: string | null;
+      label?: string;
+      connectionOverride?: { baseUrl?: string; apiKey?: string; model?: string } | null;
+      temperature?: number;
+      maxTokens?: number;
+    },
+  ) => {
+    if (!payload.evaluatorIds || payload.evaluatorIds.length === 0) {
+      throw new Error("没有选择任何评测器");
+    }
+    if (payload.targets.length === 0) {
+      throw new Error("这次没有可评测的内容（该会话可能还没有追踪数据，或全部为空的模型调用）");
+    }
+
+    const evaluators = payload.evaluatorIds.map((id) => langfuseEval.resolveEvaluator(db, id));
+    for (const ev of evaluators) {
+      const invalid = langfuseEval.validateResolvedEvaluator(ev);
+      if (invalid) throw new Error(`评测器「${ev.evaluatorName}」不可用：${invalid}`);
+    }
+
+    // 只有 LLM 型才需要连接；纯规则型不配模型也应该能跑
+    const needsLlm = evaluators.some((e) => e.type === "LLM_AS_JUDGE");
+    const connection = needsLlm
+      ? (await resolveEvalConnection(db, payload.connectionOverride)).connection
+      : null;
+
+    const run =
+      payload.reuseRunId && langfuseRepo.getRun(db, payload.reuseRunId)
+        ? langfuseRepo.getRun(db, payload.reuseRunId)!
+        : langfuseRepo.createRun(db, {
+            kind: payload.datasetId ? "DATASET" : "EVAL",
+            workspaceRoot: payload.workspaceRoot ?? null,
+            sessionId: payload.sessionId ?? null,
+            datasetId: payload.datasetId ?? null,
+            ruleId: payload.ruleId ?? null,
+            config: { evaluatorIds: payload.evaluatorIds, label: payload.label ?? null },
+            status: "RUNNING",
+          });
+
+    langfuseRepo.updateRun(db, run.id, { status: "RUNNING", startedAt: Date.now() });
+    // 重跑时先清掉旧分：同一个 runId 下残留在库里的是上一次的结果，
+    // 不清会和本次的分混在一起（ID 相同的会被覆盖，但上次多出来的分数名不会消失）
+    langfuseRepo.deleteScoresByRun(db, run.id);
+
+    const startedAt = Date.now();
+    try {
+      const { scoreCount, failures } = await langfuseEval.evaluateTargets({
+        db,
+        runId: run.id,
+        sessionId: payload.sessionId ?? null,
+        evaluators,
+        targets: payload.targets,
+        connection: connection ?? { baseUrl: "unused://rule-only", apiKey: "", model: "unused" },
+        temperature: payload.temperature,
+        maxTokens: payload.maxTokens,
+      });
+
+      const status = failures.length === payload.targets.length * evaluators.length ? "FAILED" : "COMPLETED";
+      langfuseRepo.updateRun(db, run.id, {
+        status,
+        endedAt: Date.now(),
+        error: failures.length > 0 ? `${failures.length} 条评测失败，首条：${failures[0].error}` : null,
+      });
+
+      return {
+        runId: run.id,
+        targetCount: payload.targets.length,
+        evaluatorCount: evaluators.length,
+        scoreCount,
+        failureCount: failures.length,
+        // 只回传前若干条，避免大批失败时把日志刷爆
+        failures: failures.slice(0, 20),
+        elapsedMs: Date.now() - startedAt,
+        status,
+      };
+    } catch (e) {
+      langfuseRepo.updateRun(db, run.id, {
+        status: "FAILED",
+        endedAt: Date.now(),
+        error: e instanceof Error ? e.message : String(e),
+      });
+      throw e;
+    }
+  };
+
+  /**
+   * 会话评测的目标构造。
+   *
+   * 优先用追踪数据（结构完整：有 span、有每步的输入输出）；追踪表里没有
+   * 这个会话时**回退到 agent-core 的会话历史** —— 否则 UDASH 里那些在
+   * 追踪采集上线之前就存在的对话将完全无法评测，用户会以为功能坏了。
+   */
+  const buildTargetsForSession = async (
+    db: LangfuseDb,
+    sessionId: string,
+    scope: "turn" | "generation" | "both",
+  ): Promise<{ targets: langfuseEval.EvalTarget[]; source: "trace" | "history" | "none" }> => {
+    const fromTraces = langfuseEval.buildTargetsFromSession(db, sessionId, scope);
+    if (fromTraces.length > 0) return { targets: fromTraces, source: "trace" };
+
+    const bridge = agentBridge;
+    if (!bridge) return { targets: [], source: "none" };
+    try {
+      const res = (await bridge.request("session/history", { sessionId })) as { history?: unknown };
+      const fromHistory = langfuseEval.buildTargetsFromHistory(res?.history ?? [], scope);
+      return { targets: fromHistory, source: fromHistory.length > 0 ? "history" : "none" };
+    } catch {
+      return { targets: [], source: "none" };
+    }
+  };
+
+  /** 对已保存会话执行评测（需求 4） */
+  ipcMain.handle(
+    "langfuse:eval:runOnSession",
+    async (
+      _event,
+      payload: {
+        sessionId: string;
+        evaluatorIds: string[];
+        scope?: "turn" | "generation" | "both";
+        ruleId?: string | null;
+        reuseRunId?: string | null;
+        connectionOverride?: { baseUrl?: string; apiKey?: string; model?: string } | null;
+        temperature?: number;
+        maxTokens?: number;
+      },
+    ) => {
+      const { db, root } = ensureLangfuseReady();
+      const { targets, source } = await buildTargetsForSession(
+        db,
+        payload.sessionId,
+        payload.scope ?? "turn",
+      );
+      if (targets.length === 0) {
+        throw new Error(
+          "这个会话里没有可评测的内容：既没有追踪数据，会话历史里也没有可用的输入输出。",
+        );
+      }
+      const result = await runEvaluation(db, {
+        targets,
+        evaluatorIds: payload.evaluatorIds,
+        sessionId: payload.sessionId,
+        ruleId: payload.ruleId ?? null,
+        workspaceRoot: root,
+        reuseRunId: payload.reuseRunId ?? null,
+        label: `会话评测 ${payload.sessionId.slice(0, 8)}`,
+        connectionOverride: payload.connectionOverride ?? null,
+        temperature: payload.temperature,
+        maxTokens: payload.maxTokens,
+      });
+      return { ...result, targetSource: source };
+    },
+  );
+
+  /** 对单条 trace 执行评测（追踪页里"就这一轮打个分"） */
+  ipcMain.handle(
+    "langfuse:eval:runOnTrace",
+    async (
+      _event,
+      payload: {
+        traceId: string;
+        evaluatorIds: string[];
+        connectionOverride?: { baseUrl?: string; apiKey?: string; model?: string } | null;
+      },
+    ) => {
+      const { db, root } = ensureLangfuseReady();
+      const trace = langfuseRepo.getTrace(db, payload.traceId);
+      if (!trace) throw new Error(`找不到 trace：${payload.traceId}`);
+      const targets: langfuseEval.EvalTarget[] = [
+        {
+          input: langfuseRepo.json.parse<unknown>(trace.input, null),
+          output: langfuseRepo.json.parse<unknown>(trace.output, null),
+          metadata: langfuseRepo.json.parse<unknown>(trace.metadata, null),
+          toolCalls: null,
+          name: trace.name,
+          traceId: trace.id,
+        },
+      ];
+      return runEvaluation(db, {
+        targets,
+        evaluatorIds: payload.evaluatorIds,
+        sessionId: trace.session_id,
+        workspaceRoot: trace.workspace_root ?? root,
+        label: `单轮评测 ${trace.id.slice(0, 8)}`,
+        connectionOverride: payload.connectionOverride ?? null,
+      });
+    },
+  );
+
+  // ---- 任务执行：后台循环 + 自动推进 ----
+
+  /** 正在执行的任务，防止重复触发（面板按钮可能被连点） */
+  const runningRunIds = new Set<string>();
+  /** 队列执行器是否在跑（同一时间只允许一个） */
+  let queueLoopRunning = false;
+
+  const notifyRunChanged = (runId: string) => {
+    try {
+      mainWindow?.webContents.send("langfuse:run-changed", { runId });
+    } catch {
+      /* 渲染进程可能已销毁，忽略 */
+    }
+  };
+
+  /** 每轮把进度追加进 runs.config_json 里的 progress 数组，供面板显示 */
+  const appendRunProgress = (
+    db: LangfuseDb,
+    runId: string,
+    entry: Record<string, unknown>,
+  ): void => {
+    const run = langfuseRepo.getRun(db, runId);
+    if (!run) return;
+    const cfg = langfuseRepo.json.parse<Record<string, unknown>>(run.config_json, {});
+    const progress = Array.isArray(cfg.progress) ? (cfg.progress as unknown[]) : [];
+    progress.push({ ...entry, at: Date.now() });
+    langfuseRepo.updateRun(db, runId, { config: { ...cfg, progress } });
+  };
+
+  /**
+   * 自动推进裁判。
+   *
+   * 职责有两件（用户描述的"另一个自动推进模型"就是它）：
+   *   1. 判断原始目标是否已经达成
+   *   2. 没达成时，写出发给 Agent 的**下一条消息**（而不是机械地发"继续"）
+   *
+   * 用单独一次结构化输出调用实现，temperature=0 保证同一状态下判定稳定 ——
+   * 裁判摇摆会让自动推进变成随机游走。
+   */
+  const judgeTaskProgress = async (
+    connection: LlmConnection,
+    params: {
+      goal: string;
+      criteria: string | null;
+      iterations: Array<{ message: string; output: string }>;
+      turnsUsed: number;
+      maxTurns: number;
+    },
+  ): Promise<{ done: boolean; reason: string; nextMessage: string }> => {
+    const schema = {
+      type: "object",
+      additionalProperties: false,
+      required: ["done", "reason", "nextMessage"],
+      properties: {
+        done: {
+          type: "boolean",
+          description: "原始目标是否已经真正完成（必须有可验证的产出，不是看起来在做）",
+        },
+        reason: { type: "string", description: "判定理由，一到两句" },
+        nextMessage: {
+          type: "string",
+          description: "若未完成，发给 Agent 的下一条指令；若已完成填空字符串",
+        },
+      },
+    };
+
+    const historyText = params.iterations
+      .map(
+        (it, i) =>
+          `--- 第 ${i + 1} 轮 ---\n发出的指令：${it.message.slice(0, 600)}\nAgent 的产出：${it.output.slice(0, 2000)}`,
+      )
+      .join("\n\n");
+
+    const messages = [
+      {
+        role: "system" as const,
+        content:
+          "你是一个任务推进裁判。另一个 Agent 正在为完成一个目标而工作。你要判断目标是否已经达成；" +
+          "如果还没有，给出一条最有价值的下一步指令（会被当作新的用户消息发给它）。\n" +
+          "判定要严格：只在有可验证的产出时才算完成；仅仅开始动手了、或只是说了要做什么，都不算完成。\n" +
+          "下一步指令要具体、可执行，不要重复已经做过的事。若剩余轮数不多，优先让 Agent 收尾并汇报。",
+      },
+      {
+        role: "user" as const,
+        content:
+          `原始目标：\n${params.goal}\n\n` +
+          (params.criteria ? `额外的完成标准：\n${params.criteria}\n\n` : "") +
+          `已用轮数：${params.turnsUsed} / ${params.maxTurns}\n\n` +
+          `到目前为止的过程：\n${historyText || "（还没有任何轮次）"}`,
+      },
+    ];
+
+    const result = await chatCompletion(connection, messages, {
+      jsonSchema: { name: "task_progress", schema, description: "任务推进判定" },
+      temperature: 0,
+    });
+    const parsed = result.json as { done?: unknown; reason?: unknown; nextMessage?: unknown } | undefined;
+    return {
+      done: parsed?.done === true,
+      reason: typeof parsed?.reason === "string" ? parsed.reason : "",
+      nextMessage: typeof parsed?.nextMessage === "string" ? parsed.nextMessage : "",
+    };
+  };
+
+  type AutoContinueOptions = {
+    enabled: boolean;
+    /** 最多额外推进几轮（不含第一轮）。默认 4 */
+    maxIterations?: number;
+    /** 整个任务的总超时。默认 20 分钟 */
+    timeoutMs?: number;
+    /** 单独的裁判模型名；留空沿用解析出的评测模型 */
+    judgeModel?: string | null;
+    /** 额外的完成标准 */
+    criteria?: string | null;
+  };
+
+  /**
+   * 后台执行一个任务。调用方不 await（长任务不该阻塞界面），
+   * 进度通过 langfuse:run-changed 通知与数据库状态暴露。
+   */
+  const executeRunInBackground = async (
+    db: LangfuseDb,
+    runId: string,
+    options: { autoContinue?: AutoContinueOptions | null; evaluateAfter?: { evaluatorIds: string[]; scope?: "turn" | "generation" | "both" } | null },
+  ): Promise<void> => {
+    if (runningRunIds.has(runId)) return;
+    const run = langfuseRepo.getRun(db, runId);
+    if (!run) return;
+    if (!run.prompt) {
+      langfuseRepo.updateRun(db, runId, { status: "FAILED", endedAt: Date.now(), error: "没有提示词" });
+      notifyRunChanged(runId);
+      return;
+    }
+
+    const bridge = agentBridge;
+    if (!bridge) {
+      langfuseRepo.updateRun(db, runId, { status: "FAILED", endedAt: Date.now(), error: "agent-core 未启动" });
+      notifyRunChanged(runId);
+      return;
+    }
+
+    runningRunIds.add(runId);
+    const workspaceRoot = run.workspace_root || getLangfuseRoot();
+    const auto = options.autoContinue;
+    const maxTurns = auto?.enabled ? Math.max(1, auto.maxIterations ?? 4) + 1 : 1;
+    const deadline = Date.now() + (auto?.timeoutMs ?? 20 * 60_000);
+
+    langfuseRepo.updateRun(db, runId, {
+      status: "RUNNING",
+      startedAt: Date.now(),
+      error: null,
+      // 记下这次的执行参数，便于事后解释"为什么跑了这么多轮"
+      config: {
+        ...langfuseRepo.json.parse<Record<string, unknown>>(run.config_json, {}),
+        progress: [],
+        autoContinue: auto?.enabled ? { maxIterations: maxTurns - 1, timeoutMs: auto.timeoutMs ?? 20 * 60_000, judgeModel: auto.judgeModel ?? null, criteria: auto.criteria ?? null } : null,
+      },
+    });
+    notifyRunChanged(runId);
+
+    let sessionId: string | null = null;
+    const iterations: Array<{ message: string; output: string }> = [];
+
+    try {
+      const created = (await bridge.request("session/create", { workspaceRoot })) as { sessionId?: string };
+      sessionId = created?.sessionId ?? null;
+      if (sessionId) langfuseRepo.updateRun(db, runId, { sessionId });
+      notifyRunChanged(runId);
+
+      let currentMessage = run.prompt;
+      let stoppedReason = "单轮执行完成";
+
+      for (let turn = 1; turn <= maxTurns; turn++) {
+        if (Date.now() > deadline) {
+          stoppedReason = "超过总超时时间";
+          break;
+        }
+
+        const turnStartedAt = Date.now();
+        await bridge.request("agent/chat", {
+          message: currentMessage,
+          sessionId: sessionId ?? undefined,
+          workspaceRoot,
+        });
+
+        // 取这一轮的产出：优先用追踪数据（结构完整），没有则回退到会话历史
+        let turnOutput = "";
+        try {
+          const { targets, source } = await buildTargetsForSession(db, sessionId ?? "", "turn");
+          void source;
+          turnOutput = String(
+            (targets[targets.length - 1]?.output as { text?: string } | string | null) instanceof Object
+              ? ((targets[targets.length - 1]?.output as { text?: string })?.text ?? "")
+              : (targets[targets.length - 1]?.output ?? ""),
+          );
+        } catch {
+          turnOutput = "";
+        }
+        iterations.push({ message: currentMessage, output: turnOutput });
+        appendRunProgress(db, runId, {
+          turn,
+          message: currentMessage,
+          output: turnOutput,
+          elapsedMs: Date.now() - turnStartedAt,
+        });
+        notifyRunChanged(runId);
+
+        // 单轮模式：跑完就走
+        if (!auto?.enabled) break;
+
+        // 最后一轮不再判定（没有下一轮可发了），但要在进度里说明原因
+        if (turn >= maxTurns) {
+          stoppedReason = `达到最大轮数（${maxTurns}）`;
+          appendRunProgress(db, runId, { turn, judge: { done: false, reason: stoppedReason } });
+          notifyRunChanged(runId);
+          break;
+        }
+
+        // 裁判判定
+        let judge: { done: boolean; reason: string; nextMessage: string };
+        try {
+          const { connection } = await resolveEvalConnection(db, null);
+          judge = await judgeTaskProgress(
+            { ...connection, ...(auto.judgeModel ? { model: auto.judgeModel } : {}) },
+            {
+              goal: run.prompt,
+              criteria: auto.criteria ?? null,
+              iterations,
+              turnsUsed: turn,
+              maxTurns,
+            },
+          );
+        } catch (e) {
+          // 裁判调用失败不该把任务判成失败：已经跑出来的轮次是有价值的。
+          // 停止自动推进并把原因写清楚，让用户决定是否手动再跑。
+          stoppedReason = `裁判模型调用失败，已停止自动推进：${e instanceof Error ? e.message : String(e)}`;
+          appendRunProgress(db, runId, { turn, judge: { error: stoppedReason } });
+          notifyRunChanged(runId);
+          break;
+        }
+
+        appendRunProgress(db, runId, { turn, judge });
+        notifyRunChanged(runId);
+
+        if (judge.done) {
+          stoppedReason = `裁判判定目标已达成：${judge.reason}`;
+          break;
+        }
+        if (!judge.nextMessage.trim()) {
+          stoppedReason = "裁判未给出下一步指令，已停止";
+          break;
+        }
+        currentMessage = judge.nextMessage;
+      }
+
+      langfuseRepo.updateRun(db, runId, {
+        status: "COMPLETED",
+        endedAt: Date.now(),
+        error: stoppedReason,
+      });
+      notifyRunChanged(runId);
+
+      // 可选：跑完立刻评测
+      if (options.evaluateAfter?.evaluatorIds?.length && sessionId) {
+        try {
+          const evaluators = options.evaluateAfter.evaluatorIds.map((id) =>
+            langfuseEval.resolveEvaluator(db, id),
+          );
+          const needsLlm = evaluators.some((e) => e.type === "LLM_AS_JUDGE");
+          let connection: LlmConnection | null = null;
+          if (needsLlm) connection = (await resolveEvalConnection(db, null)).connection;
+
+          const { targets } = await buildTargetsForSession(
+            db,
+            sessionId,
+            options.evaluateAfter.scope ?? "turn",
+          );
+          if (targets.length > 0) {
+            const evalRun = langfuseRepo.createRun(db, {
+              kind: "EVAL",
+              status: "RUNNING",
+              sessionId,
+              workspaceRoot,
+              config: { evaluatorIds: options.evaluateAfter.evaluatorIds, parentSessionRun: runId },
+            });
+            const { failures } = await langfuseEval.evaluateTargets({
+              db,
+              runId: evalRun.id,
+              sessionId,
+              evaluators,
+              targets,
+              connection: connection ?? { baseUrl: "unused://rule-only", apiKey: "", model: "unused" },
+            });
+            langfuseRepo.updateRun(db, evalRun.id, {
+              status: "COMPLETED",
+              startedAt: Date.now(),
+              endedAt: Date.now(),
+              error: failures.length > 0 ? `${failures.length} 条评测失败` : null,
+            });
+            notifyRunChanged(evalRun.id);
+          }
+        } catch (e) {
+          // 自动评测失败不影响任务本身的状态，单独记一条评测失败
+          process.stderr.write(
+            `[langfuse] 自动评测失败: ${e instanceof Error ? e.message : String(e)}\n`,
+          );
+        }
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      langfuseRepo.updateRun(db, runId, {
+        status: "FAILED",
+        endedAt: Date.now(),
+        error: message,
+        sessionId,
+      });
+      appendRunProgress(db, runId, { error: message });
+      notifyRunChanged(runId);
+    } finally {
+      runningRunIds.delete(runId);
+    }
+  };
+
+  /**
+   * 启动任务执行。**立即返回**，不等任务跑完 ——
+   * 一个自动推进的任务可能跑几分钟，让 IPC 一直挂着会让界面卡在"执行中"且
+   * 看不到任何中间过程。进度通过 langfuse:run-changed 通知推给面板。
+   */
+  ipcMain.handle(
+    "langfuse:runs:execute",
+    async (
+      _event,
+      payload: {
+        runId: string;
+        autoContinue?: AutoContinueOptions | null;
+        evaluateAfter?: { evaluatorIds: string[]; scope?: "turn" | "generation" | "both" } | null;
+      },
+    ) => {
+      const { db } = ensureLangfuseReady();
+      const run = langfuseRepo.getRun(db, payload.runId);
+      if (!run) throw new Error(`任务不存在：${payload.runId}`);
+      if (runningRunIds.has(payload.runId)) return { started: false, reason: "该任务正在执行中" };
+      void executeRunInBackground(db, payload.runId, {
+        autoContinue: payload.autoContinue ?? null,
+        evaluateAfter: payload.evaluateAfter ?? null,
+      });
+      return { started: true };
+    },
+  );
+
+  /**
+   * 串行执行队列里所有待执行任务。
+   *
+   * 也做成后台：它可能连续跑很多个任务。返回时只说明"已开始，处理了多少个"，
+   * 每个任务的实际状态由面板通过通知刷新。
+   */
+  ipcMain.handle("langfuse:runs:executeQueue", async (_event, payload: { limit?: number } | undefined) => {
+    const { db } = ensureLangfuseReady();
+    if (queueLoopRunning) return { started: false, reason: "队列已在执行中", processed: 0, results: [] };
+
+    const limit = payload?.limit && payload.limit > 0 ? payload.limit : 20;
+    const claimed: Array<{ runId: string; autoContinue: AutoContinueOptions | null; evaluateAfter: { evaluatorIds: string[]; scope?: "turn" | "generation" | "both" } | null }> = [];
+
+    // 先把要跑的任务全部 claim 下来（置为 RUNNING），避免执行过程中被别的入口再次选中
+    for (let i = 0; i < limit; i++) {
+      const next = langfuseRepo.claimNextPendingRun(db);
+      if (!next) break;
+      const cfg = langfuseRepo.json.parse<{
+        autoContinue?: AutoContinueOptions | null;
+        evaluateAfter?: { evaluatorIds: string[]; scope?: "turn" | "generation" | "both" } | null;
+      } | null>(next.config_json, null);
+      claimed.push({
+        runId: next.id,
+        autoContinue: cfg?.autoContinue ?? null,
+        evaluateAfter: cfg?.evaluateAfter ?? null,
+      });
+    }
+
+    if (claimed.length === 0) return { started: false, reason: "队列里没有待执行的任务", processed: 0, results: [] };
+
+    queueLoopRunning = true;
+    void (async () => {
+      try {
+        for (const item of claimed) {
+          await executeRunInBackground(db, item.runId, {
+            autoContinue: item.autoContinue,
+            evaluateAfter: item.evaluateAfter,
+          });
+        }
+      } finally {
+        queueLoopRunning = false;
+      }
+    })();
+
+    return {
+      started: true,
+      processed: claimed.length,
+      results: claimed.map((c) => ({ runId: c.runId, sessionId: null, status: "RUNNING" })),
+    };
+  });
+
+  // --- 追踪补建 ---
+  //
+  // 追踪采集是后加的能力，UDASH 里既有的会话都没有追踪数据。这个通道把
+  // agent-core 的会话记录转成 traces + observations 落库，让历史对话也能在
+  // 追踪视图里查看、也能走追踪路径被评测。
+  // 补建出的记录带 synthesized 标记，且不含编造的耗时/用量（详见 langfuse-backfill.ts）。
+  ipcMain.handle("langfuse:traces:backfill", async (_event, sessionId: string) => {
+    const { db, root } = ensureLangfuseReady();
+    if (!sessionId) throw new Error("缺少 sessionId");
+
+    const bridge = agentBridge;
+    if (!bridge) throw new Error("agent-core 未启动，无法读取会话记录");
+    const res = (await bridge.request("session/history", { sessionId })) as { history?: unknown };
+    const records = langfuseBackfill.buildBackfillRecords(res?.history ?? [], sessionId, root);
+
+    if (records.traces.length === 0) {
+      return {
+        turns: 0,
+        observations: 0,
+        skippedTurns: records.skippedTurns,
+        message: "这个会话里没有可重建的内容（没有用户消息也没有助手回复）",
+      };
+    }
+
+    let observationCount = 0;
+    for (const item of records.traces) {
+      langfuseRepo.upsertTraceWithObservations(db, item.trace, item.observations);
+      observationCount += item.observations.length;
+    }
+    notifyRunChanged(`backfill:${sessionId}`);
+    return {
+      turns: records.traces.length,
+      observations: observationCount,
+      skippedTurns: records.skippedTurns,
+      message: `已从会话记录重建 ${records.traces.length} 轮、${observationCount} 个观测`,
+    };
+  });
+
+  // --- 导出落盘 ---
+  //
+  // 统一写到 <root>/exports 下，不弹保存对话框：面板只需要"把内容变成文件、
+  // 告诉我路径"，用户拿到路径后可以用 openExplorer 定位。这样既省一个系统对话框，
+  // 也让所有导出物集中在一处便于查找。CSV 导出与"导出对话"共用这条通道。
+  ipcMain.handle(
+    "langfuse:writeExport",
+    async (_event, fileName: string, content: string, subdir?: string) => {
+      const { exportDir } = ensureLangfuseReady();
+      // 只取文件名部分，防止调用方用 ../ 逃出导出目录
+      const safeName = path.basename(String(fileName || "export.txt"));
+      const targetDir = subdir ? path.join(exportDir, path.basename(String(subdir))) : exportDir;
+      if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+      const target = path.join(targetDir, safeName);
+      await fsp.writeFile(target, String(content ?? ""), "utf-8");
+      return { path: target, dir: targetDir, bytes: Buffer.byteLength(String(content ?? ""), "utf-8") };
+    },
+  );
+}
+
+/** 注册 Langfuse 相关的 host RPC handler（agent-core 侧调用，用于追踪采集） */
+function registerLangfuseHostHandlers(bridge: AgentBridge): void {
+  /**
+   * 采集开关查询。agent-core 在每轮开始时问一次并缓存 30 秒 ——
+   * 开关的**判定**始终在主进程（唯一真源），agent-core 只缓存结果，
+   * 这样被关掉的项目连观测树都不会构造，也就不会白白传输大 payload。
+   */
+  bridge.onHostRequest("langfuse/trace/enabled", async (params: any) => {
+    const { db } = ensureLangfuseReady();
+    const workspaceRoot = params?.workspaceRoot ?? null;
+    return { enabled: langfuseRepo.isTraceEnabled(db, workspaceRoot) };
+  });
+
+  /**
+   * 追踪采集入口。agent-core 每完成一个 turn 调用一次，批量提交该 turn 的
+   * trace 与其全部 observations —— 一次 RPC 落一整轮，避免每个 span 一次小请求。
+   */
+  bridge.onHostRequest("langfuse/trace/upsert", async (params: any) => {
+    const { db } = ensureLangfuseReady();
+    const trace = params?.trace;
+    if (!trace?.id || !trace?.sessionId) {
+      throw new Error("langfuse/trace/upsert: trace.id 与 trace.sessionId 必填");
+    }
+    if (!langfuseRepo.isTraceEnabled(db, trace.workspaceRoot ?? null)) {
+      return { skipped: true, reason: "trace-disabled" };
+    }
+    const observations = Array.isArray(params?.observations) ? params.observations : [];
+    langfuseRepo.upsertTraceWithObservations(db, trace, observations);
+    // 通知渲染层刷新追踪视图（若正开着 Langfuse 面板）
+    mainWindow?.webContents.send("langfuse:trace-changed", { traceId: trace.id });
+    return { skipped: false, observations: observations.length };
+  });
+}
+
+// ============================================================
 // 便携记录（QuickRecorder / 快捷记录器的 UDash 移植）
 // ============================================================
 //
@@ -2141,6 +3247,10 @@ function createWindow() {
   // 注册 learn 模式的 host RPC（study 工具）与 IPC（渲染层）
   registerLearnHostHandlers(agentBridge);
   registerLearnIpc();
+
+  // 注册 Langfuse 单例项目的 host RPC（追踪采集）与 IPC（渲染层）
+  registerLangfuseHostHandlers(agentBridge);
+  registerLangfuseIpc();
 
   // 注册便携记录（QuickRecorder 移植）的 IPC 与 host RPC
   registerRecordIpc();
@@ -2628,6 +3738,37 @@ function createWindow() {
 
   mainWindow.on("maximize", () => mainWindow?.webContents.send("window:state-change", true));
   mainWindow.on("unmaximize", () => mainWindow?.webContents.send("window:state-change", false));
+
+  // 渲染进程控制台转发：默认关闭，排查界面问题时用 UDASH_DEBUG_RENDERER=1 打开。
+  // 渲染进程的报错默认不会进 stdout，没有这条通道就只能靠猜；
+  // 保留它是为了下次定位渲染问题时不必再加一遍。
+  if (process.env.UDASH_DEBUG_RENDERER === "1") {
+    mainWindow.webContents.on(
+      "console-message",
+      (_e: any, level: any, message: any, line: any, sourceId: any) => {
+        console.log(`[renderer:${level}] ${message}  (${sourceId}:${line})`);
+      },
+    );
+  }
+
+  // 界面截图：默认关闭，UDASH_DEBUG_SCREENSHOT=1 时在启动若干秒后把窗口画面存成 PNG。
+  // 用途是排查"白屏 / 样式没生效"这类只能靠看的问题 —— 渲染日志能告诉你有没有报错，
+  // 但"渲染出来了但看不见"只有截图能回答。
+  if (process.env.UDASH_DEBUG_SCREENSHOT === "1") {
+    const delayMs = Number(process.env.UDASH_DEBUG_SCREENSHOT_DELAY_MS ?? 12000);
+    setTimeout(() => {
+      void (async () => {
+        try {
+          const image = await mainWindow!.webContents.capturePage();
+          const out = path.join(app.getPath("userData"), "debug-shot.png");
+          fs.writeFileSync(out, image.toPNG());
+          console.log(`[debug] 已保存截图: ${out}`);
+        } catch (err) {
+          console.error("[debug] 截图失败:", err);
+        }
+      })();
+    }, delayMs);
+  }
 
   // 加载页面
   if (process.env.VITE_DEV_SERVER_URL) {

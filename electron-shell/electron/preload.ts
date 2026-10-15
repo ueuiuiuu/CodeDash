@@ -225,6 +225,191 @@ const api = {
     return () => ipcRenderer.removeListener("learn:bank-changed", handler);
   },
 
+  // ---- Langfuse 单例项目（评测集 / 评测器 / 评测规则 / 任务 / 评分 / 追踪） ----
+  //
+  // 返回的行对象类型定义在 src/env.d.ts 的 Langfuse* 接口里；
+  // 这里保持与文件其余部分一致的宽松签名，避免 preload 反向依赖主进程模块。
+
+  /** 初始化 Langfuse 目录与数据库（幂等），返回根目录与导出目录 */
+  langfuseInit: (): Promise<{ root: string; exportDir: string }> => ipcRenderer.invoke("langfuse:init"),
+
+  /** 读取 Langfuse 根目录（不重复初始化） */
+  langfuseRoot: (): Promise<{ root: string; exportDir: string }> => ipcRenderer.invoke("langfuse:root"),
+
+  /** 选择要导入的文件并返回其内容（CSV / TSV / JSON） */
+  langfusePickImportFile: (
+    title?: string,
+  ): Promise<{ path: string; name: string; content: string } | null> =>
+    ipcRenderer.invoke("langfuse:pickImportFile", title),
+
+  // 数据集
+  langfuseDatasetsList: (): Promise<any[]> => ipcRenderer.invoke("langfuse:datasets:list"),
+  langfuseDatasetsGet: (id: string): Promise<any> => ipcRenderer.invoke("langfuse:datasets:get", id),
+  langfuseDatasetsCreate: (input: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:datasets:create", input),
+  langfuseDatasetsUpdate: (id: string, patch: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:datasets:update", id, patch),
+  langfuseDatasetsDelete: (id: string): Promise<boolean> => ipcRenderer.invoke("langfuse:datasets:delete", id),
+
+  // 数据集条目
+  langfuseDatasetItemsList: (opts?: Record<string, unknown>): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:datasetItems:list", opts ?? {}),
+  langfuseDatasetItemsGet: (id: string): Promise<any> => ipcRenderer.invoke("langfuse:datasetItems:get", id),
+  langfuseDatasetItemsCreate: (input: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:datasetItems:create", input),
+  langfuseDatasetItemsCreateMany: (datasetId: string, items: Record<string, unknown>[]): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:datasetItems:createMany", datasetId, items),
+  langfuseDatasetItemsUpdate: (id: string, patch: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:datasetItems:update", id, patch),
+  langfuseDatasetItemsDelete: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke("langfuse:datasetItems:delete", id),
+
+  // 评测器
+  langfuseEvaluatorsList: (): Promise<any[]> => ipcRenderer.invoke("langfuse:evaluators:list"),
+  langfuseEvaluatorsGet: (id: string): Promise<any> => ipcRenderer.invoke("langfuse:evaluators:get", id),
+  langfuseEvaluatorsCreate: (input: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:evaluators:create", input),
+  langfuseEvaluatorsUpdate: (id: string, patch: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:evaluators:update", id, patch),
+  langfuseEvaluatorsDelete: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke("langfuse:evaluators:delete", id),
+  langfuseEvaluatorsCreateVersion: (input: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:evaluators:createVersion", input),
+  langfuseEvaluatorsVersions: (evaluatorId: string): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:evaluators:versions", evaluatorId),
+  langfuseEvaluatorsLatest: (evaluatorId: string): Promise<any> =>
+    ipcRenderer.invoke("langfuse:evaluators:latest", evaluatorId),
+
+  // 评测规则
+  langfuseRulesList: (): Promise<any[]> => ipcRenderer.invoke("langfuse:rules:list"),
+  langfuseRulesCreate: (input: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:rules:create", input),
+  langfuseRulesUpdate: (id: string, patch: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:rules:update", id, patch),
+  langfuseRulesDelete: (id: string): Promise<boolean> => ipcRenderer.invoke("langfuse:rules:delete", id),
+  langfuseRulesAssign: (ruleId: string, evaluatorId: string, mapping?: unknown): Promise<any> =>
+    ipcRenderer.invoke("langfuse:rules:assign", ruleId, evaluatorId, mapping ?? null),
+  langfuseRulesUnassign: (ruleId: string, evaluatorId: string): Promise<boolean> =>
+    ipcRenderer.invoke("langfuse:rules:unassign", ruleId, evaluatorId),
+
+  // 任务
+  langfuseRunsList: (opts?: Record<string, unknown>): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:runs:list", opts ?? {}),
+  langfuseRunsGet: (id: string): Promise<any> => ipcRenderer.invoke("langfuse:runs:get", id),
+  langfuseRunsCreate: (input: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:runs:create", input),
+  langfuseRunsUpdate: (id: string, patch: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:runs:update", id, patch),
+  langfuseRunsDelete: (id: string): Promise<boolean> => ipcRenderer.invoke("langfuse:runs:delete", id),
+  langfuseRunsRerun: (id: string): Promise<any> => ipcRenderer.invoke("langfuse:runs:rerun", id),
+
+  /** 执行一个任务：驱动 agent-core 建会话并跑一轮对话，可选跑完顺带评测 */
+  langfuseRunsExecute: (
+    payload: Record<string, unknown>,
+  ): Promise<{ started: boolean; reason?: string }> =>
+    ipcRenderer.invoke("langfuse:runs:execute", payload),
+
+  /** 串行执行队列里所有待执行任务 */
+  langfuseRunsExecuteQueue: (
+    payload?: Record<string, unknown>,
+  ): Promise<{
+    started: boolean;
+    reason?: string;
+    processed: number;
+    results: Array<{ runId: string; sessionId: string | null; status: string; error?: string }>;
+  }> => ipcRenderer.invoke("langfuse:runs:executeQueue", payload),
+
+  /** 监听任务状态变化（执行过程中会持续推送，用于实时刷新过程视图） */
+  onLangfuseRunChanged: (callback: (payload: { runId: string }) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: { runId: string }) => callback(payload);
+    ipcRenderer.on("langfuse:run-changed", handler);
+    return () => ipcRenderer.removeListener("langfuse:run-changed", handler);
+  },
+
+  // 评分
+  langfuseScoresList: (opts?: Record<string, unknown>): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:scores:list", opts ?? {}),
+  langfuseScoresAggregate: (opts?: Record<string, unknown>): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:scores:aggregate", opts ?? {}),
+  langfuseScoresCategories: (opts?: Record<string, unknown>): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:scores:categories", opts ?? {}),
+
+  // 追踪
+  langfuseTraceSessions: (opts?: Record<string, unknown>): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:traces:sessions", opts ?? {}),
+  langfuseTracesList: (opts?: Record<string, unknown>): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:traces:list", opts ?? {}),
+  langfuseTracesGet: (id: string): Promise<any> => ipcRenderer.invoke("langfuse:traces:get", id),
+  langfuseTracesObservations: (traceId: string): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:traces:observations", traceId),
+  langfuseTracesDeleteSession: (sessionId: string): Promise<number> =>
+    ipcRenderer.invoke("langfuse:traces:deleteSession", sessionId),
+
+  /** 从 agent-core 的会话记录补建追踪数据（历史会话没有追踪数据时用） */
+  langfuseTracesBackfill: (
+    sessionId: string,
+  ): Promise<{ turns: number; observations: number; skippedTurns: number; message: string }> =>
+    ipcRenderer.invoke("langfuse:traces:backfill", sessionId),
+
+  // 采集开关
+  langfuseTraceSettingsList: (): Promise<any[]> => ipcRenderer.invoke("langfuse:traceSettings:list"),
+  langfuseTraceSettingsSet: (workspaceRoot: string, enabled: boolean): Promise<any> =>
+    ipcRenderer.invoke("langfuse:traceSettings:set", workspaceRoot, enabled),
+  langfuseTraceSettingsIsEnabled: (workspaceRoot: string | null): Promise<boolean> =>
+    ipcRenderer.invoke("langfuse:traceSettings:isEnabled", workspaceRoot),
+
+  // 评测模型配置
+  langfuseEvalModelGet: (): Promise<any> => ipcRenderer.invoke("langfuse:evalModel:get"),
+  langfuseEvalModelSet: (input: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:evalModel:set", input),
+
+  // ---- 评测执行 ----
+
+  /** 试跑一个评测器，只返回判定结果不写库（面板上的"试跑"按钮） */
+  langfuseEvalPreview: (
+    payload: Record<string, unknown>,
+  ): Promise<{
+    kind: "RULE" | "LLM_AS_JUDGE";
+    drafts: Array<{ name: string; dataType: string; value?: number | null; stringValue?: string | null; comment?: string | null }>;
+    variables: Record<string, string> | null;
+  }> => ipcRenderer.invoke("langfuse:eval:preview", payload),
+
+  /** 查询评测实际会用的模型（含继承自 UDASH 对话模型的情形） */
+  langfuseEvalResolvedConnection: (): Promise<
+    | {
+        ok: true;
+        mode: string;
+        source: "override" | "custom" | "inherit";
+        baseUrl: string;
+        model: string;
+        apiKeyMasked: string;
+      }
+    | { ok: false; mode: string; error: string }
+  > => ipcRenderer.invoke("langfuse:eval:resolvedConnection"),
+
+  /** 对已保存会话执行评测（需求 4） */
+  langfuseEvalRunOnSession: (payload: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:eval:runOnSession", payload),
+
+  /** 对单条 trace 执行评测 */
+  langfuseEvalRunOnTrace: (payload: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:eval:runOnTrace", payload),
+
+  /** 把内容写到 <langfuse 根>/exports 下，返回落盘路径。CSV 导出与导出对话共用。 */
+  langfuseWriteExport: (
+    fileName: string,
+    content: string,
+    subdir?: string,
+  ): Promise<{ path: string; dir: string; bytes: number }> =>
+    ipcRenderer.invoke("langfuse:writeExport", fileName, content, subdir),
+
+  /** 监听追踪数据更新（agent-core 每完成一轮会上报，主进程转发过来） */
+  onLangfuseTraceChanged: (callback: (payload: { traceId: string }) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, payload: { traceId: string }) => callback(payload);
+    ipcRenderer.on("langfuse:trace-changed", handler);
+    return () => ipcRenderer.removeListener("langfuse:trace-changed", handler);
+  },
+
   // ---- 便携记录（QuickRecorder 移植） ----
 
   /** 读取便携记录快照（正文/统计/语录/待办/热力图/配置） */

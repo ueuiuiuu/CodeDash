@@ -29,6 +29,7 @@ import {
 import CreateProjectDialog from "./components/CreateProjectDialog";
 import CleanLayout from "./components/CleanLayout";
 import LearnLayout from "./components/LearnLayout";
+import LangfuseLayout from "./components/LangfuseLayout";
 import NotificationToast from "./components/NotificationToast";
 import BrowserOverlay from "./components/BrowserOverlay";
 import { initLocale, registerPack, t, useT } from "./i18n";
@@ -291,21 +292,27 @@ export default function App() {
       gitStore.open(folderPath).catch(() => {});
 
       // 切换到该项目的会话（优先上次活跃的，否则选第一个，无则创建新会话）
-      try {
-        const result = await agent.listSessions(folderPath);
-        const projectSessions = result.sessions ?? [];
-        if (projectSessions.length > 0) {
-          // 优先读取上次活跃的会话
-          const lastKey = "udash_last_session_" + folderPath.replace(/[\\/]/g, "_");
-          const lastId = localStorage.getItem(lastKey);
-          const found = lastId && projectSessions.find((s: any) => s.id === lastId);
-          setCurrentSessionId(found ? found.id : projectSessions[0].id);
-        } else {
-          const created = await agent.createSession(folderPath);
-          if (created?.sessionId) setCurrentSessionId(created.sessionId);
+      //
+      // Langfuse 项目跳过这一步：它是评测/追踪控制台，本身不需要一个"当前会话"，
+      // 它的任务面板会在需要时按目标工作区自行创建会话。在这里顺手建一个，
+      // 只会在会话列表里留下一个空会话，反而干扰用户。
+      if (type !== "langfuse") {
+        try {
+          const result = await agent.listSessions(folderPath);
+          const projectSessions = result.sessions ?? [];
+          if (projectSessions.length > 0) {
+            // 优先读取上次活跃的会话
+            const lastKey = "udash_last_session_" + folderPath.replace(/[\\/]/g, "_");
+            const lastId = localStorage.getItem(lastKey);
+            const found = lastId && projectSessions.find((s: any) => s.id === lastId);
+            setCurrentSessionId(found ? found.id : projectSessions[0].id);
+          } else {
+            const created = await agent.createSession(folderPath);
+            if (created?.sessionId) setCurrentSessionId(created.sessionId);
+          }
+        } catch {
+          // 会话操作失败不影响项目打开
         }
-      } catch {
-        // 会话操作失败不影响项目打开
       }
 
       // 持久化
@@ -346,6 +353,16 @@ export default function App() {
     try {
       const { root } = await window.udash.learnInit();
       await openProject(root, "learn", { singleton: true });
+    } catch {
+      // 初始化失败则停留在欢迎页
+    }
+  }, []);
+
+  // 打开 Langfuse 模式（全局单例：先幂等初始化固定目录，再按 langfuse 类型打开）
+  const handleOpenLangfuse = useCallback(async () => {
+    try {
+      const { root } = await window.udash.langfuseInit();
+      await openProject(root, "langfuse", { singleton: true });
     } catch {
       // 初始化失败则停留在欢迎页
     }
@@ -430,6 +447,7 @@ export default function App() {
             onOpenProject={handleOpenProject}
             onCreateProject={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
             onOpenLearn={handleOpenLearn}
+            onOpenLangfuse={handleOpenLangfuse}
             onOpenSettings={() => setSettingsOpen(true)}
             opening={openingProject}
           />
@@ -467,6 +485,26 @@ export default function App() {
           clearLastProject();
         }}
         onCreateProject={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
+        onWindowMinimize={() => window.udash.windowMinimize()}
+        onWindowMaximize={() => window.udash.windowMaximize()}
+        onWindowClose={() => window.udash.windowClose()}
+      />
+    );
+  }
+
+  // Langfuse 项目：使用 LangfuseLayout（自带 Tailwind 隔离区，不复用 App.css）
+  if (projectType === "langfuse") {
+    return (
+      <LangfuseLayout
+        workspaceRoot={workspaceRoot}
+        isActive={isActive}
+        windowMaximized={windowMaximized}
+        onExitProject={() => {
+          setWorkspaceRoot("");
+          editorStore.setWorkspaceRoot("");
+          gitStore.close();
+          clearLastProject();
+        }}
         onWindowMinimize={() => window.udash.windowMinimize()}
         onWindowMaximize={() => window.udash.windowMaximize()}
         onWindowClose={() => window.udash.windowClose()}

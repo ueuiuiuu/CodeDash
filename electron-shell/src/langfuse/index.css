@@ -1,0 +1,161 @@
+/**
+ * Langfuse 控制台的样式入口。只应由 LangfuseLayout 导入。
+ *
+ * 导入后内容全局生效，但本文件与 ./globals.css 里的所有选择器都已限定在
+ * .lf-root 内，因此不会影响 UDASH 其余界面。
+ *
+ * 为什么需要这个文件而不是直接用 globals.css：
+ * globals.css 刻意不导入 Tailwind 的 preflight（那会全局重置 h1-h6 / ul /
+ * button / img，破坏 UDASH 现有 UI），但 Langfuse 组件确实依赖 preflight 的
+ * 一部分行为。这里把那一部分逐条重写，并全部限定在 .lf-root 内。
+ */
+
+/* 层序声明。main.tsx 已最先导入过，这里再声明一次是为了让本文件自洽
+   （重复声明同一层序是幂等的，顺序取首次声明）。 */
+@import "../layers.css";
+
+/* 设计令牌 + Tailwind v4 的 theme / utilities 两个层（不含 preflight） */
+@import "./globals.css";
+
+@layer base {
+  .lf-root {
+    margin: 0;
+    box-sizing: border-box;
+    line-height: inherit;
+    -webkit-text-size-adjust: 100%;
+    tab-size: 4;
+    font-family: var(--font-sans);
+  }
+
+  .lf-root *,
+  .lf-root *::before,
+  .lf-root *::after,
+  .lf-root *::backdrop,
+  .lf-root *::file-selector-button {
+    box-sizing: border-box;
+    /* Tailwind v4 preflight 的核心：清掉 UA 默认边框。
+       注意必须与 border-color 写在同一条规则里且放在其后，
+       否则简写会把 globals.css 里设置的边框颜色重置成 currentcolor。 */
+    border: 0 solid;
+    border-color: hsl(var(--border));
+  }
+
+  /* 表单元素：清 UA 外观、字体与颜色继承（Tailwind preflight 行为） */
+  .lf-root button,
+  .lf-root input,
+  .lf-root optgroup,
+  .lf-root select,
+  .lf-root textarea {
+    font: inherit;
+    font-feature-settings: inherit;
+    font-variation-settings: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    margin: 0;
+    padding: 0;
+    background-color: transparent;
+    background-image: none;
+    border-radius: 0;
+    opacity: 1;
+  }
+
+  .lf-root button,
+  .lf-root [type="button"],
+  .lf-root [type="reset"],
+  .lf-root [type="submit"] {
+    -webkit-appearance: button;
+    appearance: button;
+  }
+
+  .lf-root ::file-selector-button {
+    font: inherit;
+    font-feature-settings: inherit;
+    font-variation-settings: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    margin: 0;
+    padding: 0;
+    background-color: transparent;
+    background-image: none;
+    border: 0 solid;
+    border-radius: 0;
+  }
+
+  /* 标题继承字号与字重 —— Langfuse 组件全靠工具类控制标题样式，
+     依赖这条才不会退化成 UA 的大号粗体 */
+  .lf-root h1,
+  .lf-root h2,
+  .lf-root h3,
+  .lf-root h4,
+  .lf-root h5,
+  .lf-root h6 {
+    font-size: inherit;
+    font-weight: inherit;
+  }
+
+  .lf-root ul,
+  .lf-root ol,
+  .lf-root menu {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .lf-root blockquote,
+  .lf-root dl,
+  .lf-root dd,
+  .lf-root figure,
+  .lf-root p,
+  .lf-root pre {
+    margin: 0;
+  }
+
+  .lf-root hr {
+    height: 0;
+    color: inherit;
+    border-top-width: 1px;
+  }
+
+  .lf-root img,
+  .lf-root svg,
+  .lf-root video,
+  .lf-root canvas,
+  .lf-root audio,
+  .lf-root iframe,
+  .lf-root embed,
+  .lf-root object {
+    display: block;
+    vertical-align: middle;
+  }
+
+  .lf-root img,
+  .lf-root video {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .lf-root a {
+    color: inherit;
+    text-decoration: inherit;
+  }
+
+  .lf-root table {
+    text-indent: 0;
+    border-color: inherit;
+    border-collapse: collapse;
+  }
+
+  .lf-root textarea {
+    resize: vertical;
+  }
+
+  .lf-root input::placeholder,
+  .lf-root textarea::placeholder {
+    opacity: 1;
+    color: color-mix(in oklab, currentColor 50%, transparent);
+  }
+
+  .lf-root [hidden]:where(:not([hidden="until-found"])) {
+    display: none !important;
+  }
+}

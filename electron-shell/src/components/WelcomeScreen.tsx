@@ -20,11 +20,12 @@ type Props = {
   onOpenProject: (folderPath: string) => void;
   onCreateProject: () => void;
   onOpenLearn: () => void;
+  onOpenLangfuse: () => void;
   onOpenSettings: () => void;
   opening: boolean;
 };
 
-export default function WelcomeScreen({ onOpenProject, onCreateProject, onOpenLearn, onOpenSettings, opening }: Props) {
+export default function WelcomeScreen({ onOpenProject, onCreateProject, onOpenLearn, onOpenLangfuse, onOpenSettings, opening }: Props) {
   const [recentProjects, setRecentProjects] = useState<RecentProject[]>([]);
   const [windowMaximized, setWindowMaximized] = useState(false);
   const t = useT();
@@ -109,6 +110,15 @@ export default function WelcomeScreen({ onOpenProject, onCreateProject, onOpenLe
             title={t("welcome.learnDesc")}
           >
             {t("welcome.learn")}
+          </button>
+          <button
+            className="welcome-btn primary"
+            onClick={onOpenLangfuse}
+            disabled={opening}
+            style={{ background: "var(--bg-lighter)", border: "1px solid var(--border)", color: "var(--fg)" }}
+            title={t("welcome.langfuseDesc")}
+          >
+            {t("welcome.langfuse")}
           </button>
           <button
             className="welcome-btn secondary"
