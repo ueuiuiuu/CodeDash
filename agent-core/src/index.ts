@@ -166,7 +166,7 @@ agent.setNotificationSender(notifyStream);
 // ============================================================
 
 // health
-server.on("health", async () => ({ status: "ok", version: "0.1.0" }));
+server.on("health", async () => ({ status: "ok", version: "0.2.0" }));
 
 // config/get
 server.on("config/get", async () => config);

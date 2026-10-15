@@ -202,7 +202,7 @@ export class LlmClient {
   #headers(): Record<string, string> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
-      "User-Agent": "UDash/0.1.0",
+      "User-Agent": "UDash/0.2.0",
       Authorization: `Bearer ${this.#effectiveCfg.apiKey}`,
     };
     return headers;

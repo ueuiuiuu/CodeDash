@@ -1,6 +1,6 @@
 {
   "name": "udash-agent-core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "UDash Agent Core — headless AI agent engine with non-blocking memory indexing",
   "private": true,
   "type": "module",

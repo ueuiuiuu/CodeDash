@@ -1509,7 +1509,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
             <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 16 }}>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <span style={{ fontWeight: 600, minWidth: 80 }}>{t("about.version")}</span>
-                <span>0.1.0</span>
+                <span>0.2.0</span>
               </div>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <span style={{ fontWeight: 600, minWidth: 80 }}>GitHub</span>
