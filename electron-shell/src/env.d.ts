@@ -191,10 +191,15 @@ interface UDashAPI {
   langfuseRunsDelete(id: string): Promise<boolean>;
   /** 重跑：克隆一次执行，parent_run_id 指向原任务 */
   langfuseRunsRerun(id: string): Promise<import("./store/langfuse-types").Run | null>;
+  /** 未归类的执行有多少条（会话集列表里「未归类」分组的计数） */
+  langfuseRunsCountUnassigned(): Promise<number>;
   /** 执行一个任务：驱动 agent-core 跑一轮对话。立即返回，进度通过通知推送 */
   langfuseRunsExecute(payload: Record<string, unknown>): Promise<{ started: boolean; reason?: string }>;
-  /** 串行执行队列里所有待执行任务。立即返回，实际执行在后台 */
-  langfuseRunsExecuteQueue(payload?: Record<string, unknown>): Promise<{
+  /** 串行执行会话集里待执行的会话。立即返回，实际执行在后台 */
+  langfuseRunsExecuteQueue(payload: {
+    sessionSetId: string;
+    limit?: number;
+  }): Promise<{
     started: boolean;
     reason?: string;
     processed: number;
@@ -202,6 +207,100 @@ interface UDashAPI {
   }>;
   /** 监听任务状态变化（执行过程中持续推送） */
   onLangfuseRunChanged(callback: (payload: { runId: string }) => void): () => void;
+
+  // ---- 会话集（把数据集跑一遍的结果快照） ----
+  langfuseSessionSetsList(): Promise<
+    import("./store/langfuse-types").SessionSetWithCounts[]
+  >;
+  /** sessionSetId 可以是 UNASSIGNED_SET_ID（未归类这个虚拟分组） */
+  langfuseSessionSetsGet(
+    sessionSetId: string,
+  ): Promise<import("./store/langfuse-types").SessionSetDetail | null>;
+  langfuseSessionSetsCreate(
+    input: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").SessionSet>;
+  langfuseSessionSetsUpdate(
+    id: string,
+    patch: Record<string, unknown>,
+  ): Promise<import("./store/langfuse-types").SessionSet | null>;
+  langfuseSessionSetsDelete(id: string): Promise<boolean>;
+  /** 把若干条执行归入会话集；sessionSetId 传 null 表示移出（回到未归类） */
+  langfuseSessionSetsAssign(payload: {
+    runIds: string[];
+    sessionSetId: string | null;
+  }): Promise<{ moved: number }>;
+  /** 从数据集跑出一个会话集：每个条目的 input 变成一个会话，然后立刻整集跑起来 */
+  langfuseSessionSetsCreateFromDataset(payload: {
+    datasetId: string;
+    name: string;
+    description?: string | null;
+    workspaceRoot?: string | null;
+    autoContinue?: import("./store/langfuse-types").AutoContinueOptions | null;
+    /** 工具白名单（RBAC 角色的 toolNames）；不传 = 全量工具 */
+    allowedTools?: string[] | null;
+    limit?: number;
+  }): Promise<import("./store/langfuse-types").CreateFromDatasetResult>;
+  /** 重跑集里失败的会话（先重置状态再排队） */
+  langfuseSessionSetsRerunFailed(payload: {
+    sessionSetId: string;
+    limit?: number;
+  }): Promise<import("./store/langfuse-types").RerunFailedResult>;
+  /** 每个数据集被跑成了多少组会话集 */
+  langfuseSessionSetsCountsByDataset(): Promise<Record<string, number>>;
+
+  // ---- 提示词版本库（槽位目录在渲染层的 PROMPT_DEFS 里） ----
+  langfusePromptsList(slot?: string): Promise<import("./store/langfuse-types").PromptVersion[]>;
+  langfusePromptsCreate(payload: {
+    slot: string;
+    name: string;
+    content: string;
+    note?: string | null;
+  }): Promise<import("./store/langfuse-types").PromptVersion>;
+  langfusePromptsUpdate(
+    id: string,
+    patch: { name?: string; content?: string; note?: string | null },
+  ): Promise<import("./store/langfuse-types").PromptVersion | null>;
+  langfusePromptsDelete(id: string): Promise<boolean>;
+  /** target: console=控制台用哪版 / udash=推给 UDash 哪版（同槽位互斥） */
+  langfusePromptsSetActive(
+    id: string,
+    target: "console" | "udash",
+    active: boolean,
+  ): Promise<import("./store/langfuse-types").PromptVersion | null>;
+  /** 控制台当前激活的全部覆盖（slot → 文本） */
+  langfusePromptsConsoleOverrides(): Promise<Record<string, string>>;
+  /** 可导入的 UDash 会话（跨项目） */
+  langfuseUdashSessionsList(): Promise<
+    import("./store/langfuse-types").UdashSessionSummary[]
+  >;
+  /** 导入会话到会话集（不给 sessionSetId 就先新建一个集），同时重建追踪数据 */
+  langfuseSessionSetsImport(payload: {
+    sessionSetId?: string | null;
+    name?: string | null;
+    description?: string | null;
+    workspaceRoot?: string | null;
+    sessions: Array<{ sessionId: string; workspaceRoot?: string | null }>;
+  }): Promise<import("./store/langfuse-types").ImportSessionsResult>;
+
+  // ---- 评测记录 ----
+  langfuseEvaluationsCreate(payload: {
+    sessionSetId: string;
+    name: string;
+    evaluatorIds: string[];
+    scope?: import("./store/langfuse-types").EvalScope;
+    connectionOverride?: { baseUrl?: string; apiKey?: string; model?: string } | null;
+    temperature?: number;
+    maxTokens?: number;
+  }): Promise<import("./store/langfuse-types").EvaluationRunResult>;
+  langfuseEvaluationsList(opts?: {
+    sessionSetId?: string | null;
+    limit?: number;
+  }): Promise<import("./store/langfuse-types").EvaluationRecord[]>;
+  langfuseEvaluationsGet(payload: {
+    evaluationId: string;
+    evaluatorId?: string | null;
+  }): Promise<import("./store/langfuse-types").EvaluationDetail>;
+  langfuseEvaluationsDelete(id: string): Promise<boolean>;
 
   langfuseScoresList(opts?: Record<string, unknown>): Promise<import("./store/langfuse-types").Score[]>;
   langfuseScoresAggregate(

@@ -255,3 +255,42 @@ export function toLangfuseScore(
   // CORRECTION 与其它未知类型不参与树的分数徽章展示
   return null;
 }
+
+// ============================================================
+// 数据集条目：输入 ⇄ 文本
+// ============================================================
+
+/**
+ * 把条目的 `input` 解析成"按轮次的输入列表"。
+ *
+ * 与主进程 `langfuse-db.ts` 的 `itemInputTurns` 是同一套规则（两边各一份，
+ * 因为渲染层不能 import 主进程代码）。三种历史形态都要能读：
+ *   1. `{"turns": ["第一轮", "第二轮"]}` —— 编辑器现在的写法
+ *   2. `"一句话"`                        —— 早期把整段输入当字符串存
+ *   3. 其它任意 JSON                     —— 当结构化参数用，序列化成一整轮
+ */
+export function itemInputTurns(rawInput: string | null | undefined): string[] {
+  const text = String(rawInput ?? "").trim();
+  if (!text) return [];
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    // 不是 JSON 就当作一整轮纯文本（直接粘一段话进来是最常见的用法）
+    return [text];
+  }
+  const asTurns = (v: unknown): string[] | null =>
+    Array.isArray(v) ? v.map((x) => String(x ?? "")).filter((s) => s.trim()) : null;
+
+  if (typeof value === "string") return value.trim() ? [value] : [];
+  if (Array.isArray(value)) return asTurns(value) ?? [];
+  if (value && typeof value === "object" && "turns" in (value as Record<string, unknown>)) {
+    return asTurns((value as { turns: unknown }).turns) ?? [];
+  }
+  return [JSON.stringify(value, null, 2)];
+}
+
+/** 条目 `input` 的规范写法：多轮文本统一成 `{"turns": [...]}` */
+export function buildItemInput(turns: string[]): { turns: string[] } {
+  return { turns: turns.map((t) => t ?? "").filter((t) => t.trim()) };
+}

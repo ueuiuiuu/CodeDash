@@ -60,6 +60,8 @@ type Props = {
   onToggleSessions: () => void;
   onToggleSettings: () => void;
   onToggleRecentProjects: () => void;
+  /** 进 Langfuse 控制台（全局单例项目） */
+  onOpenLangfuse?: () => void;
   onCreateProject: () => void;
   onWindowMinimize: () => void;
   onWindowMaximize: () => void;
@@ -106,6 +108,7 @@ export default function CleanLayout(props: Props) {
     onToggleSessions,
     onToggleFileMenu,
     onToggleRecentProjects,
+    onOpenLangfuse,
     onToggleSettings,
     onCreateProject,
     onWindowMinimize,
@@ -248,6 +251,11 @@ export default function CleanLayout(props: Props) {
           >
             面板
           </button>
+          {onOpenLangfuse ? (
+            <button className="tb-btn" onClick={onOpenLangfuse} title="打开 Langfuse 控制台">
+              Langfuse
+            </button>
+          ) : null}
           <span className="win-ctrl-sep" />
             <button className="win-ctrl-btn" onClick={onWindowMinimize} title="Minimize">
               <svg width="11" height="11" viewBox="0 0 11 11"><rect x="1" y="5" width="9" height="1" fill="currentColor"/></svg>

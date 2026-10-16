@@ -62,6 +62,7 @@ import {
   recordWriteTodoTool,
 } from "./tools/builtins/record-write.js";
 import { askUserTool } from "./tools/builtins/ask-user.js";
+import { langfuseTools } from "./tools/builtins/langfuse-tools.js";
 import { getPlanPath, readPlanFile, parsePlanFile, isPlanContent, savePlanFile } from "./plan/plan-file.js";
 import { loadTodos } from "./plan/todo-manager.js";
 import { loadChain, saveChain, addTasks, deleteTask, advance, currentTask, hasPending, chainSummary, clearChain } from "./plan/chain-manager.js";
@@ -148,6 +149,10 @@ agent.registerTools([
   recordWriteTodoTool,
   // 交互式提问（选择卡片）：所有模式通用，study 模式下用于出题前确认题型/题量/要求
   askUserTool,
+
+  // Langfuse 助手工具：全局注册，但只在 mode === "langfuse" 时暴露给模型
+  // （过滤在 main-agent 的 LANGFUSE_TOOLS，见 #buildSystemPrompt 与 runTurn 两处）
+  ...langfuseTools,
 ]);
 
 let workspaceRoot = process.cwd();
@@ -298,7 +303,8 @@ server.on("session/history", async (params) => {
   const p = params as { sessionId: string } | null;
   if (!p?.sessionId) return { error: "sessionId required" };
   const result = agent.getSessionHistory(p.sessionId);
-  return { history: result.history, ctxTokens: result.ctxTokens };
+  // turns 是原始轮次（一轮一条 trace 的重建要用），history 是扁平消息（渲染层回放用）
+  return { history: result.history, turns: result.turns, ctxTokens: result.ctxTokens };
 });
 
 // session/fork — Fork 会话到指定 turn，创建新分支
@@ -358,8 +364,10 @@ server.on("agent/chat", async (params) => {
     message: string;
     sessionId?: string;
     workspaceRoot?: string;
-    mode?: "agent" | "plan" | "study";
+    mode?: "agent" | "plan" | "study" | "langfuse";
     allowedTools?: string[];
+    /** 这一次调用专用的提示词覆盖（Langfuse 控制台激活的版本），不写全局配置 */
+    promptOverrides?: Record<string, string>;
   } | null;
   if (!p?.message) {
     return { error: "message is required" };
@@ -429,6 +437,7 @@ server.on("agent/chat", async (params) => {
       systemPrompt,
       p.mode,    // mode: "agent" | "plan" | "study"
       p.allowedTools, // RBAC tool filter
+      p.promptOverrides, // 调用方专用的提示词覆盖（Langfuse 控制台激活的版本）
     );
 
     return {

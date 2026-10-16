@@ -375,14 +375,17 @@ const enUS: LangPack = {
     "welcome.learning": "Preparing...",
 
     // ---- Langfuse singleton project ----
+    "langfuse.nav.agent": "Assistant",
     "langfuse.nav.datasets": "Datasets",
     "langfuse.nav.evaluators": "Evaluators",
     "langfuse.nav.rules": "Rules",
-    "langfuse.nav.runs": "Tasks",
+    "langfuse.nav.sessionSets": "Session sets",
+    "langfuse.nav.prompts": "Prompts",
     "langfuse.nav.scores": "Scores",
     "langfuse.nav.traces": "Traces",
     "langfuse.nav.settings": "Settings",
     "langfuse.exit": "Exit",
+    "langfuse.backToProject": "← Back to {name}",
     "langfuse.loading": "Loading...",
     "langfuse.empty": "No data yet",
     "langfuse.error": "Something went wrong",

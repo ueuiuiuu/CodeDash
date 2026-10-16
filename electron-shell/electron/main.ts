@@ -1751,6 +1751,39 @@ function ensureLangfuseReady(): { root: string; db: LangfuseDb; exportDir: strin
   return { root, db: langfuseDbInstance, exportDir };
 }
 
+/**
+ * 「未归类」这个虚拟分组在 IPC 里用的哨兵 id。
+ * 它不是真实存在的会话集 —— 未归类指的是"会话集上线之前跑出来的执行"，
+ * 用哨兵是为了让面板侧只维护一个"当前选中的集 id"状态。
+ */
+const UNASSIGNED_SET_ID = "__unassigned__";
+
+/**
+ * 从会话历史里取首条用户消息，用作导入成员的名字。
+ *
+ * 会话历史是**扁平**的消息数组（role/content/tool_calls/timestamp），
+ * 没有标题字段。用首条用户消息当标签，比"会话 ab12cd34"有用得多。
+ * 内容可能是纯文本，也可能是多模态分块数组（带截图的消息），两种都要能取。
+ */
+function firstUserMessageOf(history: unknown): string | null {
+  if (!Array.isArray(history)) return null;
+  for (const item of history) {
+    const m = item as { role?: unknown; content?: unknown } | null;
+    if (m?.role !== "user") continue;
+    const text =
+      typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? (m.content as Array<{ type?: string; text?: string }>)
+              .filter((p) => p?.type === "text")
+              .map((p) => p.text ?? "")
+              .join("\n")
+          : "";
+    if (text.trim()) return text.trim().slice(0, 200);
+  }
+  return null;
+}
+
 /** 注册 Langfuse 相关的 IPC handler（渲染进程调用） */
 function registerLangfuseIpc(): void {
   const handle = (channel: string, fn: (db: LangfuseDb, ...args: any[]) => unknown) => {
@@ -1880,6 +1913,11 @@ function registerLangfuseIpc(): void {
   );
   handle("langfuse:runs:delete", (db, id: string) => langfuseRepo.deleteRun(db, id));
   handle("langfuse:runs:rerun", (db, id: string) => langfuseRepo.rerunRun(db, id));
+  // 列表页只要一个数字，不必把行都拉回渲染进程
+  ipcMain.handle("langfuse:runs:countUnassigned", async () => {
+    const { db } = ensureLangfuseReady();
+    return langfuseRepo.countUnassignedRuns(db);
+  });
 
   // --- 评分 ---
   handle("langfuse:scores:list", (db, opts: object) => langfuseRepo.listScores(db, opts));
@@ -2142,6 +2180,9 @@ function registerLangfuseIpc(): void {
         ? langfuseRepo.getRun(db, payload.reuseRunId)!
         : langfuseRepo.createRun(db, {
             kind: payload.datasetId ? "DATASET" : "EVAL",
+            // 单会话/单轮评测也会出现在「评测记录」列表里，所以也给它一个名字
+            // （来自 label），否则一列"（未命名）"没人分得清是哪次。
+            name: payload.label ?? null,
             workspaceRoot: payload.workspaceRoot ?? null,
             sessionId: payload.sessionId ?? null,
             datasetId: payload.datasetId ?? null,
@@ -2203,20 +2244,57 @@ function registerLangfuseIpc(): void {
    * 这个会话时**回退到 agent-core 的会话历史** —— 否则 UDASH 里那些在
    * 追踪采集上线之前就存在的对话将完全无法评测，用户会以为功能坏了。
    */
+  /**
+   * 给这个会话的评测对象补上数据集的期望输出。
+   *
+   * 会话集是"把数据集的输入跑一遍"，所以每个会话都记得自己来自哪条条目
+   * （runs.dataset_item_id）。有了这层精确对应，"与期望输出比对"这类评测才有依据 ——
+   * 否则评测对象上这个字段永远是空的，LLM 型评测器里引用它的变量会被渲染成空字符串，
+   * 判出来的分看着像真的、其实是错的。
+   *
+   * 挂在**每个**对象上（包括 turn 粒度）：留空比给错值更糟。但要判断"这次对话整体
+   * 达标了吗"，应该用 scope="session" —— 早期轮次相对最终期望本来就是没达成的。
+   */
+  const attachExpectedOutput = (
+    db: LangfuseDb,
+    sessionId: string,
+    targets: langfuseEval.EvalTarget[],
+  ): langfuseEval.EvalTarget[] => {
+    if (targets.length === 0) return targets;
+    const run = langfuseRepo
+      .listRuns(db, { sessionId, kind: "SESSION", limit: 50 })
+      .find((r) => r.dataset_item_id);
+    if (!run?.dataset_item_id) return targets;
+    const item = langfuseRepo.getDatasetItem(db, run.dataset_item_id);
+    if (!item) return targets;
+    const expected = langfuseRepo.json.parse<unknown>(item.expected_output, null);
+    if (expected === null || expected === undefined) return targets;
+    return targets.map((t) => ({ ...t, expectedOutput: expected }));
+  };
+
   const buildTargetsForSession = async (
     db: LangfuseDb,
     sessionId: string,
-    scope: "turn" | "generation" | "both",
+    scope: langfuseEval.EvalScope,
   ): Promise<{ targets: langfuseEval.EvalTarget[]; source: "trace" | "history" | "none" }> => {
     const fromTraces = langfuseEval.buildTargetsFromSession(db, sessionId, scope);
-    if (fromTraces.length > 0) return { targets: fromTraces, source: "trace" };
+    if (fromTraces.length > 0) {
+      return { targets: attachExpectedOutput(db, sessionId, fromTraces), source: "trace" };
+    }
 
     const bridge = agentBridge;
     if (!bridge) return { targets: [], source: "none" };
     try {
-      const res = (await bridge.request("session/history", { sessionId })) as { history?: unknown };
-      const fromHistory = langfuseEval.buildTargetsFromHistory(res?.history ?? [], scope);
-      return { targets: fromHistory, source: fromHistory.length > 0 ? "history" : "none" };
+      const res = (await bridge.request("session/history", { sessionId })) as {
+        history?: unknown;
+        turns?: unknown;
+      };
+      // 会话历史是扁平消息，而"轮"的粒度要 turns；老版本不返回 turns 时退回 history
+      const fromHistory = langfuseEval.buildTargetsFromHistory(res?.turns ?? res?.history ?? [], scope);
+      return {
+        targets: attachExpectedOutput(db, sessionId, fromHistory),
+        source: fromHistory.length > 0 ? "history" : "none",
+      };
     } catch {
       return { targets: [], source: "none" };
     }
@@ -2230,7 +2308,7 @@ function registerLangfuseIpc(): void {
       payload: {
         sessionId: string;
         evaluatorIds: string[];
-        scope?: "turn" | "generation" | "both";
+        scope?: langfuseEval.EvalScope;
         ruleId?: string | null;
         reuseRunId?: string | null;
         connectionOverride?: { baseUrl?: string; apiKey?: string; model?: string } | null;
@@ -2423,7 +2501,7 @@ function registerLangfuseIpc(): void {
   const executeRunInBackground = async (
     db: LangfuseDb,
     runId: string,
-    options: { autoContinue?: AutoContinueOptions | null; evaluateAfter?: { evaluatorIds: string[]; scope?: "turn" | "generation" | "both" } | null },
+    options: { autoContinue?: AutoContinueOptions | null; evaluateAfter?: { evaluatorIds: string[]; scope?: langfuseEval.EvalScope } | null },
   ): Promise<void> => {
     if (runningRunIds.has(runId)) return;
     const run = langfuseRepo.getRun(db, runId);
@@ -2444,7 +2522,28 @@ function registerLangfuseIpc(): void {
     runningRunIds.add(runId);
     const workspaceRoot = run.workspace_root || getLangfuseRoot();
     const auto = options.autoContinue;
-    const maxTurns = auto?.enabled ? Math.max(1, auto.maxIterations ?? 4) + 1 : 1;
+
+    /**
+     * 预设的多轮输入（数据集条目带过来的）。
+     *
+     * 一次会话可以有**多轮输入**：先把第一轮发给 Agent，它答完再发第二轮 ——
+     * 和 UDash 的 Chain 是一个意思。这些轮次由用户写好、按顺序发，**不经过裁判**；
+     * 全部发完（且开了自动推进）之后才交给裁判决定是否继续。
+     * 没有预设轮次时退化成"单条提示词"，与以前的行为一致。
+     */
+    const runConfig = langfuseRepo.json.parse<Record<string, unknown>>(run.config_json, {}) ?? {};
+    const presetTurns = Array.isArray(runConfig.presetTurns)
+      ? (runConfig.presetTurns as unknown[]).map((t) => String(t ?? "")).filter((t) => t.trim())
+      : [];
+    const effectivePresets = presetTurns.length > 0 ? presetTurns : [run.prompt];
+    /** 裁判要判断的"总目标"：多轮时把每一轮都列出来，别只给第一轮 */
+    const goalText =
+      effectivePresets.length > 1
+        ? effectivePresets.map((t, i) => `第 ${i + 1} 轮：${t}`).join("\n")
+        : run.prompt;
+
+    const autoIterations = auto?.enabled ? Math.max(1, auto.maxIterations ?? 4) : 0;
+    const maxTurns = effectivePresets.length + autoIterations;
     const deadline = Date.now() + (auto?.timeoutMs ?? 20 * 60_000);
 
     langfuseRepo.updateRun(db, runId, {
@@ -2453,9 +2552,19 @@ function registerLangfuseIpc(): void {
       error: null,
       // 记下这次的执行参数，便于事后解释"为什么跑了这么多轮"
       config: {
-        ...langfuseRepo.json.parse<Record<string, unknown>>(run.config_json, {}),
+        ...runConfig,
         progress: [],
-        autoContinue: auto?.enabled ? { maxIterations: maxTurns - 1, timeoutMs: auto.timeoutMs ?? 20 * 60_000, judgeModel: auto.judgeModel ?? null, criteria: auto.criteria ?? null } : null,
+        presetTurns: effectivePresets,
+        // 记下这次跑的时候生效的"渠道"参数，便于事后解释"为什么它的表现和别组不一样"
+        promptOverrideSlots: Object.keys(langfuseRepo.activeConsolePromptOverrides(db)),
+        autoContinue: auto?.enabled
+          ? {
+              maxIterations: autoIterations,
+              timeoutMs: auto.timeoutMs ?? 20 * 60_000,
+              judgeModel: auto.judgeModel ?? null,
+              criteria: auto.criteria ?? null,
+            }
+          : null,
       },
     });
     notifyRunChanged(runId);
@@ -2469,8 +2578,27 @@ function registerLangfuseIpc(): void {
       if (sessionId) langfuseRepo.updateRun(db, runId, { sessionId });
       notifyRunChanged(runId);
 
-      let currentMessage = run.prompt;
-      let stoppedReason = "单轮执行完成";
+      let currentMessage = effectivePresets[0];
+      let stoppedReason =
+        effectivePresets.length > 1 ? "预设的多轮输入已全部执行完成" : "单轮执行完成";
+
+      /**
+       * 「接上 UDash 的渠道」这一步的具体落点：
+       *
+       *   - 提示词：控制台里激活的版本按调用传给 agent-core（不改全局设置），
+       *     没激活任何版本时它就是空对象，行为与以前完全一致；
+       *   - 工具面：会话集/会话上如果指定了 RBAC 角色，把它的工具白名单传下去，
+       *     这样"只读角色跑一批"这种配置才真的生效（不传 = 全量工具）。
+       *
+       * 其余（模型、权限模式、设置页里的提示词、MCP 插件）本来就走同一份全局配置，
+       * 不需要在这里传：它就是 UDash 那个 Agent，只是换了个会话和入口。
+       */
+      const consolePromptOverrides = langfuseRepo.activeConsolePromptOverrides(db);
+      const promptOverridesArg =
+        Object.keys(consolePromptOverrides).length > 0 ? consolePromptOverrides : undefined;
+      const allowedTools = Array.isArray(runConfig.allowedTools)
+        ? (runConfig.allowedTools as unknown[]).map(String)
+        : undefined;
 
       for (let turn = 1; turn <= maxTurns; turn++) {
         if (Date.now() > deadline) {
@@ -2478,11 +2606,17 @@ function registerLangfuseIpc(): void {
           break;
         }
 
+        // 前 N 轮是用户预设的输入，之后才是裁判写的下一条指令
+        const isPresetTurn = turn <= effectivePresets.length;
+        const messageForThisTurn = isPresetTurn ? effectivePresets[turn - 1] : currentMessage;
+
         const turnStartedAt = Date.now();
         await bridge.request("agent/chat", {
-          message: currentMessage,
+          message: messageForThisTurn,
           sessionId: sessionId ?? undefined,
           workspaceRoot,
+          promptOverrides: promptOverridesArg,
+          allowedTools,
         });
 
         // 取这一轮的产出：优先用追踪数据（结构完整），没有则回退到会话历史
@@ -2498,16 +2632,20 @@ function registerLangfuseIpc(): void {
         } catch {
           turnOutput = "";
         }
-        iterations.push({ message: currentMessage, output: turnOutput });
+        iterations.push({ message: messageForThisTurn, output: turnOutput });
         appendRunProgress(db, runId, {
           turn,
-          message: currentMessage,
+          preset: isPresetTurn,
+          message: messageForThisTurn,
           output: turnOutput,
           elapsedMs: Date.now() - turnStartedAt,
         });
         notifyRunChanged(runId);
 
-        // 单轮模式：跑完就走
+        // 还有预设轮次要发：直接进下一轮，不劳烦裁判
+        if (isPresetTurn && turn < effectivePresets.length) continue;
+
+        // 没开自动推进：预设发完就结束
         if (!auto?.enabled) break;
 
         // 最后一轮不再判定（没有下一轮可发了），但要在进度里说明原因
@@ -2525,7 +2663,7 @@ function registerLangfuseIpc(): void {
           judge = await judgeTaskProgress(
             { ...connection, ...(auto.judgeModel ? { model: auto.judgeModel } : {}) },
             {
-              goal: run.prompt,
+              goal: goalText,
               criteria: auto.criteria ?? null,
               iterations,
               turnsUsed: turn,
@@ -2635,7 +2773,7 @@ function registerLangfuseIpc(): void {
       payload: {
         runId: string;
         autoContinue?: AutoContinueOptions | null;
-        evaluateAfter?: { evaluatorIds: string[]; scope?: "turn" | "generation" | "both" } | null;
+        evaluateAfter?: { evaluatorIds: string[]; scope?: langfuseEval.EvalScope } | null;
       },
     ) => {
       const { db } = ensureLangfuseReady();
@@ -2651,25 +2789,40 @@ function registerLangfuseIpc(): void {
   );
 
   /**
-   * 串行执行队列里所有待执行任务。
+   * 把某个会话集里待执行的会话按顺序跑掉（后台执行，立即返回）。
    *
-   * 也做成后台：它可能连续跑很多个任务。返回时只说明"已开始，处理了多少个"，
-   * 每个任务的实际状态由面板通过通知刷新。
+   * 抽成函数是因为三个入口都要用它：从数据集建集后立刻跑、重跑失败的会话、
+   * 以及助手工具。三处各写一遍的话，迟早会出现"面板里跑得了、助手调不动"这种偏差。
+   *
+   * 每个会话的实际状态由面板通过通知刷新（一次跑十几个可能要好几分钟）。
    */
-  ipcMain.handle("langfuse:runs:executeQueue", async (_event, payload: { limit?: number } | undefined) => {
-    const { db } = ensureLangfuseReady();
-    if (queueLoopRunning) return { started: false, reason: "队列已在执行中", processed: 0, results: [] };
+  const runCaseQueue = (
+    db: LangfuseDb,
+    opts: { sessionSetId: string; limit?: number },
+  ): {
+    started: boolean;
+    reason?: string;
+    processed: number;
+    results: Array<{ runId: string; sessionId: string | null; status: string; error?: string }>;
+  } => {
+    if (queueLoopRunning) {
+      return { started: false, reason: "队列已在执行中（同一时间只跑一个队列）", processed: 0, results: [] };
+    }
+    const limit = opts.limit && opts.limit > 0 ? opts.limit : 50;
+    const claimed: Array<{
+      runId: string;
+      autoContinue: AutoContinueOptions | null;
+      evaluateAfter: { evaluatorIds: string[]; scope?: langfuseEval.EvalScope } | null;
+    }> = [];
 
-    const limit = payload?.limit && payload.limit > 0 ? payload.limit : 20;
-    const claimed: Array<{ runId: string; autoContinue: AutoContinueOptions | null; evaluateAfter: { evaluatorIds: string[]; scope?: "turn" | "generation" | "both" } | null }> = [];
-
-    // 先把要跑的任务全部 claim 下来（置为 RUNNING），避免执行过程中被别的入口再次选中
+    // 先把要跑的会话全部 claim 下来（置为 RUNNING），避免执行过程中被别的入口再次选中。
+    // 按会话集收窄：不收窄会把别的集里排队的会话也一起领走。
     for (let i = 0; i < limit; i++) {
-      const next = langfuseRepo.claimNextPendingRun(db);
+      const next = langfuseRepo.claimNextPendingRun(db, { sessionSetId: opts.sessionSetId });
       if (!next) break;
       const cfg = langfuseRepo.json.parse<{
         autoContinue?: AutoContinueOptions | null;
-        evaluateAfter?: { evaluatorIds: string[]; scope?: "turn" | "generation" | "both" } | null;
+        evaluateAfter?: { evaluatorIds: string[]; scope?: langfuseEval.EvalScope } | null;
       } | null>(next.config_json, null);
       claimed.push({
         runId: next.id,
@@ -2678,7 +2831,9 @@ function registerLangfuseIpc(): void {
       });
     }
 
-    if (claimed.length === 0) return { started: false, reason: "队列里没有待执行的任务", processed: 0, results: [] };
+    if (claimed.length === 0) {
+      return { started: false, reason: "这个会话集里没有待执行的会话", processed: 0, results: [] };
+    }
 
     queueLoopRunning = true;
     void (async () => {
@@ -2699,7 +2854,32 @@ function registerLangfuseIpc(): void {
       processed: claimed.length,
       results: claimed.map((c) => ({ runId: c.runId, sessionId: null, status: "RUNNING" })),
     };
-  });
+  };
+
+  ipcMain.handle(
+    "langfuse:runs:executeQueue",
+    async (_event, payload: { sessionSetId: string; limit?: number }) => {
+      const { db } = ensureLangfuseReady();
+      const sessionSetId = String(payload?.sessionSetId ?? "");
+      if (!sessionSetId) throw new Error("必须指定会话集");
+      return runCaseQueue(db, { sessionSetId, limit: payload?.limit });
+    },
+  );
+
+  /** 重跑集里失败的会话：先重置状态再排队（队列只领 PENDING，见 DB 层注释） */
+  ipcMain.handle(
+    "langfuse:sessionSets:rerunFailed",
+    async (_event, payload: { sessionSetId: string; limit?: number }) => {
+      const { db } = ensureLangfuseReady();
+      const sessionSetId = String(payload?.sessionSetId ?? "");
+      if (!sessionSetId) throw new Error("必须指定会话集");
+      const reset = langfuseRepo.resetFailedRunsToPending(db, sessionSetId);
+      if (reset === 0) {
+        return { reset: 0, started: false, reason: "这个会话集里没有失败的会话" };
+      }
+      return { reset, ...runCaseQueue(db, { sessionSetId, limit: payload?.limit }) };
+    },
+  );
 
   // --- 追踪补建 ---
   //
@@ -2713,8 +2893,17 @@ function registerLangfuseIpc(): void {
 
     const bridge = agentBridge;
     if (!bridge) throw new Error("agent-core 未启动，无法读取会话记录");
-    const res = (await bridge.request("session/history", { sessionId })) as { history?: unknown };
-    const records = langfuseBackfill.buildBackfillRecords(res?.history ?? [], sessionId, root);
+    const res = (await bridge.request("session/history", { sessionId })) as {
+      history?: unknown;
+      turns?: unknown;
+    };
+    // 追踪重建要的是"轮"这个粒度（一轮一条 trace），所以优先用 turns；
+    // history 是扁平消息、拆不出轮边界，只在拿不到 turns 时兜底。
+    const records = langfuseBackfill.buildBackfillRecords(
+      res?.turns ?? res?.history ?? [],
+      sessionId,
+      root,
+    );
 
     if (records.traces.length === 0) {
       return {
@@ -2739,6 +2928,405 @@ function registerLangfuseIpc(): void {
     };
   });
 
+  // --- Langfuse 助手：统一 host RPC ---
+  //
+  // 助手的所有工具都转成 `langfuse/agent/op` 这一个 RPC，用 op 名区分。
+  // 为什么用一个通道而不是十几个：这些操作共享同一批依赖（DB、评测引擎、
+  // 任务执行器），拆成多条通道只会在主进程里复制同样的前置检查。用 op 分发
+  // 之后，新增一个助手能力只需要在 switch 里加一个分支 + 在 agent-core 侧加一个工具。
+  //
+  // 放在 registerLangfuseIpc 里是因为它要用到上面定义的任务执行器与评测入口
+  // （它们依赖 ensureLangfuseReady 的返回值，无法在模块作用域构造）。
+  // 用模块级的 agentBridge 注册 —— 它由 whenReady 在调用本函数之前就绪。
+  const MAX_TEXT = 6000;
+  const clip = (s: string, max = MAX_TEXT): string =>
+    s.length <= max ? s : s.slice(0, max) + `\n…（已截断，共 ${s.length} 字符）`;
+
+  const jsonBrief = (raw: string | null, max = 300): string => {
+    const v = langfuseRepo.json.parse<unknown>(raw, null);
+    if (v === null || v === undefined) return "（空）";
+    const s = typeof v === "string" ? v : JSON.stringify(v);
+    return s.length <= max ? s : s.slice(0, max) + "…";
+  };
+
+  const agentOps: Record<string, (db: LangfuseDb, params: any) => Promise<string> | string> = {
+    overview: (db) => {
+      const datasets = langfuseRepo.listDatasets(db);
+      const evaluators = langfuseRepo.listEvaluatorsWithLatest(db);
+      const rules = langfuseRepo.listEvaluationRules(db);
+      const runs = langfuseRepo.listRuns(db, { limit: 1000 });
+      const sessions = langfuseRepo.listTraceSessions(db, { limit: 1000 });
+      const scores = langfuseRepo.listScores(db, { limit: 10000 });
+      const evaluations = langfuseRepo.listEvaluations(db, { limit: 500 });
+      const cfg = langfuseRepo.getEvalModelConfig(db);
+      const sessionSets = langfuseRepo.listSessionSets(db);
+      const unassigned = langfuseRepo.listUnassignedRuns(db).length;
+      // 只数会话集里的"会话"（kind=SESSION）：评测批次也是 runs 行，
+      // 混进来会让"有几个会话"这个数字莫名其妙地偏大。
+      const members = runs.filter((r) => r.kind === "SESSION");
+      const byStatus = members.reduce<Record<string, number>>((acc, r) => {
+        acc[r.status] = (acc[r.status] ?? 0) + 1;
+        return acc;
+      }, {});
+      return [
+        `数据集 ${datasets.length} 个，共 ${datasets.reduce((n, d) => n + Number((d as any).item_count ?? 0), 0)} 条条目`,
+        `评测器 ${evaluators.length} 个（可执行 ${evaluators.filter((e) => e.version_count > 0).length} 个），评测规则 ${rules.length} 条`,
+        `会话集 ${sessionSets.length} 个，共 ${members.length} 个会话（${Object.entries(byStatus).map(([k, v]) => `${k}=${v}`).join(" ") || "无"}）${unassigned > 0 ? `；另有未归类的历史执行 ${unassigned} 个` : ""}`,
+        `评测记录 ${evaluations.length} 条${evaluations[0] ? `（最近一条：${evaluations[0].name ?? "（未命名）"}）` : ""}`,
+        `有追踪数据的会话 ${sessions.length} 个`,
+        `评分数 ${scores.length} 条`,
+        `评测模型：${cfg?.mode === "custom" ? `自定义 ${cfg.model ?? "(未填)"}` : "跟随 UDash 的对话模型"}`,
+      ].join("\n");
+    },
+
+    list_datasets: (db) => {
+      const rows = langfuseRepo.listDatasets(db);
+      if (rows.length === 0) return "还没有数据集。";
+      return rows
+        .map((d) => `- ${d.name}（${(d as any).item_count} 条）id=${d.id}${d.description ? `\n    说明：${d.description}` : ""}`)
+        .join("\n");
+    },
+
+    create_dataset: (db, p) => {
+      const d = langfuseRepo.createDataset(db, { name: String(p.name), description: p.description ?? null });
+      return `已创建数据集「${d.name}」，id=${d.id}`;
+    },
+
+    add_dataset_items: (db, p) => {
+      const raw = Array.isArray(p.items) ? p.items : [];
+      const items = raw.map((it: any) => {
+        const turns = Array.isArray(it?.turns) ? it.turns.map(String) : null;
+        return {
+          ...it,
+          // 条目就是"一次会话的输入"，可以多轮：助手给 turns 时规范成 {"turns":[...]}；
+          // 只给 input 就原样存（读取时 itemInputTurns 会统一解析）
+          ...(turns ? { input: langfuseRepo.buildItemInput(turns) } : {}),
+        };
+      });
+      const created = langfuseRepo.createManyDatasetItems(db, String(p.datasetId), items);
+      const ds = langfuseRepo.getDataset(db, String(p.datasetId));
+      return `已往「${ds?.name ?? p.datasetId}」添加 ${created.length} 条条目，现在共 ${(
+        langfuseRepo.listDatasets(db).find((d) => d.id === p.datasetId) as any
+      )?.item_count ?? "?"} 条。这些条目会被跑成会话（一条 = 一次会话，input 里的多轮会按顺序发给 Agent）。`;
+    },
+
+    list_evaluators: (db) => {
+      const rows = langfuseRepo.listEvaluatorsWithLatest(db);
+      if (rows.length === 0) return "还没有评测器。";
+      return rows
+        .map((e) => {
+          const usable = e.version_count > 0;
+          const detail = (() => {
+            if (!e.latest) return "（没有版本，无法执行）";
+            if (e.type === "RULE") {
+              const r = langfuseRepo.json.parse<any>(e.latest.rule_config, null);
+              return r
+                ? `${r.field} ${r.op}${r.pattern ? `「${r.pattern}」` : ""} → 分数「${r.scoreName}」(${r.dataType})`
+                : "（规则配置缺失）";
+            }
+            const def = langfuseRepo.json.parse<any>(e.latest.output_definition, null);
+            return def ? `输出 ${def.dataType}` : "（输出定义缺失）";
+          })();
+          return `- ${e.name} [${e.type === "RULE" ? "规则型·不花钱" : "LLM型·会花钱"}] ${usable ? `v${e.latest?.version}` : "无版本"} ${detail}\n    id=${e.id}`;
+        })
+        .join("\n");
+    },
+
+    create_evaluator: async (db, p) => {
+      const type = p.type === "LLM_AS_JUDGE" ? "LLM_AS_JUDGE" : "RULE";
+      const ev = langfuseRepo.createEvaluator(db, {
+        name: String(p.name),
+        type,
+        description: p.description ?? null,
+      });
+      try {
+        const version = langfuseRepo.createEvaluatorVersion(db, {
+          evaluatorId: ev.id,
+          ruleConfig: type === "RULE" ? p.ruleConfig : null,
+          promptMessages: type === "LLM_AS_JUDGE" ? p.promptMessages : null,
+          outputDefinition: type === "LLM_AS_JUDGE" ? p.outputDefinition : null,
+          variableMapping: type === "LLM_AS_JUDGE" ? p.variableMapping ?? null : null,
+        });
+        return `已创建评测器「${ev.name}」(${type === "RULE" ? "规则型" : "LLM 型"}) v${version.version}，id=${ev.id}`;
+      } catch (e) {
+        // 建了评测器但版本没落库会留下一个"无法执行"的空壳，明确说出来免得用户困惑
+        throw new Error(
+          `评测器「${ev.name}」已创建（id=${ev.id}），但保存首个版本失败：${e instanceof Error ? e.message : String(e)}。` +
+            `请到控制台「评测器」页补全并保存版本。`,
+        );
+      }
+    },
+
+    list_tasks: (db, p) => {
+      const rows = langfuseRepo.listRuns(db, {
+        status: p.status || undefined,
+        kind: "SESSION",
+        limit: 30,
+      });
+      if (rows.length === 0) return "没有符合条件的会话。";
+      const setNames = new Map(langfuseRepo.listSessionSets(db).map((s) => [s.id, s.name]));
+      return rows
+        .map((r) => {
+          const cfg = langfuseRepo.json.parse<any>(r.config_json, {}) ?? {};
+          const turns = Array.isArray(cfg.progress) ? cfg.progress.filter((x: any) => x.turn).length : 0;
+          const auto = cfg.autoContinue?.enabled ? `自动推进≤${cfg.autoContinue.maxIterations ?? 4}轮` : "单轮";
+          const imported = cfg.source === "IMPORTED";
+          const setLabel = r.session_set_id
+            ? (setNames.get(r.session_set_id) ?? r.session_set_id)
+            : "未归类";
+          return [
+            `- [${r.status}] ${(r.prompt ?? "").slice(0, 60) || "(导入的会话)"}`,
+            `    id=${r.id} 会话集=${setLabel} 会话=${r.session_id ?? "无"} ${
+              imported ? `导入的对话（${turns} 轮）` : auto
+            }${imported ? "" : ` 已跑${turns}轮`}`,
+            r.error ? `    结束原因：${r.error.slice(0, 200)}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n");
+        })
+        .join("\n");
+    },
+
+    create_task: (db, p) => {
+      // 目标会话集：id 优先；给了名字就按名字找，找不到就顺手建一个
+      // （"把这个跑进回归集"是助手很自然的说法，不该因为集不存在就失败）
+      let setForNewCase: string | null = p.sessionSetId ? String(p.sessionSetId) : null;
+      if (!setForNewCase && p.sessionSetName) {
+        const key = String(p.sessionSetName).trim();
+        const found = findSetByName(db, key);
+        setForNewCase = found
+          ? found.id
+          : langfuseRepo.createSessionSet(db, { name: key || "新会话集" }).id;
+      }
+      const setLabel = setForNewCase
+        ? (langfuseRepo.getSessionSet(db, setForNewCase)?.name ?? setForNewCase)
+        : "未归类";
+
+      const auto = p.autoContinue?.enabled
+        ? {
+            enabled: true,
+            maxIterations: Number(p.autoContinue.maxIterations ?? 3),
+            timeoutMs: Number(p.autoContinue.timeoutMinutes ?? 15) * 60_000,
+            judgeModel: p.autoContinue.judgeModel ?? null,
+            criteria: p.autoContinue.criteria ?? null,
+          }
+        : null;
+      const run = langfuseRepo.createRun(db, {
+        kind: "SESSION",
+        // 可以指定放进哪个会话集（给了新名字就顺手建一个）——
+        // 不指定的话这条执行会落在「未归类」里，与用户在界面上看到的分类不一致。
+        sessionSetId: setForNewCase,
+        workspaceRoot: p.workspaceRoot ?? null,
+        prompt: String(p.prompt),
+        config: {
+          autoContinue: auto,
+          evaluateAfter: p.evaluatorId
+            ? { evaluatorIds: [String(p.evaluatorId)], scope: p.scope ?? "turn" }
+            : null,
+        },
+      });
+      return [
+        `已创建会话（尚未执行），runId=${run.id}`,
+        `会话集：${setLabel}`,
+        `目标：${String(p.prompt).slice(0, 200)}`,
+        `目标目录：${p.workspaceRoot ?? "（未指定，将用 Langfuse 项目目录）"}`,
+        `模式：${auto ? `自动推进，最多额外 ${auto.maxIterations} 轮，总超时 ${auto.timeoutMs! / 60000} 分钟${auto.criteria ? `，完成标准「${auto.criteria}」` : ""}` : "单轮"}`,
+        `跑起来用 run_task(runId="${run.id}")；整集评测用 run_session_set_eval。`,
+      ].join("\n");
+    },
+
+    run_task: async (db, p) => {
+      const run = langfuseRepo.getRun(db, String(p.runId));
+      if (!run) throw new Error(`找不到任务 ${p.runId}`);
+      if (run.status === "RUNNING") throw new Error("这个任务正在执行中，不要重复启动");
+      if (runningRunIds.has(run.id)) throw new Error("这个任务正在执行中，不要重复启动");
+      const cfg = langfuseRepo.json.parse<any>(run.config_json, {}) ?? {};
+      void executeRunInBackground(db, run.id, {
+        autoContinue: cfg.autoContinue ?? null,
+        evaluateAfter: cfg.evaluateAfter ?? null,
+      });
+      return `任务 ${run.id} 已在后台开始执行。它不会立刻完成 —— 稍后用 list_tasks 看状态（RUNNING/COMPLETED/FAILED），或用 get_trace 看执行过程。`;
+    },
+
+    list_sessions: (db, p) => {
+      const rows = langfuseRepo.listTraceSessions(db, { limit: Number(p.limit ?? 30) });
+      if (rows.length === 0) {
+        return "还没有任何有追踪数据的会话。需要在 UDash 里真实跑一轮对话，或对历史会话做补建（backfill_session）。";
+      }
+      return rows
+        .map(
+          (s) =>
+            `- 会话 ${s.session_id}：${s.trace_count} 轮 / ${s.observation_count} 个观测，最近活跃 ${new Date(s.last_ts).toLocaleString()}${s.total_cost ? `，成本 $${Number(s.total_cost).toFixed(4)}` : ""}`,
+        )
+        .join("\n");
+    },
+
+    get_trace: (db, p) => {
+      const sessionId = String(p.sessionId);
+      const maxTurns = Number(p.maxTurns ?? 5);
+      const includeIO = p.includeIO !== false;
+      const traces = langfuseRepo.listTraces(db, { sessionId, limit: 200 });
+      if (traces.length === 0) {
+        return `会话 ${sessionId} 没有追踪数据。可以用 backfill_session 从会话记录重建。`;
+      }
+      // 最近的优先
+      const picked = [...traces].sort((a, b) => b.timestamp - a.timestamp).slice(0, maxTurns);
+      const blocks = picked.map((t, idx) => {
+        const obs = langfuseRepo.listObservations(db, t.id);
+        const lines: string[] = [];
+        lines.push(`### 第 ${idx + 1} 轮（按时间倒序） ${t.name ?? ""}`);
+        lines.push(`id=${t.id} 时间=${new Date(t.timestamp).toLocaleString()}`);
+        if (includeIO) {
+          lines.push(`输入：${jsonBrief(t.input, 400)}`);
+          lines.push(`输出：${jsonBrief(t.output, 800)}`);
+        }
+        const errors = obs.filter((o) => o.level === "ERROR");
+        if (errors.length > 0) {
+          lines.push(`**有 ${errors.length} 个错误**：`);
+          for (const e of errors.slice(0, 5)) {
+            lines.push(`  - ${e.name ?? e.type}：${(e.status_message ?? "").slice(0, 200)}`);
+          }
+        }
+        // 观测构成与耗时/用量
+        const byType = obs.reduce<Record<string, number>>((acc, o) => {
+          acc[o.type] = (acc[o.type] ?? 0) + 1;
+          return acc;
+        }, {});
+        lines.push(`观测构成：${Object.entries(byType).map(([k, v]) => `${k}×${v}`).join(" ")}`);
+        const gens = obs.filter((o) => o.type === "GENERATION");
+        const totalTokens = gens.reduce((n, g) => n + (g.total_usage ?? 0), 0);
+        const totalCost = gens.reduce((n, g) => n + (g.total_cost ?? 0), 0);
+        if (totalTokens || totalCost) {
+          lines.push(`模型调用 ${gens.length} 次，token ${totalTokens}，成本 $${totalCost.toFixed(4)}`);
+        }
+        const slowest = [...obs]
+          .filter((o) => o.end_time)
+          .sort((a, b) => (b.end_time! - b.start_time) - (a.end_time! - a.start_time))
+          .slice(0, 3);
+        if (slowest.length > 0) {
+          lines.push(
+            `最慢的步骤：${slowest
+              .map((o) => `${o.name ?? o.type} ${((o.end_time! - o.start_time) / 1000).toFixed(1)}s`)
+              .join("，")}`,
+          );
+        }
+        const tools = obs.filter((o) => o.type === "TOOL");
+        if (tools.length > 0) {
+          lines.push(
+            `工具调用：${tools
+              .slice(0, 10)
+              .map((o) => `${o.name ?? "?"}${o.status_message ? "(失败)" : ""}`)
+              .join("，")}`,
+          );
+        }
+        return lines.join("\n");
+      });
+      return clip(`会话 ${sessionId} 共 ${traces.length} 轮，以下是最近 ${picked.length} 轮：\n\n${blocks.join("\n\n")}`);
+    },
+
+    backfill_session: async (db, p) => {
+      const sessionId = String(p.sessionId);
+      const bridge = agentBridge;
+      if (!bridge) throw new Error("agent-core 未启动");
+      const res = (await bridge.request("session/history", { sessionId })) as {
+        history?: unknown;
+        turns?: unknown;
+      };
+      const records = langfuseBackfill.buildBackfillRecords(
+        // 同上：轮粒度优先，history 只作兜底
+        res?.turns ?? res?.history ?? [],
+        sessionId,
+        getLangfuseRoot(),
+      );
+      if (records.traces.length === 0) {
+        return `会话 ${sessionId} 里没有可重建的内容（没有用户消息也没有助手回复）。`;
+      }
+      let obs = 0;
+      for (const item of records.traces) {
+        langfuseRepo.upsertTraceWithObservations(db, item.trace, item.observations);
+        obs += item.observations.length;
+      }
+      mainWindow?.webContents.send("langfuse:trace-changed", { traceId: records.traces[0].trace.id });
+      return `已从会话记录重建 ${records.traces.length} 轮、${obs} 个观测。现在可以在追踪视图里看它了。注意重建的数据不含真实耗时与 token 用量（历史里没有记录）。`;
+    },
+
+    run_eval: async (db, p) => {
+      const sessionId = String(p.sessionId);
+      const evaluatorIds: string[] = Array.isArray(p.evaluatorIds) ? p.evaluatorIds.map(String) : [];
+      const scope = (p.scope ?? "turn") as langfuseEval.EvalScope;
+      const { targets, source } = await buildTargetsForSession(db, sessionId, scope);
+      if (targets.length === 0) {
+        throw new Error("这个会话里没有可评测的内容（既没有追踪数据，会话记录里也没有可用的输入输出）");
+      }
+      const result = await runEvaluation(db, {
+        targets,
+        evaluatorIds,
+        sessionId,
+        label: `助手发起：会话评测 ${sessionId.slice(0, 8)}`,
+        connectionOverride: null,
+      });
+      const agg = langfuseRepo.aggregateScores(db, { sessionId });
+      const aggText = agg.map((a) => `${a.name}: ${a.count} 条${a.avg_value !== null ? `，均值 ${a.avg_value.toFixed(3)}` : ""}`).join("；");
+      return clip(
+        [
+          `评测完成（数据来源：${source === "trace" ? "追踪数据" : "会话记录"}）`,
+          `评测器 ${result.evaluatorCount} 个 × 对象 ${result.targetCount} 个，写入 ${result.scoreCount} 条分数，耗时 ${(result.elapsedMs / 1000).toFixed(1)} 秒`,
+          result.failureCount > 0
+            ? `有 ${result.failureCount} 条失败：${result.failures.slice(0, 5).map((f) => `${f.scoreName}：${f.error.slice(0, 120)}`).join("；")}`
+            : "无失败",
+          aggText ? `该会话当前分数汇总：${aggText}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    },
+
+    score_summary: (db, p) => {
+      const opts = { evaluatorId: p.evaluatorId || undefined, sessionId: p.sessionId || undefined };
+      const agg = langfuseRepo.aggregateScores(db, opts);
+      if (agg.length === 0) return "没有符合条件的评分。";
+      const cats = langfuseRepo.aggregateCategoricalScores(db, opts);
+      const lines = agg.map((a) => {
+        const base = `- ${a.name} [${a.data_type}] ${a.count} 条`;
+        if (a.data_type === "NUMERIC" && a.avg_value !== null) {
+          return `${base}：均值 ${a.avg_value.toFixed(3)}，范围 ${a.min_value}~${a.max_value}`;
+        }
+        if (a.data_type === "BOOLEAN" && a.avg_value !== null) {
+          return `${base}：命中率 ${(a.avg_value * 100).toFixed(1)}%`;
+        }
+        return base;
+      });
+      if (cats.length > 0) {
+        const byName = cats.reduce<Record<string, string[]>>((acc, c) => {
+          (acc[c.name] ??= []).push(`${c.string_value ?? "(空)"}×${c.count}`);
+          return acc;
+        }, {});
+        for (const [name, list] of Object.entries(byName)) {
+          lines.push(`- ${name} 分类分布：${list.join("，")}`);
+        }
+      }
+      return lines.join("\n");
+    },
+  };
+
+  agentBridge?.onHostRequest("langfuse/agent/op", async (params: any) => {
+    const op = String(params?.op ?? "");
+    const handler = agentOps[op];
+    if (!handler) {
+      return {
+        ok: false,
+        error: `未知操作 "${op}"。可用操作：${Object.keys(agentOps).join(", ")}`,
+      };
+    }
+    try {
+      const { db } = ensureLangfuseReady();
+      return { ok: true, text: await handler(db, params?.params ?? {}) };
+    } catch (e) {
+      // 返回可读错误而不是抛异常：工具调用失败要让模型看到原因才好自行纠正
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+  });
+
   // --- 导出落盘 ---
   //
   // 统一写到 <root>/exports 下，不弹保存对话框：面板只需要"把内容变成文件、
@@ -2757,6 +3345,1185 @@ function registerLangfuseIpc(): void {
       return { path: target, dir: targetDir, bytes: Buffer.byteLength(String(content ?? ""), "utf-8") };
     },
   );
+
+  // ==========================================================
+  // 会话集：一组会话的容器
+  // ==========================================================
+  //
+  // 术语与数据模型（控制台的其余部分都按这套说法）：
+  //   会话集 = 一个任务（这里刻意不叫"任务"，因为成员本身就是"一次对话"，
+  //            叫任务会把两者混起来）
+  //   会话   = 会话集里的一个成员，落库就是一条 kind='SESSION' 的 runs
+  //   评测   = 一条独立的、有名字的记录：对某个集跑一次，产出"每个会话各自的分数 + 这次的整体结论"
+  //
+  // 关键一环：分数按 session_id（哪个会话）与 run_id（哪次评测）两个维度落库。
+  // 所以"这次评测怎么样"就按 run_id 聚合，"哪个会话拖后腿"就按 run_id × session_id 聚合 ——
+  // 这也是"每次评测都留痕、互不覆盖"能成立的原因。
+
+  /** 成员视图：把 runs 行 + 它的评分统计整理成面板要的形态 */
+  const toMemberView = (db: LangfuseDb, run: langfuseRepo.RunRow, withScores = true) => {
+    const cfg = langfuseRepo.json.parse<Record<string, unknown>>(run.config_json, {}) ?? {};
+    const isImported = cfg.source === "IMPORTED";
+    const progress = Array.isArray(cfg.progress) ? (cfg.progress as Array<{ turn?: number }>) : [];
+    // 执行出来的会话：轮次来自 progress；导入的会话：轮次在导入时写进 config.turns
+    const turns = isImported
+      ? Number(cfg.turns ?? 0)
+      : progress.filter((p) => typeof p.turn === "number").length;
+
+    let scoreCount = 0;
+    let lastScoredAt: number | null = null;
+    if (withScores && run.session_id) {
+      const rows = langfuseRepo.listScores(db, { sessionId: run.session_id, limit: 10000 });
+      scoreCount = rows.length;
+      lastScoredAt = rows.reduce<number | null>(
+        (max, r) => (max === null || r.timestamp > max ? r.timestamp : max),
+        null,
+      );
+    }
+
+    return {
+      runId: run.id,
+      sessionId: run.session_id,
+      label:
+        (run.prompt ?? "").trim().slice(0, 80) ||
+        (run.session_id ? `会话 ${run.session_id.slice(0, 8)}` : "（无标题）"),
+      prompt: run.prompt,
+      source: isImported ? ("IMPORTED" as const) : ("EXECUTED" as const),
+      workspaceRoot: run.workspace_root,
+      status: run.status,
+      error: run.error,
+      turns,
+      durationMs: run.started_at && run.ended_at ? run.ended_at - run.started_at : null,
+      createdAt: run.created_at,
+      scoreCount,
+      lastScoredAt,
+    };
+  };
+
+  ipcMain.handle("langfuse:sessionSets:list", async () => {
+    const { db } = ensureLangfuseReady();
+    return langfuseRepo.listSessionSets(db);
+  });
+
+  ipcMain.handle("langfuse:sessionSets:get", async (_event, sessionSetId: string) => {
+    const { db } = ensureLangfuseReady();
+    const set =
+      sessionSetId === UNASSIGNED_SET_ID
+        ? {
+            id: UNASSIGNED_SET_ID,
+            name: "未归类",
+            description: "会话集上线之前跑出来的执行。可以选中它们归入某个会话集。",
+            dataset_id: null,
+            workspace_root: null,
+            config_json: null,
+            created_at: 0,
+            updated_at: 0,
+          }
+        : langfuseRepo.getSessionSet(db, sessionSetId);
+    if (!set) return null;
+    const runs =
+      sessionSetId === UNASSIGNED_SET_ID
+        ? langfuseRepo.listUnassignedRuns(db)
+        : langfuseRepo.listSessionSetMembers(db, sessionSetId);
+    return {
+      set,
+      members: runs.map((r) => toMemberView(db, r)),
+      // 评测记录只用于"这个集评过几次、最近那次叫什么"并跳到评测结果栏看，
+      // 结论本身不在会话集页里展示。
+      evaluations:
+        sessionSetId === UNASSIGNED_SET_ID
+          ? []
+          : langfuseRepo.listEvaluations(db, { sessionSetId, limit: 50 }).map((e) => ({
+              id: e.id,
+              name: e.name ?? "（未命名评测）",
+              status: e.status,
+              createdAt: e.created_at,
+              scoreCount: e.score_count,
+              scoreNames: e.score_names,
+            })),
+    };
+  });
+
+  ipcMain.handle(
+    "langfuse:sessionSets:create",
+    async (
+      _event,
+      payload: {
+        name: string;
+        description?: string | null;
+        datasetId?: string | null;
+        workspaceRoot?: string | null;
+      },
+    ) => {
+      const { db } = ensureLangfuseReady();
+      const name = String(payload?.name ?? "").trim();
+      if (!name) throw new Error("会话集名称不能为空");
+      return langfuseRepo.createSessionSet(db, {
+        name,
+        description: payload?.description ?? null,
+        datasetId: payload?.datasetId ?? null,
+        workspaceRoot: payload?.workspaceRoot ?? null,
+      });
+    },
+  );
+
+  /** 每个数据集被跑成了多少组会话集（数据集列表上那个「已跑 N 组」） */
+  ipcMain.handle("langfuse:sessionSets:countsByDataset", async () => {
+    const { db } = ensureLangfuseReady();
+    return langfuseRepo.countSessionSetsByDataset(db);
+  });
+
+  // ==========================================================
+  // 提示词版本库
+  // ==========================================================
+  //
+  // 槽位目录（有哪些 key、叫什么、默认文本长什么样）在渲染层的 PROMPT_DEFS 里 ——
+  // 主进程只管版本的存取与两个激活标记。这样分工的好处：新增一个可覆盖的提示词时，
+  // 只需要在 PROMPT_DEFS 里加一条，这里一行都不用改。
+  //
+  // 两个标记的含义见 DB 层注释：active_in_console 只影响控制台发起的运行，
+  // pushed_to_udash 由渲染层写进 UDash 的设置（与设置页共用同一套保存函数）。
+
+  ipcMain.handle("langfuse:prompts:list", async (_event, slot?: string) => {
+    const { db } = ensureLangfuseReady();
+    return langfuseRepo.listPromptVersions(db, slot ? String(slot) : undefined);
+  });
+
+  ipcMain.handle(
+    "langfuse:prompts:create",
+    async (_event, payload: { slot: string; name: string; content: string; note?: string | null }) => {
+      const { db } = ensureLangfuseReady();
+      const slot = String(payload?.slot ?? "").trim();
+      const name = String(payload?.name ?? "").trim();
+      const content = String(payload?.content ?? "");
+      if (!slot) throw new Error("slot 必填");
+      if (!name) throw new Error("版本名不能为空");
+      if (!content.trim()) throw new Error("提示词内容不能为空");
+      return langfuseRepo.createPromptVersion(db, { slot, name, content, note: payload?.note ?? null });
+    },
+  );
+
+  ipcMain.handle(
+    "langfuse:prompts:update",
+    async (_event, id: string, patch: { name?: string; content?: string; note?: string | null }) => {
+      const { db } = ensureLangfuseReady();
+      return langfuseRepo.updatePromptVersion(db, String(id), patch ?? {});
+    },
+  );
+
+  ipcMain.handle("langfuse:prompts:delete", async (_event, id: string) => {
+    const { db } = ensureLangfuseReady();
+    return langfuseRepo.deletePromptVersion(db, String(id));
+  });
+
+  /** 设置激活标记（同一槽位内互斥）。target: console=控制台用哪版 / udash=推给 UDash 哪版 */
+  ipcMain.handle(
+    "langfuse:prompts:setActive",
+    async (_event, id: string, target: "console" | "udash", active: boolean) => {
+      const { db } = ensureLangfuseReady();
+      if (target !== "console" && target !== "udash") throw new Error("target 必须是 console 或 udash");
+      return langfuseRepo.setPromptVersionActive(db, String(id), target, !!active);
+    },
+  );
+
+  /** 控制台当前激活的全部覆盖（slot → 文本）。面板用它显示"现在生效的是什么" */
+  ipcMain.handle("langfuse:prompts:consoleOverrides", async () => {
+    const { db } = ensureLangfuseReady();
+    return langfuseRepo.activeConsolePromptOverrides(db);
+  });
+
+  ipcMain.handle(
+    "langfuse:sessionSets:update",
+    async (
+      _event,
+      id: string,
+      patch: {
+        name?: string;
+        description?: string | null;
+        datasetId?: string | null;
+        workspaceRoot?: string | null;
+      },
+    ) => {
+      const { db } = ensureLangfuseReady();
+      return langfuseRepo.updateSessionSet(db, id, patch);
+    },
+  );
+
+  ipcMain.handle("langfuse:sessionSets:delete", async (_event, id: string) => {
+    const { db } = ensureLangfuseReady();
+    return langfuseRepo.deleteSessionSet(db, id);
+  });
+
+  /**
+   * 从数据集跑出一个会话集（IPC 与助手工具共用这一份实现）。
+   *
+   * 这是"新建会话集"的主路径 —— 会话集的含义就是"把某个数据集的输入跑一遍的结果"。
+   * 同一个数据集可以反复跑出多组（改了提示词/换了模型之后各跑一次），所以：
+   *   - 集名不默认成数据集名（会撞），由调用方给；
+   *   - 每个会话记下它来自哪条条目（runs.dataset_item_id），评测时据此带上期望输出。
+   *
+   * 条目 input 可能是字符串（常见）或结构化 JSON（比如一次请求的完整参数），
+   * 后者序列化成文本当提示词 —— 直接把对象丢给 Agent 会得到 "[object Object]"。
+   */
+  const createSessionSetFromDataset = (
+    db: LangfuseDb,
+    payload: {
+      datasetId: string;
+      name: string;
+      description?: string | null;
+      workspaceRoot?: string | null;
+      /** 自动推进配置，整集都用同一份 */
+      autoContinue?: AutoContinueOptions | null;
+      /**
+       * 工具白名单（RBAC 角色的 toolNames）。不传 = 全量工具。
+       * 这是"接上 UDash 那条渠道"的一部分：主界面选了角色之后工具面会收窄，
+       * 这里跟着传下去，跑批与手动聊才是同一套工具面。
+       */
+      allowedTools?: string[] | null;
+      /** 只跑前 N 条（调试时用），不给就跑全部 */
+      limit?: number;
+    },
+  ) => {
+    const datasetId = String(payload?.datasetId ?? "");
+    if (!datasetId) throw new Error("必须选择数据集");
+    const dataset = langfuseRepo.getDataset(db, datasetId);
+    if (!dataset) throw new Error(`找不到数据集 ${datasetId}`);
+    const name = String(payload?.name ?? "").trim();
+    if (!name) throw new Error("会话集名称不能为空");
+
+    const items = langfuseRepo.listDatasetItems(db, { datasetId, limit: 500 });
+    const wanted = payload?.limit && payload.limit > 0 ? items.slice(0, payload.limit) : items;
+    if (wanted.length === 0) {
+      throw new Error(`数据集「${dataset.name}」里还没有条目，先生成条目再跑会话集`);
+    }
+
+    const workspaceRoot = payload?.workspaceRoot?.trim() || getLangfuseRoot();
+    const autoContinue = payload?.autoContinue ?? null;
+    const allowedTools =
+      Array.isArray(payload?.allowedTools) && payload.allowedTools.length > 0
+        ? payload.allowedTools.map(String)
+        : null;
+
+    const set = langfuseRepo.createSessionSet(db, {
+      name,
+      description: payload?.description ?? null,
+      datasetId,
+      workspaceRoot,
+      config: { autoContinue, itemCount: wanted.length, allowedTools },
+    });
+
+    const skipped: Array<{ itemId: string; reason: string }> = [];
+    let created = 0;
+    for (const item of wanted) {
+      // 条目就是"一次会话的输入"，可能是多轮（第一轮发完、它答完再发第二轮）
+      const turns = langfuseRepo.itemInputTurns(item.input);
+      if (turns.length === 0) {
+        skipped.push({ itemId: item.id, reason: "这条条目没有输入内容" });
+        continue;
+      }
+      langfuseRepo.createRun(db, {
+        kind: "SESSION",
+        sessionSetId: set.id,
+        datasetId,
+        datasetItemId: item.id,
+        workspaceRoot,
+        // prompt 只记第一轮（列表标题用它），完整的多轮输入放在 config.presetTurns，
+        // 执行时按顺序发；这样"这次会话要发几轮"一眼能看到
+        prompt: turns[0],
+        status: "PENDING",
+        config: { autoContinue, fromDatasetItem: item.id, presetTurns: turns, allowedTools },
+      });
+      created++;
+    }
+
+    if (created === 0) {
+      // 一条都没建成就不该留下一个空集（列表里会多一个点不开的僵尸）
+      langfuseRepo.deleteSessionSet(db, set.id);
+      throw new Error(`没有可跑的条目${skipped.length > 0 ? `：${skipped[0].reason}` : ""}`);
+    }
+
+    const queued = runCaseQueue(db, { sessionSetId: set.id, limit: created });
+    return {
+      sessionSetId: set.id,
+      sessionSetName: set.name,
+      datasetName: dataset.name,
+      caseCount: created,
+      skipped,
+      queue: queued,
+    };
+  };
+
+  ipcMain.handle(
+    "langfuse:sessionSets:createFromDataset",
+    async (_event, payload: any) => {
+      const { db } = ensureLangfuseReady();
+      return createSessionSetFromDataset(db, payload);
+    },
+  );
+
+  /** 把若干条执行归入某个会话集；sessionSetId 传 null 表示移出（回到未归类） */
+  ipcMain.handle(
+    "langfuse:sessionSets:assign",
+    async (_event, payload: { runIds: string[]; sessionSetId: string | null }) => {
+      const { db } = ensureLangfuseReady();
+      const runIds = Array.isArray(payload?.runIds) ? payload.runIds.map(String) : [];
+      const target = payload?.sessionSetId === UNASSIGNED_SET_ID ? null : (payload?.sessionSetId ?? null);
+      const moved = langfuseRepo.assignRunsToSessionSet(db, runIds, target);
+      if (target) langfuseRepo.updateSessionSet(db, target, {});
+      return { moved };
+    },
+  );
+
+  /**
+   * 可导入的 UDash 会话。
+   *
+   * 不带 workspaceRoot 调 session/list 会拿到**所有**项目的会话 —— 这正是需求要的
+   * "可能从不同项目中的会话"。已在某个会话集里的会话会带上 sessionSetId，
+   * 让面板能把它们标出来、避免重复导入。
+   */
+  /** 可导入的 UDash 会话（IPC 与助手工具共用） */
+  const listUdashSessions = async (db: LangfuseDb) => {
+    const bridge = agentBridge;
+    if (!bridge) throw new Error("agent-core 未启动，无法读取会话列表");
+
+    const res = (await bridge.request("session/list", {})) as {
+      sessions?: Array<{
+        id: string;
+        title?: string;
+        workspaceRoot?: string;
+        createdAt?: number;
+        turnCount?: number;
+      }>;
+    };
+    const sessions = res?.sessions ?? [];
+
+    // 已经被导入到某个会话集里的 sessionId → 集合信息，面板据此提示"已导入"
+    const ownStmt = db.prepare(
+      `SELECT r.session_id, r.session_set_id, s.name
+       FROM runs r LEFT JOIN session_sets s ON s.id = r.session_set_id
+       WHERE r.kind = 'SESSION' AND r.session_id IN (${sessions.map(() => "?").join(",") || "NULL"})`,
+    );
+    const owned = new Map<string, { sessionSetId: string | null; sessionSetName: string | null }>();
+    if (sessions.length > 0) {
+      for (const row of ownStmt.all(...sessions.map((s) => s.id)) as Array<{
+        session_id: string;
+        session_set_id: string | null;
+        name: string | null;
+      }>) {
+        owned.set(row.session_id, { sessionSetId: row.session_set_id, sessionSetName: row.name });
+      }
+    }
+
+    return sessions
+      .map((s) => ({
+        sessionId: s.id,
+        title: (s.title ?? "").trim() || "未命名会话",
+        workspaceRoot: s.workspaceRoot ?? null,
+        createdAt: Number(s.createdAt) || 0,
+        turnCount: Number(s.turnCount ?? 0),
+        sessionSetId: owned.get(s.id)?.sessionSetId ?? null,
+        sessionSetName: owned.get(s.id)?.sessionSetName ?? null,
+      }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  };
+
+  ipcMain.handle("langfuse:udashSessions:list", async () => {
+    const { db } = ensureLangfuseReady();
+    return listUdashSessions(db);
+  });
+
+  /**
+   * 导入 UDash 会话到会话集（IPC 与助手工具共用这一份实现）。
+   *
+   * 两件事一起做：
+   *   1. 每个会话建一条成员记录（kind='SESSION' 的 runs），状态直接是 COMPLETED ——
+   *      导入的是"已经发生过的对话"，不是待执行的任务；prompt 取它的首条用户消息，
+   *      这样列表里能看出这是哪次对话。
+   *   2. 用会话记录重建追踪数据（复用 traces:backfill 同一套轮子），
+   *      否则导入的会话在追踪栏里是空的，评测也只能走历史回退路径。
+   *
+   * 同一个会话重复导入同一个集是幂等的（直接跳过），免得连点两下多出一堆副本。
+   */
+  const importSessionsIntoSet = async (
+    db: LangfuseDb,
+    root: string,
+    payload: {
+      sessionSetId?: string | null;
+      name?: string | null;
+      description?: string | null;
+      workspaceRoot?: string | null;
+      sessions: Array<{ sessionId: string; workspaceRoot?: string | null }>;
+    },
+  ) => {
+    const bridge = agentBridge;
+    if (!bridge) throw new Error("agent-core 未启动，无法读取会话记录");
+
+    const wanted = (Array.isArray(payload?.sessions) ? payload.sessions : [])
+      .map((s) => ({
+        sessionId: String(s?.sessionId ?? ""),
+        workspaceRoot: s?.workspaceRoot ? String(s.workspaceRoot) : null,
+      }))
+      .filter((s) => s.sessionId);
+    if (wanted.length === 0) throw new Error("没有选择任何会话");
+
+    // 目的地：给了就追加，没给就新建一个集
+    let setId = payload.sessionSetId ? String(payload.sessionSetId) : null;
+    if (setId && !langfuseRepo.getSessionSet(db, setId)) {
+      throw new Error(`找不到会话集 ${setId}`);
+    }
+    if (!setId) {
+      const created = langfuseRepo.createSessionSet(db, {
+        name: (payload.name ?? "").trim() || `导入 ${wanted.length} 个会话`,
+        description: payload.description ?? null,
+        workspaceRoot: payload.workspaceRoot ?? null,
+      });
+      setId = created.id;
+    }
+
+    const imported: Array<{ sessionId: string; runId: string; turns: number; observations: number }> = [];
+    const skipped: Array<{ sessionId: string; reason: string }> = [];
+
+    for (const item of wanted) {
+      if (
+        langfuseRepo
+          .listRuns(db, { sessionId: item.sessionId, kind: "SESSION", limit: 200 })
+          .some((r) => r.session_set_id === setId)
+      ) {
+        skipped.push({ sessionId: item.sessionId, reason: "已经在这个会话集里" });
+        continue;
+      }
+
+      let history: unknown = [];
+      let turns: unknown = [];
+      try {
+        const res = (await bridge.request("session/history", { sessionId: item.sessionId })) as {
+          history?: unknown;
+          turns?: unknown;
+        };
+        history = res?.history ?? [];
+        turns = res?.turns ?? [];
+      } catch {
+        history = [];
+        turns = [];
+      }
+
+      const records = langfuseBackfill.buildBackfillRecords(
+        // 追踪重建按"轮"来做，所以用 turns；history 只用于取首条用户消息当标题
+        turns ?? history,
+        item.sessionId,
+        item.workspaceRoot ?? root,
+      );
+
+      let observations = 0;
+      for (const rec of records.traces) {
+        langfuseRepo.upsertTraceWithObservations(db, rec.trace, rec.observations);
+        observations += rec.observations.length;
+      }
+
+      if (records.traces.length === 0) {
+        skipped.push({
+          sessionId: item.sessionId,
+          reason: "这个会话里没有可导入的内容（没有用户消息也没有助手回复）",
+        });
+        continue;
+      }
+
+      const run = langfuseRepo.createRun(db, {
+        kind: "SESSION",
+        sessionSetId: setId,
+        sessionId: item.sessionId,
+        workspaceRoot: item.workspaceRoot ?? root,
+        prompt: firstUserMessageOf(history),
+        // 导入的是已经结束的对话，不是待执行的输入
+        status: "COMPLETED",
+        config: {
+          source: "IMPORTED",
+          turns: records.traces.length,
+          observations,
+          importedAt: Date.now(),
+        },
+      });
+      imported.push({
+        sessionId: item.sessionId,
+        runId: run.id,
+        turns: records.traces.length,
+        observations,
+      });
+    }
+
+    langfuseRepo.updateSessionSet(db, setId, {});
+    const set = langfuseRepo.getSessionSet(db, setId);
+    return { sessionSetId: setId, sessionSetName: set?.name ?? null, imported, skipped };
+  };
+
+  ipcMain.handle("langfuse:sessionSets:importSessions", async (_event, payload: any) => {
+    const { db, root } = ensureLangfuseReady();
+    return importSessionsIntoSet(db, root, payload);
+  });
+
+  /**
+   * 整集评测（IPC 与助手工具共用这一份实现）。
+   *
+   * 逐个成员各调一次 evaluateTargets，共用同一条评测批次记录：
+   *   - 每个成员的分都以其 session_id 落库 → 面板能按会话展开；
+   *   - 某一个成员失败（模型抽风/限流）不会中断整批，只记进 failures；
+   *   - 用同一条批次记录而不是每个成员一条，是为了让"这次整集评测"在历史里是一件事。
+   */
+  const evaluateSessionSet = async (
+    db: LangfuseDb,
+    root: string,
+    payload: {
+      sessionSetId: string;
+      /** 评测的名字（必填）—— 评测记录要靠它被人认出来 */
+      name: string;
+      evaluatorIds: string[];
+      scope?: langfuseEval.EvalScope;
+      connectionOverride?: { baseUrl?: string; apiKey?: string; model?: string } | null;
+      temperature?: number;
+      maxTokens?: number;
+    },
+  ) => {
+    const scope = payload.scope ?? "turn";
+    const name = String(payload.name ?? "").trim();
+    if (!name) throw new Error("评测要有名字（列表里靠它区分是哪一次）");
+    const sessionSetId = String(payload.sessionSetId ?? "");
+    if (!sessionSetId) throw new Error("必须指定会话集");
+    const evaluatorIds = Array.isArray(payload.evaluatorIds) ? payload.evaluatorIds.map(String) : [];
+    if (evaluatorIds.length === 0) throw new Error("没有选择任何评测器");
+
+    const members = langfuseRepo
+      .listSessionSetMembers(db, sessionSetId)
+      .filter((r) => r.session_id);
+    if (members.length === 0) throw new Error("这个会话集里还没有会话，先跑一批或导入一些会话");
+
+    const evaluators = evaluatorIds.map((id) => langfuseEval.resolveEvaluator(db, id));
+    for (const ev of evaluators) {
+      const invalid = langfuseEval.validateResolvedEvaluator(ev);
+      if (invalid) throw new Error(`评测器「${ev.evaluatorName}」不可用：${invalid}`);
+    }
+    const needsLlm = evaluators.some((e) => e.type === "LLM_AS_JUDGE");
+    const connection = needsLlm
+      ? (await resolveEvalConnection(db, payload.connectionOverride)).connection
+      : null;
+
+    const startedAt = Date.now();
+    // 每次评测都是一条独立记录，**不复用上一次的批次**：
+    // 用户要的是"每次评测都留下来"，所以分数按各自的记录归属，互不覆盖。
+    const batch = langfuseRepo.createRun(db, {
+      kind: "EVAL",
+      name,
+      // 带上集 id：这样能查到"这个集评测过几次"
+      sessionSetId,
+      workspaceRoot: root,
+      status: "RUNNING",
+      config: {
+        evaluatorIds,
+        label: name,
+        scope,
+        memberCount: members.length,
+      },
+    });
+    langfuseRepo.updateRun(db, batch.id, { status: "RUNNING", startedAt });
+
+    const perSession: Array<{
+      runId: string;
+      sessionId: string;
+      label: string;
+      targetCount: number;
+      scoreCount: number;
+      failureCount: number;
+      failures: Array<{ scoreName: string; error: string }>;
+      skipped: string | null;
+    }> = [];
+    let scoreCount = 0;
+    const failures: Array<{
+      scoreName: string;
+      evaluatorId: string;
+      traceId?: string | null;
+      observationId?: string | null;
+      error: string;
+      sessionId: string;
+    }> = [];
+
+    for (const member of members) {
+      const sessionId = member.session_id!;
+      const view = toMemberView(db, member, false);
+      try {
+        const { targets, source } = await buildTargetsForSession(db, sessionId, scope);
+        if (targets.length === 0) {
+          perSession.push({
+            runId: member.id,
+            sessionId,
+            label: view.label,
+            targetCount: 0,
+            scoreCount: 0,
+            failureCount: 0,
+            failures: [],
+            skipped: "这个会话里没有可评测的内容",
+          });
+          continue;
+        }
+        void source;
+        const res = await langfuseEval.evaluateTargets({
+          db,
+          runId: batch.id,
+          sessionId,
+          evaluators,
+          targets,
+          connection: connection!,
+          temperature: payload.temperature,
+          maxTokens: payload.maxTokens,
+        });
+        scoreCount += res.scoreCount;
+        for (const f of res.failures) failures.push({ ...f, sessionId });
+        perSession.push({
+          runId: member.id,
+          sessionId,
+          label: view.label,
+          targetCount: targets.length,
+          scoreCount: res.scoreCount,
+          failureCount: res.failures.length,
+          failures: res.failures.map((f) => ({ scoreName: f.scoreName, error: f.error.slice(0, 300) })),
+          skipped: null,
+        });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        failures.push({
+          scoreName: "（整集评测）",
+          evaluatorId: "",
+          error: msg,
+          sessionId,
+        });
+        perSession.push({
+          runId: member.id,
+          sessionId,
+          label: view.label,
+          targetCount: 0,
+          scoreCount: 0,
+          failureCount: 1,
+          failures: [{ scoreName: "（整集评测）", error: msg.slice(0, 300) }],
+          skipped: msg,
+        });
+      }
+    }
+
+    const elapsedMs = Date.now() - startedAt;
+    const status = scoreCount > 0 ? "COMPLETED" : "FAILED";
+    langfuseRepo.updateRun(db, batch.id, {
+      status,
+      endedAt: Date.now(),
+      error: scoreCount === 0 ? failures[0]?.error?.slice(0, 500) ?? "没有任何分数产出" : null,
+      config: {
+        evaluatorIds,
+        label: name,
+        scope,
+        memberCount: members.length,
+        scoreCount,
+        failureCount: failures.length,
+        elapsedMs,
+      },
+    });
+    notifyRunChanged(batch.id);
+
+    return {
+      evaluationId: batch.id,
+      runId: batch.id,
+      name,
+      sessionSetId,
+      status,
+      memberCount: members.length,
+      evaluatedCount: perSession.filter((p) => !p.skipped).length,
+      targetCount: perSession.reduce((n, p) => n + p.targetCount, 0),
+      evaluatorCount: evaluators.length,
+      scoreCount,
+      failureCount: failures.length,
+      failures: failures.slice(0, 40),
+      perSession,
+      elapsedMs,
+    };
+  };
+
+  /** 新建一次评测并跑起来（每次都是一条独立记录） */
+  ipcMain.handle(
+    "langfuse:evaluations:create",
+    async (_event, payload: {
+      sessionSetId: string;
+      name: string;
+      evaluatorIds: string[];
+      scope?: langfuseEval.EvalScope;
+      connectionOverride?: { baseUrl?: string; apiKey?: string; model?: string } | null;
+      temperature?: number;
+      maxTokens?: number;
+    }) => {
+      const { db, root } = ensureLangfuseReady();
+      return evaluateSessionSet(db, root, payload);
+    },
+  );
+
+  /** 评测记录列表（可按会话集过滤） */
+  ipcMain.handle(
+    "langfuse:evaluations:list",
+    async (_event, opts: { sessionSetId?: string | null; limit?: number } | undefined) => {
+      const { db } = ensureLangfuseReady();
+      return langfuseRepo.listEvaluations(db, {
+        sessionSetId: opts?.sessionSetId ? String(opts.sessionSetId) : undefined,
+        limit: opts?.limit,
+      });
+    },
+  );
+
+  /**
+   * 某一次评测的结论。
+   *
+   * 与"按会话集聚合"的关键差别：这里所有聚合都带 `runId` 条件，
+   * 所以看到的**只是这一次评测**的结果，不会混进同一集的其它评测
+   * （分数按 run_id 归属，这正是"每次评测留痕"的实现基础）。
+   */
+  ipcMain.handle(
+    "langfuse:evaluations:get",
+    async (
+      _event,
+      payload: { evaluationId: string; evaluatorId?: string | null },
+    ) => {
+      const { db } = ensureLangfuseReady();
+      const evaluationId = String(payload?.evaluationId ?? "");
+      if (!evaluationId) throw new Error("必须指定评测记录");
+      const evaluation = langfuseRepo.getEvaluation(db, evaluationId);
+      if (!evaluation) throw new Error(`找不到评测记录 ${evaluationId}`);
+      const evaluatorId = payload?.evaluatorId ? String(payload.evaluatorId) : undefined;
+
+      const members = evaluation.session_set_id
+        ? langfuseRepo.listSessionSetMembers(db, evaluation.session_set_id)
+        : [];
+      const memberResults = members
+        .filter((m) => m.session_id)
+        .map((m) => {
+          const view = toMemberView(db, m, false);
+          const scores = langfuseRepo.aggregateScores(db, {
+            runId: evaluationId,
+            sessionId: m.session_id!,
+            evaluatorId,
+          });
+          const rows = langfuseRepo.listScores(db, {
+            runId: evaluationId,
+            sessionId: m.session_id!,
+            limit: 10000,
+          });
+          return {
+            ...view,
+            scoredCount: rows.length,
+            scores,
+          };
+        });
+
+      return {
+        evaluation: {
+          id: evaluation.id,
+          name: evaluation.name ?? "（未命名评测）",
+          sessionSetId: evaluation.session_set_id,
+          sessionSetName: evaluation.session_set_name,
+          status: evaluation.status,
+          createdAt: evaluation.created_at,
+          startedAt: evaluation.started_at,
+          endedAt: evaluation.ended_at,
+          error: evaluation.error,
+          scoreCount: evaluation.score_count,
+          scoreNames: evaluation.score_names,
+          evaluatorIds: (langfuseRepo.json.parse<{ evaluatorIds?: string[] }>(
+            evaluation.config_json,
+            {},
+          ) ?? {}).evaluatorIds ?? [],
+          scope: (langfuseRepo.json.parse<{ scope?: string }>(evaluation.config_json, {}) ?? {})
+            .scope ?? null,
+        },
+        overall: langfuseRepo.aggregateScores(db, { runId: evaluationId, evaluatorId }),
+        categories: langfuseRepo.aggregateCategoricalScores(db, { runId: evaluationId, evaluatorId }),
+        members: memberResults,
+        memberCount: memberResults.length,
+        scoredMembers: memberResults.filter((m) => m.scoredCount > 0).length,
+      };
+    },
+  );
+
+  /** 删除一条评测记录（连带它的分数，见 DB 层注释） */
+  ipcMain.handle("langfuse:evaluations:delete", async (_event, id: string) => {
+    const { db } = ensureLangfuseReady();
+    return langfuseRepo.deleteEvaluation(db, String(id));
+  });
+
+  // ==========================================================
+  // 助手工具：数据集 / 会话集 / 导入会话 / 评测记录
+  // ==========================================================
+  //
+  // 这些 op 与上面面板走的 IPC **是同一份实现**（importSessionsIntoSet /
+  // evaluateSessionSet / listUdashSessions），所以助手所说的"会话集""导入""评级"
+  // 与用户在界面上点出来的语义完全一致 —— 两套行为会让人没法信任任何一套。
+  //
+  // 输出一律是给模型读的紧凑文本（只挑它下一步要用到的信息），不是原始 JSON：
+  // runs 行里有一堆内部字段，全塞过去既费 token 又干扰判断。
+
+  /** 按名字找会话集：先精确后包含，方便助手用"回归集"这种口语引用 */
+  const findSetByName = (db: LangfuseDb, name: string) => {
+    const key = String(name ?? "").trim();
+    if (!key) return null;
+    const all = langfuseRepo.listSessionSets(db);
+    return all.find((s) => s.name === key) ?? all.find((s) => s.name.includes(key)) ?? null;
+  };
+
+  /** 把聚合结果压成一行行的中文（整集结论与单会话结论共用） */
+  const aggText = (rows: Array<Record<string, any>>): string => {
+    if (rows.length === 0) return "（还没有评分）";
+    return rows
+      .map((a) => {
+        const base = `${a.name}: ${a.count} 条`;
+        if (a.data_type === "NUMERIC" && a.avg_value !== null && a.avg_value !== undefined) {
+          return `${base}，均值 ${Number(a.avg_value).toFixed(3)}`;
+        }
+        if (a.data_type === "BOOLEAN" && a.avg_value !== null && a.avg_value !== undefined) {
+          return `${base}，命中率 ${(Number(a.avg_value) * 100).toFixed(1)}%`;
+        }
+        return base;
+      })
+      .join("；");
+  };
+
+  /** 会话集成员的紧凑文本（列表与详情共用） */
+  const memberLines = (db: LangfuseDb, runs: langfuseRepo.RunRow[], max = 40): string =>
+    runs
+      .slice(0, max)
+      .map((r, i) => {
+        const m = toMemberView(db, r, true);
+        const parts = [
+          `${i + 1}. ${m.label}`,
+          m.source === "IMPORTED" ? "导入" : "执行",
+          m.status,
+          `${m.turns} 轮`,
+          m.sessionId ? `会话=${m.sessionId}` : "无会话",
+          m.scoreCount > 0 ? `已评 ${m.scoreCount} 条` : "未评",
+        ];
+        return `- ${parts.join("｜")}\n    runId=${m.runId}${m.error ? `\n    结束原因：${m.error.slice(0, 120)}` : ""}`;
+      })
+      .join("\n") + (runs.length > max ? `\n（共 ${runs.length} 个，只列了前 ${max} 个）` : "");
+
+  Object.assign(agentOps, {
+    list_session_sets: (db: LangfuseDb) => {
+      const sets = langfuseRepo.listSessionSets(db);
+      const unassigned = langfuseRepo.listUnassignedRuns(db).length;
+      const lines = sets.map(
+        (s) =>
+          `- ${s.name}（${s.member_count} 个会话：完成 ${s.completed_count}／失败 ${s.failed_count}／未跑 ${s.running_count}）` +
+          `${s.last_scored_at ? `，最近评测 ${new Date(s.last_scored_at).toLocaleString()}` : "，还没评过"}` +
+          `\n    id=${s.id}${s.description ? `\n    说明：${s.description}` : ""}`,
+      );
+      return [
+        `会话集 ${sets.length} 个：`,
+        lines.length > 0 ? lines.join("\n") : "（还没有会话集）",
+        unassigned > 0
+          ? `\n另有「未归类」的历史执行 ${unassigned} 个（会话集上线之前跑出来的，可用 assign_runs 归入某个集）`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    },
+
+    create_session_set: (db: LangfuseDb, p: any) => {
+      const name = String(p.name ?? "").trim();
+      if (!name) throw new Error("name 必填");
+
+      // 给了数据集就是主路径：把数据集的输入跑一遍，直接得到一组会话
+      let datasetId: string | null = p.datasetId ? String(p.datasetId) : null;
+      if (!datasetId && p.datasetName) {
+        const key = String(p.datasetName).trim();
+        const ds =
+          langfuseRepo.listDatasets(db).find((d) => d.name === key) ??
+          langfuseRepo.listDatasets(db).find((d) => d.name.includes(key));
+        if (!ds) throw new Error(`找不到名字像「${key}」的数据集（用 list_datasets 看有哪些）`);
+        datasetId = ds.id;
+      }
+      if (datasetId) {
+        const res = createSessionSetFromDataset(db, {
+          datasetId,
+          name,
+          description: p.description ?? null,
+          workspaceRoot: p.workspaceRoot ?? null,
+          autoContinue: p.autoContinue ?? null,
+          limit: p.limit,
+        });
+        return [
+          `已从数据集「${res.datasetName}」建出会话集「${res.sessionSetName}」（id=${res.sessionSetId}），共 ${res.caseCount} 个会话。`,
+          res.queue.started
+            ? `正在后台依次执行（${res.queue.processed} 个）。它不会立刻跑完，之后用 get_session_set 看状态。`
+            : `未能开始执行：${res.queue.reason ?? "未知原因"}`,
+          res.skipped.length > 0
+            ? `有 ${res.skipped.length} 条条目因为输入为空被跳过。`
+            : "",
+          `同一个数据集可以跑多组，所以会话集名带上时间或版本更好区分。`,
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+
+      // 没给数据集：只建一个空集（之后可以 import_sessions 或临时 create_task）
+      const set = langfuseRepo.createSessionSet(db, {
+        name,
+        description: p.description ?? null,
+        workspaceRoot: p.workspaceRoot ?? null,
+      });
+      return `已创建空会话集「${set.name}」，id=${set.id}。注意它没有来源数据集，所以里面的会话不会有"期望输出"。要成批跑输入请给 datasetId/datasetName。`;
+    },
+
+    list_udash_sessions: async (db: LangfuseDb, p: any) => {
+      const all = await listUdashSessions(db);
+      const q = String(p.query ?? "").trim().toLowerCase();
+      const onlyNew = p.onlyUnimported !== false;
+      const filtered = all.filter((s) => {
+        if (onlyNew && s.sessionSetId) return false;
+        if (!q) return true;
+        return (
+          s.title.toLowerCase().includes(q) ||
+          String(s.workspaceRoot ?? "").toLowerCase().includes(q) ||
+          s.sessionId.toLowerCase().includes(q)
+        );
+      });
+      const limit = Math.min(Number(p.limit ?? 40), 100);
+      if (filtered.length === 0) {
+        return q
+          ? `没有匹配「${q}」的可导入会话。`
+          : "没有可导入的会话（可能都已经导入过了，把 onlyUnimported 设为 false 可以看全部）。";
+      }
+      return [
+        `可导入的 UDash 会话 ${filtered.length} 个${q ? `（匹配「${q}」）` : ""}，按时间倒序：`,
+        ...filtered.slice(0, limit).map(
+          (s) =>
+            `- ${s.title}｜${s.turnCount} 轮｜${s.workspaceRoot ?? "（无项目）"}｜${new Date(s.createdAt).toLocaleString()}` +
+            `\n    sessionId=${s.sessionId}${s.sessionSetName ? `（已在「${s.sessionSetName}」里）` : ""}`,
+        ),
+        filtered.length > limit ? `（共 ${filtered.length} 个，只列了前 ${limit} 个；可用 query 缩小范围）` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    },
+
+    import_sessions: async (db: LangfuseDb, p: any) => {
+      const sessionIds: string[] = Array.isArray(p.sessionIds)
+        ? p.sessionIds.map(String)
+        : p.sessionId
+          ? [String(p.sessionId)]
+          : [];
+      if (sessionIds.length === 0) throw new Error("sessionIds 至少要给一个");
+
+      // 允许用名字指定目标集（"放进回归集"这种说法助手很自然会用）
+      let setId: string | null = p.sessionSetId ? String(p.sessionSetId) : null;
+      if (!setId && p.sessionSetName) {
+        const found = findSetByName(db, String(p.sessionSetName));
+        if (!found) throw new Error(`找不到名字像「${p.sessionSetName}」的会话集`);
+        setId = found.id;
+      }
+
+      const all = await listUdashSessions(db);
+      const byId = new Map(all.map((s) => [s.sessionId, s]));
+      const res = await importSessionsIntoSet(db, getLangfuseRoot(), {
+        sessionSetId: setId,
+        name: p.name ?? null,
+        description: p.description ?? null,
+        sessions: sessionIds.map((id) => ({
+          sessionId: id,
+          workspaceRoot: byId.get(id)?.workspaceRoot ?? null,
+        })),
+      });
+
+      return [
+        `已导入到会话集「${res.sessionSetName}」（id=${res.sessionSetId}）：成功 ${res.imported.length} 个，跳过 ${res.skipped.length} 个。`,
+        ...res.imported.map(
+          (r) =>
+            `- 会话 ${r.sessionId}：重建 ${r.turns} 轮、${r.observations} 个观测  runId=${r.runId}`,
+        ),
+        ...res.skipped.map((s) => `- 跳过 ${s.sessionId}：${s.reason}`),
+        res.imported.length > 0
+          ? "导入的会话状态是 COMPLETED（它们是已经发生过的对话，不需要再执行），可以直接对其跑评测。"
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    },
+
+    get_session_set: (db: LangfuseDb, p: any) => {
+      let setId = p.sessionSetId ? String(p.sessionSetId) : null;
+      if (!setId && p.sessionSetName) {
+        const found = findSetByName(db, String(p.sessionSetName));
+        if (!found) throw new Error(`找不到名字像「${p.sessionSetName}」的会话集`);
+        setId = found.id;
+      }
+      if (!setId) throw new Error("sessionSetId 或 sessionSetName 必填");
+
+      const set = langfuseRepo.getSessionSet(db, setId);
+      if (!set) throw new Error(`找不到会话集 ${setId}`);
+      const members = langfuseRepo.listSessionSetMembers(db, setId);
+      const overall = langfuseRepo.aggregateScores(db, { sessionSetId: setId });
+      const scored = members.filter(
+        (m) => m.session_id && langfuseRepo.listScores(db, { sessionId: m.session_id, limit: 1 }).length > 0,
+      ).length;
+
+      return clip(
+        [
+          `会话集「${set.name}」 id=${set.id}`,
+          set.description ? `说明：${set.description}` : "",
+          `会话 ${members.length} 个，其中 ${scored} 个已评过分`,
+          "",
+          "会话列表：",
+          members.length > 0 ? memberLines(db, members) : "（还是空的：用 import_sessions 导入已有会话，或 create_task + run_task 跑新的）",
+          "",
+          `整集评分汇总：${aggText(overall)}`,
+          "",
+          "要对整集跑评测用 run_session_set_eval；要看某个会话的执行过程用 langfuse_get_trace（传它的 sessionId）。",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    },
+
+    run_session_set_eval: async (db: LangfuseDb, p: any) => {
+      let setId: string | null = p.sessionSetId ? String(p.sessionSetId) : null;
+      if (!setId && p.sessionSetName) {
+        const found = findSetByName(db, String(p.sessionSetName));
+        if (!found) throw new Error(`找不到名字像「${p.sessionSetName}」的会话集`);
+        setId = found.id;
+      }
+      if (!setId) throw new Error("sessionSetId 或 sessionSetName 必填");
+      const evaluatorIds = Array.isArray(p.evaluatorIds) ? p.evaluatorIds.map(String) : [];
+      if (evaluatorIds.length === 0) {
+        throw new Error("evaluatorIds 必填（先用 list_evaluators 拿 id）");
+      }
+      // 每次评测都是一条有名字的独立记录（界面上的"新建评测"就是这件事）。
+      // 助手没给名字也要给一个可辨认的默认名，否则评测记录列表里全是"未命名"。
+      const name =
+        String(p.name ?? "").trim() ||
+        `助手评测 ${new Date().toLocaleString("zh-CN", { hour12: false })}`;
+
+      const res = await evaluateSessionSet(db, getLangfuseRoot(), {
+        sessionSetId: setId,
+        name,
+        evaluatorIds,
+        scope: p.scope ?? "turn",
+        temperature: p.temperature,
+        maxTokens: p.maxTokens,
+      });
+
+      const agg = langfuseRepo.aggregateScores(db, { runId: res.evaluationId });
+      const bad = res.perSession.filter((s) => s.skipped || s.failureCount > 0);
+      return clip(
+        [
+          `已创建并跑完一次评测「${name}」（评测记录 id=${res.evaluationId}）：`,
+          `${res.memberCount} 个会话，实际评了 ${res.evaluatedCount} 个；评测器 ${res.evaluatorCount} 个 × 对象 ${res.targetCount} 个，写入 ${res.scoreCount} 条分数，耗时 ${(res.elapsedMs / 1000).toFixed(1)} 秒`,
+          "",
+          "这次评测里每个会话的结果：",
+          ...res.perSession.map(
+            (s) =>
+              `- ${s.label}：对象 ${s.targetCount}，分数 ${s.scoreCount}${s.failureCount > 0 ? `，失败 ${s.failureCount}` : ""}` +
+              `${s.skipped ? `（跳过：${s.skipped.slice(0, 120)}）` : ""}`,
+          ),
+          "",
+          `这次评测的整体结论：${aggText(agg)}`,
+          bad.length > 0
+            ? `\n有 ${bad.length} 个会话没跑出分或部分失败 —— 需要的话逐个看会话内容判断是数据问题还是评测器问题。`
+            : "",
+          "这条评测已经留在评测记录里了，之后可以用 list_evaluations 找到它、用 get_evaluation 再看结论。",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    },
+
+    list_evaluations: (db: LangfuseDb, p: any) => {
+      let setId: string | null = p.sessionSetId ? String(p.sessionSetId) : null;
+      if (!setId && p.sessionSetName) {
+        const found = findSetByName(db, String(p.sessionSetName));
+        if (found) setId = found.id;
+      }
+      const rows = langfuseRepo.listEvaluations(db, { sessionSetId: setId ?? undefined, limit: 50 });
+      if (rows.length === 0) {
+        return setId
+          ? "这个会话集还没有评测记录。用 run_session_set_eval 跑一次。"
+          : "还没有任何评测记录。";
+      }
+      return [
+        `评测记录 ${rows.length} 条（最近的在前）：`,
+        ...rows.map(
+          (e) =>
+            `- ${e.name ?? "（未命名）"}｜${e.session_set_name ?? (e.session_set_id ? "（会话集已删除）" : "独立评测")}｜${e.status}｜${e.score_count} 条分数｜${new Date(e.created_at).toLocaleString()}` +
+            `${e.score_names.length > 0 ? `\n    分数名：${e.score_names.join("、")}` : ""}\n    id=${e.id}`,
+        ),
+      ].join("\n");
+    },
+
+    get_evaluation: (db: LangfuseDb, p: any) => {
+      let id: string | null = p.evaluationId ? String(p.evaluationId) : null;
+      if (!id && p.name) {
+        const key = String(p.name).trim();
+        const all = langfuseRepo.listEvaluations(db, { limit: 200 });
+        const found = all.find((e) => e.name === key) ?? all.find((e) => (e.name ?? "").includes(key));
+        if (!found) throw new Error(`找不到名字像「${key}」的评测记录（用 list_evaluations 看有哪些）`);
+        id = found.id;
+      }
+      if (!id) throw new Error("evaluationId 或 name 必填");
+      const evaluation = langfuseRepo.getEvaluation(db, id);
+      if (!evaluation) throw new Error(`找不到评测记录 ${id}`);
+
+      const evaluatorId = p.evaluatorId ? String(p.evaluatorId) : undefined;
+      const overall = langfuseRepo.aggregateScores(db, { runId: id, evaluatorId });
+      const members = evaluation.session_set_id
+        ? langfuseRepo.listSessionSetMembers(db, evaluation.session_set_id)
+        : [];
+      const memberLines = members
+        .filter((m) => m.session_id)
+        .map((m) => {
+          const view = toMemberView(db, m, false);
+          const scores = langfuseRepo.aggregateScores(db, {
+            runId: id,
+            sessionId: m.session_id!,
+            evaluatorId,
+          });
+          const rows = langfuseRepo.listScores(db, { runId: id, sessionId: m.session_id!, limit: 5000 });
+          return `- ${view.label}｜${view.turns} 轮｜${rows.length} 条分数：${aggText(scores)}`;
+        });
+
+      return clip(
+        [
+          `评测「${evaluation.name ?? "（未命名）"}」 id=${evaluation.id}`,
+          `会话集：${evaluation.session_set_name ?? (evaluation.session_set_id ? "（已删除）" : "独立评测（不属于任何会话集）")}｜状态 ${evaluation.status}｜${new Date(evaluation.created_at).toLocaleString()}`,
+          evaluation.error ? `失败原因：${evaluation.error.slice(0, 300)}` : "",
+          "",
+          `整体结论：${aggText(overall)}`,
+          "",
+          "每个会话的结果：",
+          memberLines.length > 0 ? memberLines.join("\n") : "（这个会话集里没有会话了）",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    },
+
+    assign_runs: (db: LangfuseDb, p: any) => {
+      const runIds = Array.isArray(p.runIds) ? p.runIds.map(String) : [];
+      if (runIds.length === 0) throw new Error("runIds 至少要给一个");
+      let setId: string | null = null;
+      if (p.sessionSetId) setId = String(p.sessionSetId);
+      else if (p.sessionSetName) {
+        const found = findSetByName(db, String(p.sessionSetName));
+        if (found) setId = found.id;
+        else {
+          const created = langfuseRepo.createSessionSet(db, { name: String(p.sessionSetName) });
+          setId = created.id;
+        }
+      } else {
+        throw new Error("要归入哪里：给 sessionSetId 或 sessionSetName");
+      }
+      const moved = langfuseRepo.assignRunsToSessionSet(db, runIds, setId);
+      if (moved > 0) langfuseRepo.updateSessionSet(db, setId, {});
+      const set = langfuseRepo.getSessionSet(db, setId);
+      return `已把 ${moved} 个会话归入「${set?.name ?? setId}」（id=${setId}）。`;
+    },
+  });
 }
 
 /** 注册 Langfuse 相关的 host RPC handler（agent-core 侧调用，用于追踪采集） */

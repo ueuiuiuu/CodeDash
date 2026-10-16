@@ -66,10 +66,41 @@ export default function App() {
   type FileViewState = { path: string; content: string } | null;
   const [cleanViewFile, setCleanViewFile] = useState<FileViewState>(null); // Clean 右栏查看的文件
   const [gitPanelOpen, setGitPanelOpen] = useState(false); // Git 面板
+  /**
+   * 进 Langfuse 控制台之前的那个项目（有就显示「返回」按钮）。
+   *
+   * 只在"从某个项目点进控制台"时才有值：从欢迎页进入、或在控制台里退回欢迎页再进来，
+   * 都不会凭空造一个返回目标 —— 记着一个已经不成立的来源比没有按钮更容易误导人。
+   *
+   * 持久化到 localStorage：控制台是"上次打开的项目"，重启应用会直接落在它里面，
+   * 这时候「返回」比"退出 → 欢迎页 → 最近项目"方便得多。
+   */
+  const [returnProject, setReturnProject] = useState<{ path: string; type: ProjectType } | null>(() => {
+    try {
+      const raw = localStorage.getItem("udash_langfuse_return_project");
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { path?: unknown; type?: unknown };
+      return typeof parsed?.path === "string" && typeof parsed?.type === "string"
+        ? { path: parsed.path, type: parsed.type as ProjectType }
+        : null;
+    } catch {
+      return null;
+    }
+  });
 
   useEffect(() => {
     return editorStore.subscribe(() => setEditor({ ...editorStore.state }));
   }, []);
+
+  // 持久化「返回项目」：控制台重启后也能一键回到进来之前那个项目
+  useEffect(() => {
+    try {
+      if (returnProject) localStorage.setItem("udash_langfuse_return_project", JSON.stringify(returnProject));
+      else localStorage.removeItem("udash_langfuse_return_project");
+    } catch {
+      // 存不进去不影响使用，最多是重启后不显示返回按钮
+    }
+  }, [returnProject]);
 
   // 启动时恢复 LLM 设置
   useEffect(() => {
@@ -245,6 +276,9 @@ export default function App() {
   async function openProject(folderPath: string, forceType?: ProjectType, forceMetadata?: ProjectMetadata) {
     setOpeningProject(true);
     try {
+      // 打开了别的项目（不是控制台）→ 之前记的"返回目标"就不成立了，清掉，
+      // 免得下次进控制台时按钮指向一个用户早就离开的项目
+      if (forceType !== "langfuse") setReturnProject((prev) => (prev ? null : prev));
       // 读取或确定项目类型
       let type: ProjectType = forceType || "standard";
       let metadata: ProjectMetadata | undefined = forceMetadata;
@@ -360,13 +394,26 @@ export default function App() {
 
   // 打开 Langfuse 模式（全局单例：先幂等初始化固定目录，再按 langfuse 类型打开）
   const handleOpenLangfuse = useCallback(async () => {
+    // 记住"从哪个项目进来的"，控制台顶栏就能给一个「返回 <项目>」。
+    // 从欢迎页进来时没有来源项目，这里自然记住 null，按钮也就不显示。
+    setReturnProject(
+      workspaceRoot && projectType !== "langfuse" ? { path: workspaceRoot, type: projectType } : null,
+    );
     try {
       const { root } = await window.udash.langfuseInit();
       await openProject(root, "langfuse", { singleton: true });
     } catch {
       // 初始化失败则停留在欢迎页
     }
-  }, []);
+  }, [workspaceRoot, projectType]);
+
+  /** 从控制台回到进来之前那个项目（不带 forceType，让它照常读项目自己的 config） */
+  const handleReturnToProject = useCallback(async () => {
+    const target = returnProject;
+    if (!target) return;
+    setReturnProject(null);
+    await openProject(target.path);
+  }, [returnProject]);
 
   // Clean 模式：从文件树选择文件后读取并显示
   const handleCleanFileSelect = useCallback(async (filePath: string) => {
@@ -477,6 +524,7 @@ export default function App() {
         onBrowserNavigate={(url) => setNavigateBrowserTo(url)}
         onBrowserNavigated={() => setNavigateBrowserTo(null)}
         onToggleSessions={() => setSessionPanelOpen((v) => !v)}
+        onOpenLangfuse={handleOpenLangfuse}
         onExitProject={() => {
           editorStore.closeAllVirtualDocs();
           setWorkspaceRoot("");
@@ -499,6 +547,8 @@ export default function App() {
         workspaceRoot={workspaceRoot}
         isActive={isActive}
         windowMaximized={windowMaximized}
+        returnProjectName={returnProject ? returnProject.path.split(/[/\\]/).filter(Boolean).pop() ?? "" : ""}
+        onReturnToProject={returnProject ? () => void handleReturnToProject() : undefined}
         onExitProject={() => {
           setWorkspaceRoot("");
           editorStore.setWorkspaceRoot("");
@@ -578,6 +628,7 @@ export default function App() {
         onToggleFileMenu={() => setFileMenuOpen(!fileMenuOpen)}
         
         onToggleSessions={() => setSessionPanelOpen(!sessionPanelOpen)}
+        onOpenLangfuse={handleOpenLangfuse}
         onToggleRecentProjects={() => setRecentProjectsOpen(!recentProjectsOpen)}
         onToggleSettings={() => setCleanCenterView(prev => prev === "settings" ? "chat" : "settings")}
         onCreateProject={() => { setFileMenuOpen(false); setCreateProjectOpen(true); }}
@@ -760,6 +811,11 @@ export default function App() {
             title="Git"
           >
             Git
+          </button>
+          {/* 进 Langfuse 控制台：它是全局单例项目（评测 / 追踪），
+              不是在当前项目里开个面板 —— 点了会整块切到那个项目，当前项目进"最近项目" */}
+          <button className="tb-btn" onClick={() => void handleOpenLangfuse()} title="打开 Langfuse 控制台">
+            Langfuse
           </button>
           <span className="win-ctrl-sep" />
           <button className="win-ctrl-btn" onClick={() => window.udash.windowMinimize()} title="Minimize">

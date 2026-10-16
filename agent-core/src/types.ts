@@ -168,6 +168,17 @@ export type Session = {
   compressionMode?: "async" | "sync" | "manual";
   /** 上次运行时的上下文 token 估算（持久化供 UI 显示） */
   lastCtxTokens?: number;
+  /**
+   * 同步模式的阻塞压缩产物：一段覆盖 turns 前 ctxSummaryTurns 轮的摘要。
+   *
+   * 为什么必须持久化：同步模式的消息就是"轮次原文全量拼接"，压缩只在当前这一轮的
+   * messages 数组里生效。不写回会话的话，下一轮 buildMessages 又拿到同一份全量轮次，
+   * 于是每一轮都要重新压一遍（每轮多一次 LLM 调用），而且消息数组的形状每轮都变，
+   * 前缀缓存彻底失效。写回之后，摘要就成了新的稳定前缀，只在下次越过阈值时才更新。
+   */
+  ctxSummary?: string;
+  /** ctxSummary 覆盖了 turns 里的前多少轮（被摘要替代的那些轮次不再注入原文） */
+  ctxSummaryTurns?: number;
 };
 
 // --- 流事件 ---

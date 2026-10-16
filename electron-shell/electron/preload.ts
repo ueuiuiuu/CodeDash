@@ -302,6 +302,9 @@ const api = {
     ipcRenderer.invoke("langfuse:runs:update", id, patch),
   langfuseRunsDelete: (id: string): Promise<boolean> => ipcRenderer.invoke("langfuse:runs:delete", id),
   langfuseRunsRerun: (id: string): Promise<any> => ipcRenderer.invoke("langfuse:runs:rerun", id),
+  /** 未归类的执行有多少条（会话集列表里那个「未归类」分组的计数） */
+  langfuseRunsCountUnassigned: (): Promise<number> =>
+    ipcRenderer.invoke("langfuse:runs:countUnassigned"),
 
   /** 执行一个任务：驱动 agent-core 建会话并跑一轮对话，可选跑完顺带评测 */
   langfuseRunsExecute: (
@@ -325,6 +328,63 @@ const api = {
     ipcRenderer.on("langfuse:run-changed", handler);
     return () => ipcRenderer.removeListener("langfuse:run-changed", handler);
   },
+
+  // 会话集（一组会话的容器）
+  langfuseSessionSetsList: (): Promise<any[]> => ipcRenderer.invoke("langfuse:sessionSets:list"),
+  langfuseSessionSetsGet: (sessionSetId: string): Promise<any> =>
+    ipcRenderer.invoke("langfuse:sessionSets:get", sessionSetId),
+  langfuseSessionSetsCreate: (input: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:sessionSets:create", input),
+  langfuseSessionSetsUpdate: (id: string, patch: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:sessionSets:update", id, patch),
+  langfuseSessionSetsDelete: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke("langfuse:sessionSets:delete", id),
+  /** 把若干条执行归入会话集；sessionSetId 传 null 表示移出（回到未归类） */
+  langfuseSessionSetsAssign: (payload: {
+    runIds: string[];
+    sessionSetId: string | null;
+  }): Promise<{ moved: number }> => ipcRenderer.invoke("langfuse:sessionSets:assign", payload),
+  /** 从数据集跑出一个会话集：每个条目的 input 变成一个会话，然后立刻整集跑起来 */
+  langfuseSessionSetsCreateFromDataset: (payload: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:sessionSets:createFromDataset", payload),
+  /** 重跑集里失败的会话（先重置状态再排队） */
+  langfuseSessionSetsRerunFailed: (payload: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:sessionSets:rerunFailed", payload),
+  /** 每个数据集被跑成了多少组会话集 */
+  langfuseSessionSetsCountsByDataset: (): Promise<Record<string, number>> =>
+    ipcRenderer.invoke("langfuse:sessionSets:countsByDataset"),
+
+  // 提示词版本库（槽位目录在渲染层的 PROMPT_DEFS 里）
+  langfusePromptsList: (slot?: string): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:prompts:list", slot),
+  langfusePromptsCreate: (payload: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:prompts:create", payload),
+  langfusePromptsUpdate: (id: string, patch: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:prompts:update", id, patch),
+  langfusePromptsDelete: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke("langfuse:prompts:delete", id),
+  /** target: console=控制台用哪版 / udash=推给 UDash 哪版（同槽位互斥） */
+  langfusePromptsSetActive: (id: string, target: "console" | "udash", active: boolean): Promise<any> =>
+    ipcRenderer.invoke("langfuse:prompts:setActive", id, target, active),
+  /** 控制台当前激活的全部覆盖（slot → 文本） */
+  langfusePromptsConsoleOverrides: (): Promise<Record<string, string>> =>
+    ipcRenderer.invoke("langfuse:prompts:consoleOverrides"),
+  /** 可导入的 UDash 会话（跨项目） */
+  langfuseUdashSessionsList: (): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:udashSessions:list"),
+  /** 导入会话到会话集（不给 sessionSetId 就先新建一个集），同时重建追踪数据 */
+  langfuseSessionSetsImport: (payload: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:sessionSets:importSessions", payload),
+
+  // 评测记录：每次评测都是一条独立记录，带名字
+  langfuseEvaluationsCreate: (payload: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:evaluations:create", payload),
+  langfuseEvaluationsList: (opts?: Record<string, unknown>): Promise<any[]> =>
+    ipcRenderer.invoke("langfuse:evaluations:list", opts ?? {}),
+  langfuseEvaluationsGet: (payload: Record<string, unknown>): Promise<any> =>
+    ipcRenderer.invoke("langfuse:evaluations:get", payload),
+  langfuseEvaluationsDelete: (id: string): Promise<boolean> =>
+    ipcRenderer.invoke("langfuse:evaluations:delete", id),
 
   // 评分
   langfuseScoresList: (opts?: Record<string, unknown>): Promise<any[]> =>

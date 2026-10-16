@@ -19,23 +19,38 @@ import "../langfuse/index.css";
 
 import { useT } from "../i18n";
 import { Button, cn } from "../langfuse/ui-kit";
+import AgentPanel from "../langfuse/panels/AgentPanel";
 import DatasetsPanel from "../langfuse/panels/DatasetsPanel";
 import EvaluatorsPanel from "../langfuse/panels/EvaluatorsPanel";
 import RulesPanel from "../langfuse/panels/RulesPanel";
-import RunsPanel from "../langfuse/panels/RunsPanel";
+import PromptsPanel from "../langfuse/panels/PromptsPanel";
+import SessionSetsPanel from "../langfuse/panels/SessionSetsPanel";
 import ScoresPanel from "../langfuse/panels/ScoresPanel";
 import TracesPanel from "../langfuse/panels/TracesPanel";
 import SettingsPanel from "../langfuse/panels/SettingsPanel";
 
-type Section = "datasets" | "evaluators" | "rules" | "runs" | "scores" | "traces" | "settings";
+type Section =
+  | "agent"
+  | "datasets"
+  | "evaluators"
+  | "rules"
+  | "runs"
+  | "scores"
+  | "traces"
+  | "prompts"
+  | "settings";
 
 const SECTIONS: Array<{ id: Section; icon: string; labelKey: string }> = [
+  { id: "agent", icon: "✦", labelKey: "langfuse.nav.agent" },
   { id: "datasets", icon: "▦", labelKey: "langfuse.nav.datasets" },
   { id: "evaluators", icon: "⚖", labelKey: "langfuse.nav.evaluators" },
   { id: "rules", icon: "⌘", labelKey: "langfuse.nav.rules" },
-  { id: "runs", icon: "▶", labelKey: "langfuse.nav.runs" },
+  // id 沿用 runs：跨面板跳转（其它面板的 onNavigate）还按这个名字指过来。
+  // 用户看到的是「会话集」—— 一个集是一组会话，每个会话是一次对话。
+  { id: "runs", icon: "▶", labelKey: "langfuse.nav.sessionSets" },
   { id: "scores", icon: "★", labelKey: "langfuse.nav.scores" },
   { id: "traces", icon: "≡", labelKey: "langfuse.nav.traces" },
+  { id: "prompts", icon: "✎", labelKey: "langfuse.nav.prompts" },
   { id: "settings", icon: "⚙", labelKey: "langfuse.nav.settings" },
 ];
 
@@ -43,6 +58,9 @@ type Props = {
   workspaceRoot: string;
   isActive: boolean;
   windowMaximized: boolean;
+  /** 进来之前那个项目的名字（有值才显示「返回」） */
+  returnProjectName?: string;
+  onReturnToProject?: () => void;
   onExitProject: () => void;
   onWindowMinimize: () => void;
   onWindowMaximize: () => void;
@@ -54,6 +72,8 @@ export default function LangfuseLayout(props: Props) {
     workspaceRoot,
     isActive,
     windowMaximized,
+    returnProjectName,
+    onReturnToProject,
     onExitProject,
     onWindowMinimize,
     onWindowMaximize,
@@ -103,6 +123,7 @@ export default function LangfuseLayout(props: Props) {
   }, []);
 
   const content = useMemo(() => {
+    // 助手不在这个 switch 里 —— 它由下面的布局常驻挂载，见那里的注释
     switch (section) {
       case "datasets":
         return <DatasetsPanel />;
@@ -111,7 +132,7 @@ export default function LangfuseLayout(props: Props) {
       case "rules":
         return <RulesPanel onNavigate={navigate} />;
       case "runs":
-        return <RunsPanel workspaceRoot={workspaceRoot} onNavigate={navigate} />;
+        return <SessionSetsPanel workspaceRoot={workspaceRoot} onNavigate={navigate} />;
       case "scores":
         return <ScoresPanel onNavigate={navigate} />;
       case "traces":
@@ -121,6 +142,8 @@ export default function LangfuseLayout(props: Props) {
             onFocusHandled={() => setFocusSessionId(null)}
           />
         );
+      case "prompts":
+        return <PromptsPanel />;
       case "settings":
         return <SettingsPanel defaultWorkspaceRoot={workspaceRoot} />;
       default:
@@ -140,6 +163,17 @@ export default function LangfuseLayout(props: Props) {
           {workspaceRoot}
         </span>
         <div className="ml-auto flex items-center gap-1">
+          {/* 返回进来之前那个项目：控制台是全局单例项目，从项目里点进来的人多半要回去 */}
+          {returnProjectName && onReturnToProject ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onReturnToProject}
+              title={`返回项目 ${returnProjectName}`}
+            >
+              {t("langfuse.backToProject", { name: returnProjectName })}
+            </Button>
+          ) : null}
           <Button variant="ghost" size="sm" onClick={onExitProject} title={t("langfuse.exit")}>
             {t("langfuse.exit")}
           </Button>
@@ -182,8 +216,19 @@ export default function LangfuseLayout(props: Props) {
           ))}
         </nav>
 
-        {/* 内容区 */}
-        <main className="min-w-0 flex-1 overflow-auto bg-background p-4">{content}</main>
+        {/* 内容区。
+            助手面板**常驻挂载**，只靠 hidden 切显隐：它的对话流是活的，
+            卸载会丢掉正在流式的回答与滚动位置（切到「任务」看进度再切回来是最常见的用法）。
+            其余的栏目是纯查询视图，按需挂载更省事。
+            两层都用 absolute inset-0 铺满，这样各自的内部滚动互不干扰。 */}
+        <main className="relative min-w-0 flex-1 bg-background">
+          <div className={cn("absolute inset-0 flex min-h-0 flex-col", section !== "agent" && "hidden")}>
+            <AgentPanel workspaceRoot={workspaceRoot} visible={section === "agent"} />
+          </div>
+          {section !== "agent" ? (
+            <div className="absolute inset-0 overflow-auto p-4">{content}</div>
+          ) : null}
+        </main>
       </div>
     </div>
   );

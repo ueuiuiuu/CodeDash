@@ -118,6 +118,25 @@ check(
   dbm.listDatasetItems(db, { datasetId: ds.id, status: "ARCHIVED" }).length === 1,
 );
 
+// 条目的输入是"一次会话的输入"，可以多轮；三种历史形态都要能读成轮次列表
+{
+  const multi = dbm.createDatasetItem(db, {
+    datasetId: ds.id,
+    input: dbm.buildItemInput(["先读一下 README", "然后总结成三句话"]),
+  });
+  check("多轮输入存成 {turns:[...]}", JSON.parse(multi.input).turns.length === 2);
+  check(
+    "itemInputTurns 解析多轮",
+    JSON.stringify(dbm.itemInputTurns(multi.input)) ===
+      JSON.stringify(["先读一下 README", "然后总结成三句话"]),
+  );
+  check("itemInputTurns 解析纯字符串形态", dbm.itemInputTurns('"一句话"').length === 1);
+  check("itemInputTurns 解析裸文本（不是 JSON）", dbm.itemInputTurns("没写引号的一句话")[0] === "没写引号的一句话");
+  check("itemInputTurns 对结构化 JSON 兜底成一整轮", dbm.itemInputTurns('{"k":1}')[0].includes('"k"'));
+  check("itemInputTurns 对空输入返回空数组", dbm.itemInputTurns(null).length === 0);
+  check("itemInputTurns 丢掉空白轮次", dbm.itemInputTurns('{"turns":["a","  ","b"]}').length === 2);
+}
+
 // ---------- 评测器与版本 ----------
 console.log("\n[evaluators]");
 const evRule = dbm.createEvaluator(db, { name: "含关键词", type: "RULE" });
@@ -172,7 +191,9 @@ const r1 = dbm.createRun(db, {
   config: { model: "gpt-4o" },
 });
 check("createRun 默认 PENDING", r1.status === "PENDING" && r1.kind === "SESSION");
-const r2 = dbm.createRun(db, { kind: "EVAL", sessionId: "sess-1", ruleId: rule.id });
+const r2 = dbm.createRun(db, { kind: "SESSION", sessionId: "sess-1", ruleId: rule.id });
+// 队列只领"会话"类型的执行（kind='SESSION'）：评测批次不是对话，跑不了
+const evalRun = dbm.createRun(db, { kind: "EVAL", sessionId: "sess-1", ruleId: rule.id });
 
 const claimed = dbm.claimNextPendingRun(db);
 check("claimNextPendingRun 取最早的一条并置 RUNNING", claimed.id === r1.id && claimed.status === "RUNNING");
@@ -181,11 +202,15 @@ check(
   "再次 claim 取到下一条（严格 FIFO，靠 rowid tiebreaker）",
   claimed2.id === r2.id && claimed2.status === "RUNNING",
 );
-check("队列空了返回 null", dbm.claimNextPendingRun(db) === null);
+check(
+  "评测批次不会被队列领走（它不是对话）",
+  dbm.getRun(db, evalRun.id).status === "PENDING",
+);
+check("队列里没有可跑的会话时返回 null", dbm.claimNextPendingRun(db) === null);
 check(
   "listRuns 按 status 过滤",
   dbm.listRuns(db, { status: "RUNNING" }).length === 2 &&
-    dbm.listRuns(db, { status: "PENDING" }).length === 0,
+    dbm.listRuns(db, { status: "PENDING" }).length === 1,
 );
 const done = dbm.updateRun(db, r1.id, { status: "COMPLETED", endedAt: Date.now(), sessionId: "sess-9" });
 check("updateRun", done.status === "COMPLETED" && done.session_id === "sess-9");
@@ -411,6 +436,54 @@ check("可切回 inherit", dbm.getEvalModelConfig(db).mode === "inherit");
   upgraded.close();
 }
 
+// 老库升级路径：会话集上线之前的库没有 session_sets 表，runs 也少三列。
+// 升级后应当补列/建表，并且老数据仍然可读、可归入会话集。
+{
+  const legacyPath = path.join(dataDir, "legacy-runs.db");
+  const legacy = new Database(legacyPath);
+  legacy.pragma("journal_mode = WAL");
+  legacy.exec(`
+    CREATE TABLE runs (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      parent_run_id TEXT,
+      workspace_root TEXT,
+      session_id TEXT,
+      dataset_id TEXT,
+      rule_id TEXT,
+      config_json TEXT,
+      error TEXT,
+      prompt TEXT,
+      started_at INTEGER,
+      ended_at INTEGER,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    INSERT INTO runs (id, kind, status, prompt, created_at, updated_at)
+    VALUES ('legacy-run-1', 'SESSION', 'COMPLETED', '老版本的执行', 1, 1);
+  `);
+  legacy.close();
+
+  const upgraded = dbm.openLangfuseDb(legacyPath);
+  const legacyRun = dbm.getRun(upgraded, "legacy-run-1");
+  check("迁移后老执行仍可读", legacyRun !== null && legacyRun.prompt === "老版本的执行");
+  check("迁移后补上 session_set_id 列（老数据为空 → 未归类）", legacyRun.session_set_id === null);
+  check("迁移后补上 dataset_item_id 列", "dataset_item_id" in legacyRun && legacyRun.dataset_item_id === null);
+  check("迁移后补上 name 列", "name" in legacyRun && legacyRun.name === null);
+  check("迁移后会话集表已建好", dbm.listSessionSets(upgraded).length === 0);
+
+  const set = dbm.createSessionSet(upgraded, { name: "升级后新建的集" });
+  check("迁移后可以新建会话集", set.id.length > 0 && set.dataset_id === null);
+  check(
+    "迁移后可以把老执行归入会话集",
+    dbm.assignRunsToSessionSet(upgraded, ["legacy-run-1"], set.id) === 1 &&
+      dbm.listSessionSetMembers(upgraded, set.id).length === 1,
+  );
+  check("迁移后重跑会克隆归属", dbm.rerunRun(upgraded, "legacy-run-1").session_set_id === set.id);
+  upgraded.close();
+}
+
 // ---------- 孤儿恢复 ----------
 console.log("\n[孤儿恢复]");
 const dsTmp = dbm.createDataset(db, { name: "待删数据集" });
@@ -424,9 +497,45 @@ check("重建库时创建了占位数据集", !!recovered);
 check("两个悬空条目被迁入占位集", recovered && recovered.item_count === 2);
 check("原数据集已不在", !dbm.listDatasets(db).some((d) => d.name === "待删数据集"));
 
+// ---------- 提示词版本库 ----------
+console.log("\n[prompt_versions]");
+{
+  const slot = "system.main";
+  const v1 = dbm.createPromptVersion(db, { slot, name: "v1-精简", content: "第一版内容" });
+  const v2 = dbm.createPromptVersion(db, { slot, name: "v2-严格", content: "第二版内容" });
+  check("新建版本默认都不激活", v1.active_in_console === 0 && v1.pushed_to_udash === 0);
+  check("按槽位列出", dbm.listPromptVersions(db, slot).length === 2);
+
+  const c1 = dbm.setPromptVersionActive(db, v1.id, "console", true);
+  check("控制台激活", c1.active_in_console === 1);
+  const c2 = dbm.setPromptVersionActive(db, v2.id, "console", true);
+  check("同槽位控制台激活互斥（后激活的生效）", c2.active_in_console === 1);
+  check(
+    "被顶掉的那版被清 0",
+    dbm.listPromptVersions(db, slot).find((v) => v.id === v1.id).active_in_console === 0,
+  );
+
+  const u1 = dbm.setPromptVersionActive(db, v1.id, "udash", true);
+  check("推到 UDash", u1.pushed_to_udash === 1);
+  check("推 UDash 不影响控制台激活", u1.active_in_console === 0);
+  check(
+    "两个标记可以落在不同版本上",
+    dbm.listPromptVersions(db, slot).find((v) => v.id === v2.id).active_in_console === 1,
+  );
+
+  const overrides = dbm.activeConsolePromptOverrides(db);
+  check("取控制台激活的覆盖", overrides[slot] === "第二版内容");
+
+  check("取消激活", dbm.setPromptVersionActive(db, v2.id, "console", false).active_in_console === 0);
+  check("取消后覆盖里不再有它", dbm.activeConsolePromptOverrides(db)[slot] === undefined);
+
+  check("更新版本内容", dbm.updatePromptVersion(db, v1.id, { content: "改过的内容" }).content === "改过的内容");
+  check("删除版本", dbm.deletePromptVersion(db, v1.id) === true);
+  check("删除后只剩一条", dbm.listPromptVersions(db, slot).length === 1);
+}
+
 db.close();
-console.log("\n结果: " + pass + " 通过, " + fail + " 失败");
-console.log("数据目录: " + dataDir);
+console.log("\n结果: " + pass + " 通过, " + fail + " 失败");console.log("数据目录: " + dataDir);
 
 // 清理打包产物，保留数据目录便于排查
 try {

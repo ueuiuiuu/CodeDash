@@ -38,13 +38,22 @@ import { chatCompletion, extractJson, withJsonInstruction, type ChatMessage, typ
 // ============================================================
 
 /** 一次评测的输入：字段名与规则型评测器的 field 取值一一对应 */
+/** 评测粒度。turn/generation 是"按步评"，session 是"整段对话评"。 */
+export type EvalScope = "turn" | "generation" | "session" | "both";
+
 export type EvalTarget = {
   input: unknown;
   output: unknown;
   metadata: unknown;
   toolCalls: string[] | null;
   name: string | null;
-  /** 数据集条目才有；用于"与期望输出比对"类评测 */
+  /**
+   * 期望输出。只有"会话来自数据集条目"时才有值 —— 会话集就是从数据集的输入生成的，
+   * 所以这层对应是精确的（见 runs.dataset_item_id）。
+   *
+   * 注意解读方式：挂在 turn 粒度上时，它表示"这一段相对最终期望"，早期轮次被判成
+   * 没达成是正常的。要判断"这次对话整体达标了吗"，用 scope="session"。
+   */
   expectedOutput?: unknown;
   /** 溯源信息，落分时写入 */
   traceId?: string | null;
@@ -790,10 +799,30 @@ export async function runEvaluatorOnTarget(opts: RunEvaluatorOptions): Promise<n
 export function buildTargetsFromSession(
   db: LangfuseDb,
   sessionId: string,
-  scope: "turn" | "generation" | "both",
+  scope: EvalScope,
 ): EvalTarget[] {
   const traces = repo.listTraces(db, { sessionId, limit: 1000 });
   const targets: EvalTarget[] = [];
+
+  // 整段对话一个对象：回答"这次对话整体达标了吗"。
+  // 输入取最早那轮的输入、输出取最晚那轮 —— 开了自动推进之后，
+  // 中间轮次是过程，最终产出才是要判的东西。
+  if (scope === "session") {
+    if (traces.length === 0) return [];
+    const sorted = [...traces].sort((a, b) => a.timestamp - b.timestamp);
+    const first = sorted[0];
+    const last = sorted[sorted.length - 1];
+    return [
+      {
+        input: repo.json.parse<unknown>(first.input, null),
+        output: repo.json.parse<unknown>(last.output, null),
+        metadata: { source: "session-traces", turns: traces.length, sessionId },
+        toolCalls: null,
+        name: `整段对话（${traces.length} 轮）`,
+        traceId: last.id,
+      },
+    ];
+  }
 
   for (const trace of traces) {
     if (scope === "turn" || scope === "both") {
@@ -850,10 +879,40 @@ export type EvaluateSessionResult = {
  */
 export function buildTargetsFromHistory(
   history: unknown,
-  scope: "turn" | "generation" | "both",
+  scope: EvalScope,
 ): EvalTarget[] {
   if (!Array.isArray(history)) return [];
   const targets: EvalTarget[] = [];
+
+  // 整段对话一个对象（与 trace 路径同义）：输入取首条用户消息、输出取最后一条助手回复。
+  // 只有用户消息或只有助手回复的残会话也照样给一个对象 —— 有内容就该能评。
+  if (scope === "session") {
+    const textsOf = (role: string) =>
+      history
+        .flatMap((t) =>
+          Array.isArray((t as { messages?: unknown })?.messages)
+            ? ((t as { messages: Array<Record<string, unknown>> }).messages)
+            : [],
+        )
+        .filter((m) => m?.role === role)
+        .map((m) => (typeof m.content === "string" ? m.content : ""))
+        .filter(Boolean);
+    const firstUser = textsOf("user")[0] ?? null;
+    const assistants = textsOf("assistant");
+    const lastAssistant = assistants[assistants.length - 1] ?? null;
+    if (!firstUser && !lastAssistant) return [];
+    return [
+      {
+        input: firstUser,
+        output: lastAssistant,
+        metadata: { source: "session-history", turns: history.length },
+        toolCalls: null,
+        name: `整段对话（${history.length} 轮）`,
+        traceId: null,
+        observationId: null,
+      },
+    ];
+  }
 
   history.forEach((rawTurn, turnIndex) => {
     const messages = Array.isArray((rawTurn as { messages?: unknown })?.messages)

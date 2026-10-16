@@ -47,6 +47,8 @@ type Props = {
   onBrowserNavigated: () => void;
   onToggleSessions: () => void;
   onExitProject: () => void;
+  /** 进 Langfuse 控制台（全局单例项目） */
+  onOpenLangfuse?: () => void;
   onCreateProject: () => void;
   onWindowMinimize: () => void;
   onWindowMaximize: () => void;
@@ -72,6 +74,7 @@ export default function LearnLayout(props: Props) {
     onBrowserNavigate,
     onBrowserNavigated,
     onToggleSessions,
+    onOpenLangfuse,
     onExitProject,
     onCreateProject,
     onWindowMinimize,
@@ -228,6 +231,11 @@ export default function LearnLayout(props: Props) {
             >
               Sessions
             </button>
+            {onOpenLangfuse ? (
+              <button className="tb-btn" onClick={onOpenLangfuse} title="打开 Langfuse 控制台">
+                Langfuse
+              </button>
+            ) : null}
             <span className="win-ctrl-sep" />
             <button className="win-ctrl-btn" onClick={onWindowMinimize} title="Minimize">
               <svg width="11" height="11" viewBox="0 0 11 11">

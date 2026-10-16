@@ -11,19 +11,27 @@
 
 import type {
   AutoContinueOptions,
+  CreateFromDatasetResult,
   Dataset,
   DatasetItem,
   DatasetWithCount,
   EvalModelConfig,
   EvalPreviewResult,
   EvalRunSummary,
+  EvalScope,
   EvalTargetInput,
+  EvaluationDetail,
+  EvaluationRecord,
+  EvaluationRunResult,
   EvaluationRule,
   EvaluationRuleAssignment,
   Evaluator,
   EvaluatorVersion,
   EvaluatorWithLatest,
+  ImportSessionsResult,
   Observation,
+  PromptVersion,
+  RerunFailedResult,
   RuleWithEvaluators,
   Run,
   RunKind,
@@ -33,9 +41,13 @@ import type {
   ScoreAggregateRow,
   ScoreCategoryCount,
   ResolvedEvalConnection,
+  SessionSet,
+  SessionSetDetail,
+  SessionSetWithCounts,
   Trace,
   TraceSessionSummary,
   TraceSetting,
+  UdashSessionSummary,
   VariableMapping,
 } from "../../store/langfuse-types";
 
@@ -157,13 +169,21 @@ export const lfApi = {
   },
 
   runs: {
-    list: (opts?: { status?: RunStatus; kind?: RunKind; sessionId?: string; limit?: number }) =>
-      bridge().langfuseRunsList(opts as Record<string, unknown> | undefined) as Promise<Run[]>,
+    list: (opts?: {
+      status?: RunStatus;
+      kind?: RunKind;
+      sessionId?: string;
+      sessionSetId?: string;
+      unassigned?: boolean;
+      limit?: number;
+    }) => bridge().langfuseRunsList(opts as Record<string, unknown> | undefined) as Promise<Run[]>,
     get: (id: string): Promise<Run | null> => bridge().langfuseRunsGet(id),
     create: (input: {
       kind: RunKind;
       workspaceRoot?: string | null;
       sessionId?: string | null;
+      /** 归入哪个会话集；不传就落在「未归类」 */
+      sessionSetId?: string | null;
       datasetId?: string | null;
       ruleId?: string | null;
       config?: unknown;
@@ -181,6 +201,8 @@ export const lfApi = {
       },
     ): Promise<Run | null> => bridge().langfuseRunsUpdate(id, patch),
     remove: (id: string): Promise<boolean> => bridge().langfuseRunsDelete(id),
+    /** 未归类的执行有多少条（会话集列表里「未归类」分组的计数） */
+    countUnassigned: (): Promise<number> => bridge().langfuseRunsCountUnassigned(),
     /** 重跑：克隆一次执行，parent_run_id 指向原任务 */
     rerun: (id: string): Promise<Run | null> => bridge().langfuseRunsRerun(id),
 
@@ -191,28 +213,150 @@ export const lfApi = {
       evaluateAfter?: { evaluatorIds: string[]; scope?: "turn" | "generation" | "both" } | null;
     }): Promise<{ started: boolean; reason?: string }> => bridge().langfuseRunsExecute(payload),
 
-    /** 串行执行队列里所有待执行任务（后台执行） */
-    executeQueue: (payload?: { limit?: number }) => bridge().langfuseRunsExecuteQueue(payload),
+    /** 串行执行会话集里待执行的会话（后台执行） */
+    executeQueue: (payload: { sessionSetId: string; limit?: number }) =>
+      bridge().langfuseRunsExecuteQueue(payload),
 
     /** 监听任务状态变化 */
     onChanged: (callback: (payload: { runId: string }) => void): (() => void) =>
       bridge().onLangfuseRunChanged(callback),
   },
 
+  /** 会话集：把数据集跑一遍的结果快照（一个数据集可以跑出多组） */
+  sessionSets: {
+    list: (): Promise<SessionSetWithCounts[]> => bridge().langfuseSessionSetsList(),
+    /** sessionSetId 传 UNASSIGNED_SET_ID 可以看"未归类"这个虚拟分组 */
+    get: (sessionSetId: string): Promise<SessionSetDetail | null> =>
+      bridge().langfuseSessionSetsGet(sessionSetId),
+    create: (input: {
+      name: string;
+      description?: string | null;
+      datasetId?: string | null;
+      workspaceRoot?: string | null;
+    }): Promise<SessionSet> => bridge().langfuseSessionSetsCreate(input),
+    update: (
+      id: string,
+      patch: {
+        name?: string;
+        description?: string | null;
+        datasetId?: string | null;
+        workspaceRoot?: string | null;
+      },
+    ): Promise<SessionSet | null> => bridge().langfuseSessionSetsUpdate(id, patch),
+    remove: (id: string): Promise<boolean> => bridge().langfuseSessionSetsDelete(id),
+    /** 归入/移出：sessionSetId 传 null 表示移出（回到未归类） */
+    assign: (payload: { runIds: string[]; sessionSetId: string | null }): Promise<{ moved: number }> =>
+      bridge().langfuseSessionSetsAssign(payload),
+    /** 从数据集跑出一个会话集：每个条目的 input 变成一个会话，然后立刻整集跑起来 */
+    createFromDataset: (payload: {
+      datasetId: string;
+      name: string;
+      description?: string | null;
+      workspaceRoot?: string | null;
+      autoContinue?: AutoContinueOptions | null;
+      /** 工具白名单（RBAC 角色的 toolNames）；不传 = 全量工具 */
+      allowedTools?: string[] | null;
+      limit?: number;
+    }): Promise<CreateFromDatasetResult> => bridge().langfuseSessionSetsCreateFromDataset(payload),
+    /** 重跑集里失败的会话（先重置状态再排队） */
+    rerunFailed: (payload: {
+      sessionSetId: string;
+      limit?: number;
+    }): Promise<RerunFailedResult> => bridge().langfuseSessionSetsRerunFailed(payload),
+    /** 每个数据集被跑成了多少组会话集 */
+    countsByDataset: (): Promise<Record<string, number>> =>
+      bridge().langfuseSessionSetsCountsByDataset(),
+  },
+
+  /**
+   * 提示词版本库。
+   *
+   * 槽位目录（有哪些 key、叫什么、默认文本）在 store/prompts.ts 的 PROMPT_DEFS 里，
+   * 这里只管版本的存取与两个激活标记：
+   *   console —— 控制台跑会话/任务时用哪一版（按调用传给 agent-core，不碰全局设置）
+   *   udash   —— 哪一版推给 UDash（由调用方写 localStorage + config/set，与设置页共用同一套函数）
+   */
+  prompts: {
+    list: (slot?: string): Promise<PromptVersion[]> => bridge().langfusePromptsList(slot),
+    create: (input: {
+      slot: string;
+      name: string;
+      content: string;
+      note?: string | null;
+    }): Promise<PromptVersion> => bridge().langfusePromptsCreate(input),
+    update: (
+      id: string,
+      patch: { name?: string; content?: string; note?: string | null },
+    ): Promise<PromptVersion | null> => bridge().langfusePromptsUpdate(id, patch),
+    remove: (id: string): Promise<boolean> => bridge().langfusePromptsDelete(id),
+    setActive: (
+      id: string,
+      target: "console" | "udash",
+      active: boolean,
+    ): Promise<PromptVersion | null> => bridge().langfusePromptsSetActive(id, target, active),
+    consoleOverrides: (): Promise<Record<string, string>> =>
+      bridge().langfusePromptsConsoleOverrides(),
+  },
+
+  /** 评测记录：每次评测都是一条独立记录，带名字与分数 */
+  evaluations: {
+    create: (payload: {
+      sessionSetId: string;
+      name: string;
+      evaluatorIds: string[];
+      scope?: EvalScope;
+      connectionOverride?: { baseUrl?: string; apiKey?: string; model?: string } | null;
+      temperature?: number;
+      maxTokens?: number;
+    }): Promise<EvaluationRunResult> => bridge().langfuseEvaluationsCreate(payload),
+    list: (opts?: { sessionSetId?: string | null; limit?: number }): Promise<EvaluationRecord[]> =>
+      bridge().langfuseEvaluationsList(opts ?? {}),
+    get: (payload: { evaluationId: string; evaluatorId?: string | null }): Promise<EvaluationDetail> =>
+      bridge().langfuseEvaluationsGet(payload),
+    remove: (id: string): Promise<boolean> => bridge().langfuseEvaluationsDelete(id),
+  },
+
+  /** 可导入的 UDash 会话（跨项目） */
+  udashSessions: {
+    list: (): Promise<UdashSessionSummary[]> => bridge().langfuseUdashSessionsList(),
+  },
+
+  /** 导入会话到会话集（不给 sessionSetId 就先新建一个集），同时重建追踪数据 */
+  importSessions: (payload: {
+    sessionSetId?: string | null;
+    name?: string | null;
+    description?: string | null;
+    workspaceRoot?: string | null;
+    sessions: Array<{ sessionId: string; workspaceRoot?: string | null }>;
+  }): Promise<ImportSessionsResult> => bridge().langfuseSessionSetsImport(payload),
+
   scores: {
     list: (opts?: {
       runId?: string;
       sessionId?: string;
+      sessionSetId?: string;
+      unassigned?: boolean;
       traceId?: string;
       name?: string;
       evaluatorId?: string;
       limit?: number;
     }) => bridge().langfuseScoresList(opts as Record<string, unknown> | undefined) as Promise<Score[]>,
-    aggregate: (opts?: { evaluatorId?: string; sessionId?: string; runId?: string }) =>
+    aggregate: (opts?: {
+      evaluatorId?: string;
+      sessionId?: string;
+      sessionSetId?: string;
+      unassigned?: boolean;
+      runId?: string;
+    }) =>
       bridge().langfuseScoresAggregate(opts as Record<string, unknown> | undefined) as Promise<
         ScoreAggregateRow[]
       >,
-    categories: (opts?: { evaluatorId?: string; sessionId?: string }) =>
+    categories: (opts?: {
+      evaluatorId?: string;
+      sessionId?: string;
+      sessionSetId?: string;
+      unassigned?: boolean;
+    }) =>
       bridge().langfuseScoresCategories(opts as Record<string, unknown> | undefined) as Promise<
         ScoreCategoryCount[]
       >,

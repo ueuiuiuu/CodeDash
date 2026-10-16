@@ -16,7 +16,19 @@ import type { ProjectType } from "./projects";
  *   chain  — 顺序任务队列
  *   study  — Learn 知识库的学伴模式（题库工具，独立 system prompt）
  */
-export type AgentMode = "agent" | "plan" | "chain" | "study";
+/**
+ * 对话模式。
+ *   agent    — 全量工具，直接执行
+ *   plan     — 只读工具，先产出计划
+ *   chain    — 顺序任务队列
+ *   study    — Learn 知识库的学伴模式（题库工具，独立 system prompt）
+ *   langfuse — Langfuse 控制台的助手（只暴露控制台工具，独立 system prompt）
+ *
+ * langfuse 虽然也在 AgentMode 里，但**不在 MODE_ORDER 里**（见 ChatPanel）：它是控制台
+ * 助手窗口专用的模式，由该窗口锁死，常规聊天切不进去 —— 换到它等于把文件读写工具全部
+ * 收走，用户会莫名其妙发现 Agent 什么都干不了。
+ */
+export type AgentMode = "agent" | "plan" | "chain" | "study" | "langfuse";
 
 /** 与 agent-core 对齐的 diff 结构 */
 export type ToolDiff = {
@@ -899,10 +911,16 @@ export const agent = {
     return this.request("session/delete", { sessionId }) as Promise<any>;
   },
 
-  /** 获取会话历史消息 */
-  async getSessionHistory(sessionId: string): Promise<{ history: any[]; ctxTokens?: number }> {
+  /** 获取会话历史消息。turns 是原始轮次（一轮含多条消息），用于按轮展示对话 */
+  async getSessionHistory(
+    sessionId: string,
+  ): Promise<{ history: any[]; turns: any[]; ctxTokens?: number }> {
     const result = (await this.request("session/history", { sessionId })) as any;
-    return { history: result.history ?? [], ctxTokens: result.ctxTokens };
+    return {
+      history: result.history ?? [],
+      turns: result.turns ?? [],
+      ctxTokens: result.ctxTokens,
+    };
   },
 
   /** Fork 会话：复制截止到指定 turn 的历史到新会话 */

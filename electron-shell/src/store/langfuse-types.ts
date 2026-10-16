@@ -38,8 +38,16 @@ export type ObservationLevel = "DEBUG" | "DEFAULT" | "WARNING" | "ERROR";
 
 export type RunStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
 
-export type RunKind = "SESSION" | "EVAL" | "DATASET";
+/**
+ * 评测粒度。
+ *   turn      每个 Turn（一次问答）—— 最常用
+ *   generation 每个模型调用
+ *   session   整段对话一个对象（回答"这次对话整体达标了吗"）
+ *   both      turn + generation
+ */
+export type EvalScope = "turn" | "generation" | "session" | "both";
 
+export type RunKind = "SESSION" | "EVAL" | "DATASET";
 /** 规则型评测器支持的算子。字段与算子都是封闭集合，执行器按它解释即可。 */
 export type EvaluatorRuleOp =
   | "contains"
@@ -177,11 +185,21 @@ export type Run = {
   id: string;
   kind: RunKind;
   status: RunStatus;
+  /** 评测记录的名字（kind='EVAL'）。会话用 prompt 当标签 */
+  name: string | null;
   /** 重跑血缘：指向被克隆的那次执行 */
   parent_run_id: string | null;
+  /**
+   * 所属会话集。kind = SESSION 的行是集里的一个「会话」；
+   * kind = EVAL 的行是一次「评测记录」，也带上它（表示这次评测针对哪个集）。
+   * 历史遗留的执行为 null，UI 里归到「未归类」。
+   */
+  session_set_id: string | null;
   workspace_root: string | null;
   session_id: string | null;
   dataset_id: string | null;
+  /** 这个会话由数据集里的哪一条输入生成（会话集来自数据集时才有） */
+  dataset_item_id: string | null;
   rule_id: string | null;
   config_json: string | null;
   error: string | null;
@@ -191,6 +209,198 @@ export type Run = {
   ended_at: number | null;
   created_at: number;
   updated_at: number;
+};
+
+// ============================================================
+// 会话集
+// ============================================================
+
+/**
+ * 「未归类」这个虚拟分组在 IPC 里用的哨兵 id。
+ * 它不是真实存在的会话集 —— 未归类指的是"会话集上线之前跑出来的执行"。
+ */
+export const UNASSIGNED_SET_ID = "__unassigned__";
+
+/** 会话集：把某个数据集的输入跑一遍的结果快照（一个数据集可以跑出多组） */
+export type SessionSet = {
+  id: string;
+  name: string;
+  description: string | null;
+  /** 来源数据集；导入已有会话建出来的集没有来源 */
+  dataset_id: string | null;
+  workspace_root: string | null;
+  config_json: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+export type SessionSetWithCounts = SessionSet & {
+  /** 来源数据集的名字（同一个数据集可以跑出多组，靠它和时间区分） */
+  dataset_name: string | null;
+  member_count: number;
+  completed_count: number;
+  failed_count: number;
+  running_count: number;
+  /** 集里各会话最近一次评分的时间；null 表示还没评过 */
+  last_scored_at: number | null;
+  /** 这个集被评测过几次 */
+  evaluation_count: number;
+};
+
+/** 会话集里的一个会话（落库是一条 kind=SESSION 的 runs） */
+export type SessionSetMember = {
+  runId: string;
+  sessionId: string | null;
+  label: string;
+  prompt: string | null;
+  /** EXECUTED = 在控制台里跑出来的；IMPORTED = 从 UDash 已有会话导入的 */
+  source: "EXECUTED" | "IMPORTED";
+  workspaceRoot: string | null;
+  status: RunStatus;
+  error: string | null;
+  turns: number;
+  durationMs: number | null;
+  createdAt: number;
+  scoreCount: number;
+  lastScoredAt: number | null;
+};
+
+export type SessionSetDetail = {
+  set: SessionSet;
+  members: SessionSetMember[];
+  /** 这个集评过几次（只给名字和时间，结论去评测结果栏看） */
+  evaluations: Array<{
+    id: string;
+    name: string;
+    status: RunStatus;
+    createdAt: number;
+    scoreCount: number;
+    scoreNames: string[];
+  }>;
+};
+
+/** 提示词版本。槽位目录在 store/prompts.ts 的 PROMPT_DEFS 里 */
+export type PromptVersion = {
+  id: string;
+  /** 槽位：system.main / tool.Bash / ... */
+  slot: string;
+  name: string;
+  content: string;
+  note: string | null;
+  /** 1 = 控制台跑会话/任务时用这一版 */
+  active_in_console: number;
+  /** 1 = 这一版被推到了 UDash（写进 agent-core 的 config.promptOverrides） */
+  pushed_to_udash: number;
+  created_at: number;
+  updated_at: number;
+};
+
+/** 一次评测的记录（kind='EVAL' 的 runs） */
+export type EvaluationRecord = Run & {  session_set_name: string | null;
+  score_count: number;
+  /** 这次评测产出的分数名 */
+  score_names: string[];
+};
+
+/** 某一次评测的结论 */
+export type EvaluationDetail = {
+  evaluation: {
+    id: string;
+    name: string;
+    sessionSetId: string | null;
+    sessionSetName: string | null;
+    status: RunStatus;
+    createdAt: number;
+    startedAt: number | null;
+    endedAt: number | null;
+    error: string | null;
+    scoreCount: number;
+    scoreNames: string[];
+    evaluatorIds: string[];
+    scope: string | null;
+  };
+  overall: ScoreAggregateRow[];
+  categories: ScoreCategoryCount[];
+  members: Array<SessionSetMember & { scoredCount: number; scores: ScoreAggregateRow[] }>;
+  memberCount: number;
+  /** 有几个会话在这次评测里产出了分 */
+  scoredMembers: number;
+};
+
+/** 可导入的 UDash 会话（跨项目） */
+export type UdashSessionSummary = {
+  sessionId: string;
+  title: string;
+  workspaceRoot: string | null;
+  createdAt: number;
+  turnCount: number;
+  /** 已经导入到某个会话集时的归属，用于提示"已导入" */
+  sessionSetId: string | null;
+  sessionSetName: string | null;
+};
+
+export type ImportSessionsResult = {
+  sessionSetId: string;
+  sessionSetName: string | null;
+  imported: Array<{ sessionId: string; runId: string; turns: number; observations: number }>;
+  skipped: Array<{ sessionId: string; reason: string }>;
+};
+
+/** 整集评测（一次评测记录）跑完的结果：汇总 + 逐个会话的结果 */
+export type EvaluationRunResult = {
+  /** 评测记录 id（scores.run_id 指向它） */
+  evaluationId: string;
+  runId: string;
+  /** 评测的名字 */
+  name: string;
+  sessionSetId: string;
+  status: RunStatus;
+  memberCount: number;
+  evaluatedCount: number;
+  targetCount: number;
+  evaluatorCount: number;
+  scoreCount: number;
+  failureCount: number;
+  failures: Array<{
+    scoreName: string;
+    evaluatorId: string;
+    error: string;
+    sessionId: string;
+    traceId?: string | null;
+  }>;
+  perSession: Array<{
+    runId: string;
+    sessionId: string;
+    label: string;
+    targetCount: number;
+    scoreCount: number;
+    failureCount: number;
+    failures: Array<{ scoreName: string; error: string }>;
+    /** 非 null 表示这个会话被跳过（没有可评测内容 / 出错） */
+    skipped: string | null;
+  }>;
+  elapsedMs: number;
+};
+
+/** 从数据集跑出一个会话集的结果 */
+export type CreateFromDatasetResult = {
+  sessionSetId: string;
+  sessionSetName: string;
+  datasetName: string;
+  /** 实际建出来并开始跑的会话数 */
+  caseCount: number;
+  /** 因为条目输入为空而没建会话的那些条目 */
+  skipped: Array<{ itemId: string; reason: string }>;
+  queue: { started: boolean; reason?: string; processed: number };
+};
+
+/** 重跑失败会话的结果 */
+export type RerunFailedResult = {
+  /** 被重置为待执行的条数 */
+  reset: number;
+  started: boolean;
+  reason?: string;
+  processed: number;
 };
 
 export type Score = {
@@ -397,6 +607,12 @@ export type RunProgressEntry = {
   /** 这一轮 Agent 的产出 */
   output?: string;
   elapsedMs?: number;
+  /**
+   * 这一轮的输入是不是"预先写好的"。
+   * true = 来自数据集条目里写的第 N 轮输入；false = 自动推进时裁判写的指令。
+   * 老记录里没有这个字段（那时还没有多轮输入），所以是可选。
+   */
+  preset?: boolean;
   /** 裁判对"要不要继续"的判定 */
   judge?: { done?: boolean; reason?: string; nextMessage?: string; error?: string };
   /** 执行层面的错误 */

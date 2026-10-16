@@ -198,18 +198,43 @@ export type RunRow = {
   id: string;
   kind: RunKind;
   status: RunStatus;
+  /** 评测记录的名字（kind='EVAL'）。会话用 prompt 当标签，不需要这个字段 */
+  name: string | null;
   /** 重跑血缘：指向被克隆的那次执行 */
   parent_run_id: string | null;
+  /**
+   * 所属会话集。
+   *   kind = SESSION 的行是会话集里的一个「会话」（成员）；
+   *   kind = EVAL 的行是一次「评测记录」，也带上它（表示这次评测针对哪个集）。
+   * 历史遗留的执行（本列还没来得及有值时）为 null，UI 里归到「未归类」。
+   */
+  session_set_id: string | null;
   workspace_root: string | null;
   session_id: string | null;
   dataset_id: string | null;
+  /** 这个会话由数据集里的哪一条输入生成（会话集来自数据集时才有） */
+  dataset_item_id: string | null;
   rule_id: string | null;
   config_json: string | null;
   error: string | null;
-  /** 任务输入（如要发给 Agent 的提示词），便于重跑与导出 */
+  /** 要发给 Agent 的提示词，重跑与导出会用到 */
   prompt: string | null;
   started_at: number | null;
   ended_at: number | null;
+  created_at: number;
+  updated_at: number;
+};
+
+/** 会话集（控制台里"任务"的位置）。一次对话是一条 runs，一个集是若干条 runs。 */
+export type SessionSetRow = {
+  id: string;
+  name: string;
+  description: string | null;
+  /** 这个集是"把哪个数据集的输入跑了一遍"；导入已有会话建出来的集没有来源数据集 */
+  dataset_id: string | null;
+  /** 这个集默认在哪跑（导入的会话可能来自别的项目，所以只是预填值） */
+  workspace_root: string | null;
+  config_json: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -411,20 +436,66 @@ CREATE TABLE IF NOT EXISTS evaluation_rule_assignments (
   UNIQUE (rule_id, evaluator_id)
 );
 
+-- 会话集：一组会话的容器，也就是"把某个数据集的输入跑一遍"的结果快照。
+--   数据集（一批输入）→ 一个会话集（跑出来的一次结果）；同一个数据集可以跑出多组，
+--   所以 session_sets.dataset_id 是多对一：用它区分"哪次跑的"。
+--   一次对话 = 一条 runs（kind = SESSION）；
+--   一个会话集 = 若干条 runs（runs.session_set_id 指向这里）。
+-- 为什么单独一张表而不是让 runs 自引用当容器：runs 身上全是"执行"字段
+-- （status/session_id/prompt/progress），容器语义塞进去会让两边都别扭。
+CREATE TABLE IF NOT EXISTS session_sets (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT,
+  dataset_id TEXT REFERENCES datasets(id) ON DELETE SET NULL,
+  workspace_root TEXT,
+  config_json TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
   kind TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'PENDING',
+  -- 评测记录的名字（kind='EVAL' 的行才有意义）。评测要能被人认出来是哪一次，
+  -- 所以它必须有名字，而不是靠 id 前缀。
+  name TEXT,
   parent_run_id TEXT REFERENCES runs(id) ON DELETE SET NULL,
+  session_set_id TEXT REFERENCES session_sets(id) ON DELETE SET NULL,
   workspace_root TEXT,
   session_id TEXT,
   dataset_id TEXT REFERENCES datasets(id) ON DELETE SET NULL,
+  -- 这个会话是由数据集里的哪一条输入生成的。因为会话就是从条目生成的，
+  -- 这层对应关系是精确的，不是猜的 —— 评测时顺它把条目的 expectedOutput 带进对象。
+  dataset_item_id TEXT REFERENCES dataset_items(id) ON DELETE SET NULL,
   rule_id TEXT REFERENCES evaluation_rules(id) ON DELETE SET NULL,
   config_json TEXT,
   error TEXT,
   prompt TEXT,
   started_at INTEGER,
   ended_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+-- 提示词版本库。
+--
+-- 槽位（slot）就是 UDash 里那套 keys：system.main / plan.system / study.system /
+-- langfuse.system / subagent.explore 这些系统提示词，以及 tool.<工具名> 的工具描述。
+-- 一个槽位可以存多个版本，两个激活标记互斥（同一槽位各自最多一个）：
+--   active_in_console —— Langfuse 控制台跑会话/任务时用哪一版（按调用传给 agent-core，不改全局设置）
+--   pushed_to_udash   —— 哪一版被推到了 UDash（写进 agent-core 的 config.promptOverrides，
+--                        主界面聊天也用它）。推的时候由渲染层写 localStorage + config/set，
+--                        与「设置 → 提示词」页走同一套函数，避免两条写入路径互相覆盖。
+CREATE TABLE IF NOT EXISTS prompt_versions (
+  id TEXT PRIMARY KEY,
+  slot TEXT NOT NULL,
+  name TEXT NOT NULL,
+  content TEXT NOT NULL,
+  note TEXT,
+  active_in_console INTEGER NOT NULL DEFAULT 0,
+  pushed_to_udash INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -533,6 +604,8 @@ CREATE INDEX IF NOT EXISTS idx_rule_assignments_evaluator ON evaluation_rule_ass
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs(parent_run_id);
+CREATE INDEX IF NOT EXISTS idx_runs_session_set ON runs(session_set_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_session_sets_updated ON session_sets(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_scores_run ON scores(run_id);
 CREATE INDEX IF NOT EXISTS idx_scores_session ON scores(session_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_scores_trace ON scores(trace_id);
@@ -542,11 +615,13 @@ CREATE INDEX IF NOT EXISTS idx_traces_time ON traces(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_traces_workspace ON traces(workspace_root, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_observations_trace ON observations(trace_id, start_time);
 CREATE INDEX IF NOT EXISTS idx_observations_parent ON observations(parent_observation_id);
+CREATE INDEX IF NOT EXISTS idx_prompt_versions_slot ON prompt_versions(slot, created_at DESC);
 `;
 
 /** 期望存在的列 → 类型。用于无框架的 ALTER TABLE 式迁移（照抄 learn-db 的做法）。 */
 const EXPECTED_COLUMNS: Record<string, Record<string, string>> = {
-  runs: { prompt: "TEXT" },
+  runs: { prompt: "TEXT", session_set_id: "TEXT", dataset_item_id: "TEXT", name: "TEXT" },
+  session_sets: { dataset_id: "TEXT" },
   scores: { dataset_item_id: "TEXT" },
   traces: { workspace_root: "TEXT" },
   // 早期版本没有 mode 列（只能自定义模型）。默认 inherit 之后，
@@ -557,6 +632,43 @@ const EXPECTED_COLUMNS: Record<string, Record<string, string>> = {
 
 /** 数据集被删后，其悬空条目迁入的占位数据集名 */
 export const RECOVERED_DATASET_NAME = "（已删除数据集）";
+
+/**
+ * 把数据集条目的 `input` 解析成"按轮次的输入列表"。
+ *
+ * 为什么需要这个：数据集的条目就是"一次会话的输入"，而一次会话可能有**多轮**输入
+ * （第一轮交给 Agent，它答完后第二轮接着发 —— 和 UDash 的 Chain 是一个意思）。
+ * 库里存的是 JSON 文本，历史上出现过三种形态，都要能读：
+ *   1. `{"turns": ["第一轮", "第二轮"]}`  —— 编辑器现在的写法
+ *   2. `"一句话"`                        —— 早期把整段输入当字符串存
+ *   3. 其它任意 JSON                     —— 当结构化参数用，序列化成一整轮
+ * 解析不出来就返回空数组，让调用方把它当成"这条条目没内容"处理。
+ */
+export function itemInputTurns(rawInput: string | null | undefined): string[] {
+  const text = String(rawInput ?? "").trim();
+  if (!text) return [];
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    // 不是 JSON 就当作一整轮纯文本（用户直接粘一段话进来是最常见的用法）
+    return [text];
+  }
+  const asTurns = (v: unknown): string[] | null =>
+    Array.isArray(v) ? v.map((x) => String(x ?? "")).filter((s) => s.trim()) : null;
+
+  if (typeof value === "string") return value.trim() ? [value] : [];
+  if (Array.isArray(value)) return asTurns(value) ?? [];
+  if (value && typeof value === "object" && "turns" in (value as Record<string, unknown>)) {
+    return asTurns((value as { turns: unknown }).turns) ?? [];
+  }
+  return [JSON.stringify(value, null, 2)];
+}
+
+/** 条目 `input` 的规范写法：多轮文本统一成 `{"turns": [...]}`（单轮也一样，保持一种形态） */
+export function buildItemInput(turns: string[]): unknown {
+  return { turns: turns.map((t) => String(t ?? "")).filter((t) => t.trim()) };
+}
 
 // ============================================================
 // 初始化
@@ -1179,9 +1291,13 @@ export function createRun(
   db: LangfuseDb,
   input: {
     kind: RunKind;
+    /** 评测记录的名字（kind='EVAL' 用） */
+    name?: string | null;
     workspaceRoot?: string | null;
     sessionId?: string | null;
+    sessionSetId?: string | null;
     datasetId?: string | null;
+    datasetItemId?: string | null;
     ruleId?: string | null;
     config?: unknown;
     prompt?: string | null;
@@ -1193,16 +1309,19 @@ export function createRun(
   const id = genId();
   db.prepare(
     `INSERT INTO runs
-       (id, kind, status, parent_run_id, workspace_root, session_id, dataset_id, rule_id, config_json, prompt, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, kind, status, name, parent_run_id, session_set_id, workspace_root, session_id, dataset_id, dataset_item_id, rule_id, config_json, prompt, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.kind,
     input.status ?? "PENDING",
+    input.name ?? null,
     input.parentRunId ?? null,
+    input.sessionSetId ?? null,
     input.workspaceRoot ?? null,
     input.sessionId ?? null,
     input.datasetId ?? null,
+    input.datasetItemId ?? null,
     input.ruleId ?? null,
     toJson(input.config),
     input.prompt ?? null,
@@ -1213,8 +1332,10 @@ export function createRun(
 }
 
 /**
- * 重跑：克隆一次执行作为新任务，parent_run_id 指向原任务以保留血缘。
- * 复制的是"怎么跑"（配置、提示词、目标），不复制"跑出了什么"（状态、耗时、错误）。
+ * 重跑：克隆一次执行作为新会话，parent_run_id 指向原执行以保留血缘。
+ * 复制的是"怎么跑"（配置、提示词、目标）与归属的会话集，不复制"跑出了什么"
+ * （状态、耗时、错误）。归属必须跟着复制：否则在某个集里点重跑，新会话会掉进
+ * 「未归类」—— 用户以为还在原来那件事里，实际已经跑散了。
  */
 export function rerunRun(db: LangfuseDb, runId: string): RunRow | null {
   const src = getRun(db, runId);
@@ -1223,7 +1344,10 @@ export function rerunRun(db: LangfuseDb, runId: string): RunRow | null {
     kind: src.kind,
     workspaceRoot: src.workspace_root,
     sessionId: src.session_id,
+    sessionSetId: src.session_set_id,
     datasetId: src.dataset_id,
+    // 来源条目也要跟着克隆：否则克隆出来的会话在评测时拿不到期望输出
+    datasetItemId: src.dataset_item_id,
     ruleId: src.rule_id,
     config: fromJson<unknown>(src.config_json, null),
     prompt: src.prompt,
@@ -1234,7 +1358,15 @@ export function rerunRun(db: LangfuseDb, runId: string): RunRow | null {
 
 export function listRuns(
   db: LangfuseDb,
-  opts: { status?: RunStatus; kind?: RunKind; sessionId?: string; limit?: number } = {},
+  opts: {
+    status?: RunStatus;
+    kind?: RunKind;
+    sessionId?: string;
+    sessionSetId?: string;
+    /** true 时只列未归入任何会话集的执行（历史遗留） */
+    unassigned?: boolean;
+    limit?: number;
+  } = {},
 ): RunRow[] {
   const where: string[] = [];
   const args: unknown[] = [];
@@ -1250,6 +1382,13 @@ export function listRuns(
     where.push("session_id = ?");
     args.push(opts.sessionId);
   }
+  if (opts.sessionSetId) {
+    where.push("session_set_id = ?");
+    args.push(opts.sessionSetId);
+  }
+  if (opts.unassigned) {
+    where.push("session_set_id IS NULL");
+  }
   args.push(opts.limit ?? 200);
   return db
     .prepare(
@@ -1263,6 +1402,420 @@ export function listRuns(
 
 export function getRun(db: LangfuseDb, id: string): RunRow | null {
   return (db.prepare(`SELECT * FROM runs WHERE id = ?`).get(id) as RunRow) ?? null;
+}
+
+// ============================================================
+// 会话集（控制台里"任务"的位置）
+// ============================================================
+
+export function createSessionSet(
+  db: LangfuseDb,
+  input: {
+    name: string;
+    description?: string | null;
+    datasetId?: string | null;
+    workspaceRoot?: string | null;
+    config?: unknown;
+  },
+): SessionSetRow {
+  const ts = nowMs();
+  const id = genId();
+  db.prepare(
+    `INSERT INTO session_sets (id, name, description, dataset_id, workspace_root, config_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    input.name,
+    input.description ?? null,
+    input.datasetId ?? null,
+    input.workspaceRoot ?? null,
+    toJson(input.config),
+    ts,
+    ts,
+  );
+  return getSessionSet(db, id)!;
+}
+
+export function getSessionSet(db: LangfuseDb, id: string): SessionSetRow | null {
+  return (db.prepare(`SELECT * FROM session_sets WHERE id = ?`).get(id) as SessionSetRow) ?? null;
+}
+
+export function updateSessionSet(
+  db: LangfuseDb,
+  id: string,
+  patch: {
+    name?: string;
+    description?: string | null;
+    datasetId?: string | null;
+    workspaceRoot?: string | null;
+    config?: unknown;
+  },
+): SessionSetRow | null {
+  const cur = getSessionSet(db, id);
+  if (!cur) return null;
+  db.prepare(
+    `UPDATE session_sets SET name = ?, description = ?, dataset_id = ?, workspace_root = ?, config_json = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(
+    patch.name ?? cur.name,
+    patch.description !== undefined ? patch.description : cur.description,
+    patch.datasetId !== undefined ? patch.datasetId : cur.dataset_id,
+    patch.workspaceRoot !== undefined ? patch.workspaceRoot : cur.workspace_root,
+    patch.config !== undefined ? toJson(patch.config) : cur.config_json,
+    nowMs(),
+    id,
+  );
+  return getSessionSet(db, id);
+}
+
+/**
+ * 删除会话集。
+ * 集里的会话（runs 行）不删，只把 session_set_id 置空 —— 它们会回到「未归类」，
+ * 那里仍然能看到、能重新归入别的集。删掉集连会话一起删是另一种取舍，
+ * 但那种"点一下少了几十条记录"的操作不该没有撤销余地。
+ */
+export function deleteSessionSet(db: LangfuseDb, id: string): boolean {
+  const tx = db.transaction(() => {
+    db.prepare(`UPDATE runs SET session_set_id = NULL, updated_at = ? WHERE session_set_id = ?`).run(
+      nowMs(),
+      id,
+    );
+    return db.prepare(`DELETE FROM session_sets WHERE id = ?`).run(id).changes > 0;
+  });
+  return tx();
+}
+
+export type SessionSetWithCounts = SessionSetRow & {
+  /** 来源数据集的名字（同一数据集可以跑出多组集，列表里靠它和时间区分） */
+  dataset_name: string | null;
+  member_count: number;
+  completed_count: number;
+  failed_count: number;
+  running_count: number;
+  /** 集里各会话最近一次评分的时间，null 表示还没评过 */
+  last_scored_at: number | null;
+  /** 这个集被评测过几次（评测记录条数） */
+  evaluation_count: number;
+};
+
+/** 会话集列表（带成员状态计数），供列表页直接渲染 */
+export function listSessionSets(db: LangfuseDb): SessionSetWithCounts[] {
+  const rows = db
+    .prepare(
+      `SELECT s.*, d.name AS dataset_name
+       FROM session_sets s LEFT JOIN datasets d ON d.id = s.dataset_id
+       ORDER BY s.updated_at DESC`,
+    )
+    .all() as Array<SessionSetRow & { dataset_name: string | null }>;
+
+  const countStmt = db.prepare(
+    `SELECT
+       COUNT(*) AS member_count,
+       SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END) AS completed_count,
+       SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS failed_count,
+       SUM(CASE WHEN status IN ('PENDING','RUNNING') THEN 1 ELSE 0 END) AS running_count
+     FROM runs WHERE session_set_id = ? AND kind = 'SESSION'`,
+  );
+  // 评分是按 session_id 落的（一次评测的分都挂在被评的那个会话上，run_id 指向评测记录），
+  // 所以这里要 join runs 才能把"这个集有没有评过"算出来。
+  const scoreStmt = db.prepare(
+    `SELECT MAX(s.timestamp) AS last_scored_at
+     FROM scores s
+     WHERE s.session_id IN (
+       SELECT session_id FROM runs
+       WHERE session_set_id = ? AND kind = 'SESSION' AND session_id IS NOT NULL
+     )`,
+  );
+  const evalStmt = db.prepare(
+    `SELECT COUNT(*) AS n FROM runs WHERE session_set_id = ? AND kind = 'EVAL'`,
+  );
+
+  return rows.map((r) => {
+    const c = countStmt.get(r.id) as {
+      member_count: number;
+      completed_count: number | null;
+      failed_count: number | null;
+      running_count: number | null;
+    };
+    const s = scoreStmt.get(r.id) as { last_scored_at: number | null };
+    const e = evalStmt.get(r.id) as { n: number };
+    return {
+      ...r,
+      member_count: c?.member_count ?? 0,
+      completed_count: c?.completed_count ?? 0,
+      failed_count: c?.failed_count ?? 0,
+      running_count: c?.running_count ?? 0,
+      last_scored_at: s?.last_scored_at ?? null,
+      evaluation_count: e?.n ?? 0,
+    };
+  });
+}
+
+/** 每个数据集被跑成了多少组会话集（数据集列表上那个「已跑 N 组」） */
+export function countSessionSetsByDataset(db: LangfuseDb): Record<string, number> {
+  const rows = db
+    .prepare(
+      `SELECT dataset_id, COUNT(*) AS n FROM session_sets
+       WHERE dataset_id IS NOT NULL GROUP BY dataset_id`,
+    )
+    .all() as Array<{ dataset_id: string; n: number }>;
+  const out: Record<string, number> = {};
+  for (const r of rows) out[r.dataset_id] = r.n;
+  return out;
+}
+
+/** 把若干条执行归入会话集（或从集里移出，传 null） */
+export function assignRunsToSessionSet(
+  db: LangfuseDb,
+  runIds: string[],
+  sessionSetId: string | null,
+): number {
+  if (runIds.length === 0) return 0;
+  const stmt = db.prepare(`UPDATE runs SET session_set_id = ?, updated_at = ? WHERE id = ?`);
+  const ts = nowMs();
+  const tx = db.transaction(() => {
+    let n = 0;
+    for (const id of runIds) n += stmt.run(sessionSetId, ts, id).changes;
+    return n;
+  });
+  return tx();
+}
+
+/** 会话集里的成员（按时间正序，和对话发生的顺序一致） */
+export function listSessionSetMembers(db: LangfuseDb, sessionSetId: string): RunRow[] {
+  return db
+    .prepare(
+      `SELECT * FROM runs
+       WHERE session_set_id = ? AND kind = 'SESSION'
+       ORDER BY created_at ASC`,
+    )
+    .all(sessionSetId) as RunRow[];
+}
+
+/**
+ * 把集里失败的会话重新置为待执行，供"重跑失败的 M 个"使用。
+ *
+ * 为什么需要这一步：队列只领 PENDING 的行。失败过的行状态是 FAILED，
+ * 直接排队会一条都领不到 —— 用户点了"重跑"却什么都没发生，比报错更糟。
+ * 同时清掉上次的 error / 耗时，否则界面上会残留上一次的失败信息。
+ */
+export function resetFailedRunsToPending(db: LangfuseDb, sessionSetId: string): number {
+  return db
+    .prepare(
+      `UPDATE runs
+       SET status = 'PENDING', error = NULL, started_at = NULL, ended_at = NULL, updated_at = ?
+       WHERE session_set_id = ? AND kind = 'SESSION' AND status IN ('FAILED','CANCELLED')`,
+    )
+    .run(nowMs(), sessionSetId).changes;
+}
+
+/** 未归类的历史执行（会话集还没上线之前跑出来的那些），按时间倒序 */
+export function listUnassignedRuns(db: LangfuseDb, limit = 500): RunRow[] {
+  return db
+    .prepare(
+      `SELECT * FROM runs
+       WHERE kind = 'SESSION' AND session_set_id IS NULL
+       ORDER BY created_at DESC
+       LIMIT ?`,
+    )
+    .all(limit) as RunRow[];
+}
+
+/** 未归类的执行有多少条（列表页要显示一个数字，不必把行都拉回来） */
+export function countUnassignedRuns(db: LangfuseDb): number {
+  const row = db
+    .prepare(`SELECT COUNT(*) AS n FROM runs WHERE kind = 'SESSION' AND session_set_id IS NULL`)
+    .get() as { n: number } | undefined;
+  return row?.n ?? 0;
+}
+
+/**
+ * 评测记录（`kind='EVAL'` 的 runs 行）。
+ *
+ * 每一次评测都是一条独立记录，带名字、绑定一个会话集、有开始/结束时间与分数统计。
+ * 这与"会话"共用一张表是因为分数表按 `run_id` 归属（`scores.run_id`），
+ * 沿用同一套写入与聚合路径，不必再造一套评分表。
+ */
+export type EvaluationRow = RunRow & {
+  session_set_name: string | null;
+  /** 这次评测写入了多少条分数 */
+  score_count: number;
+  /** 这次评测产出的分数名（列表里一眼看出评了什么） */
+  score_names: string[];
+};
+
+/**
+ * 列出评测记录。默认按时间倒序 —— 用户关心的一般是"最近这次评得怎么样"。
+ *
+ * 分数统计用一次 GROUP BY 拉全表再在内存里分发，而不是每条记录查一次：
+ * 评测记录可能有几十上百条，N 次小查询不如一次聚合。
+ */
+export function listEvaluations(
+  db: LangfuseDb,
+  opts: { sessionSetId?: string; limit?: number } = {},
+): EvaluationRow[] {
+  const where = ["r.kind = 'EVAL'"];
+  const args: unknown[] = [];
+  if (opts.sessionSetId) {
+    where.push("r.session_set_id = ?");
+    args.push(opts.sessionSetId);
+  }
+  args.push(opts.limit ?? 100);
+
+  const rows = db
+    .prepare(
+      `SELECT r.*, s.name AS session_set_name
+       FROM runs r LEFT JOIN session_sets s ON s.id = r.session_set_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY r.created_at DESC
+       LIMIT ?`,
+    )
+    .all(...(args as never[])) as Array<RunRow & { session_set_name: string | null }>;
+
+  const stats = db
+    .prepare(
+      `SELECT run_id, COUNT(*) AS n, GROUP_CONCAT(DISTINCT name) AS names
+       FROM scores WHERE run_id IS NOT NULL GROUP BY run_id`,
+    )
+    .all() as Array<{ run_id: string; n: number; names: string | null }>;
+  const statMap = new Map(stats.map((s) => [s.run_id, s]));
+
+  return rows.map((r) => {
+    const st = statMap.get(r.id);
+    return {
+      ...r,
+      score_count: st?.n ?? 0,
+      score_names: st?.names ? String(st.names).split(",").filter(Boolean) : [],
+    };
+  });
+}
+
+export function getEvaluation(db: LangfuseDb, id: string): EvaluationRow | null {
+  return listEvaluations(db, { limit: 1000 }).find((e) => e.id === id) ?? null;
+}
+
+/**
+ * 删除一条评测记录：**先删它的分数再删记录**。
+ *
+ * scores.run_id 是 ON DELETE SET NULL，直接删记录会留下一批 run_id 为空的孤儿分数 ——
+ * 它们不再属于任何评测，却仍然会被按会话聚合的视图算进去，等于污染结论。
+ */
+export function deleteEvaluation(db: LangfuseDb, id: string): boolean {
+  const tx = db.transaction(() => {
+    db.prepare(`DELETE FROM scores WHERE run_id = ?`).run(id);
+    return db.prepare(`DELETE FROM runs WHERE id = ?`).run(id).changes > 0;
+  });
+  return tx();
+}
+
+// ============================================================
+// 提示词版本库
+// ============================================================
+
+export type PromptVersionRow = {
+  id: string;
+  /** 槽位：`system.main` / `tool.Bash` / ... */
+  slot: string;
+  name: string;
+  content: string;
+  note: string | null;
+  active_in_console: number;
+  pushed_to_udash: number;
+  created_at: number;
+  updated_at: number;
+};
+
+/** 槽位目录（有哪些 key、叫什么、默认文本）由渲染层的 PROMPT_DEFS 提供，这里只管版本 */
+export function listPromptVersions(db: LangfuseDb, slot?: string): PromptVersionRow[] {
+  const rows = slot
+    ? db
+        .prepare(
+          `SELECT * FROM prompt_versions WHERE slot = ? ORDER BY created_at DESC`,
+        )
+        .all(slot)
+    : db.prepare(`SELECT * FROM prompt_versions ORDER BY slot, created_at DESC`).all();
+  return rows as PromptVersionRow[];
+}
+
+export function createPromptVersion(
+  db: LangfuseDb,
+  input: { slot: string; name: string; content: string; note?: string | null },
+): PromptVersionRow {
+  const ts = nowMs();
+  const id = genId();
+  db.prepare(
+    `INSERT INTO prompt_versions (id, slot, name, content, note, active_in_console, pushed_to_udash, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+  ).run(id, input.slot, input.name, input.content, input.note ?? null, ts, ts);
+  return db.prepare(`SELECT * FROM prompt_versions WHERE id = ?`).get(id) as PromptVersionRow;
+}
+
+export function updatePromptVersion(
+  db: LangfuseDb,
+  id: string,
+  patch: { name?: string; content?: string; note?: string | null },
+): PromptVersionRow | null {
+  const cur = db.prepare(`SELECT * FROM prompt_versions WHERE id = ?`).get(id) as
+    | PromptVersionRow
+    | undefined;
+  if (!cur) return null;
+  db.prepare(
+    `UPDATE prompt_versions SET name = ?, content = ?, note = ?, updated_at = ? WHERE id = ?`,
+  ).run(
+    patch.name ?? cur.name,
+    patch.content ?? cur.content,
+    patch.note !== undefined ? patch.note : cur.note,
+    nowMs(),
+    id,
+  );
+  return db.prepare(`SELECT * FROM prompt_versions WHERE id = ?`).get(id) as PromptVersionRow;
+}
+
+export function deletePromptVersion(db: LangfuseDb, id: string): boolean {
+  return db.prepare(`DELETE FROM prompt_versions WHERE id = ?`).run(id).changes > 0;
+}
+
+/**
+ * 设置激活标记。**同一槽位内互斥**：置 1 时把该槽位其它行的同一个标记清 0。
+ *
+ * 互斥是必须的而不是可选的美化：同一个槽位同时"激活两版"没有语义，
+ * 运行时只能取其中一版，留着两个 1 只会让人以为它是叠加生效的。
+ */
+export function setPromptVersionActive(
+  db: LangfuseDb,
+  id: string,
+  target: "console" | "udash",
+  active: boolean,
+): PromptVersionRow | null {
+  const cur = db.prepare(`SELECT * FROM prompt_versions WHERE id = ?`).get(id) as
+    | PromptVersionRow
+    | undefined;
+  if (!cur) return null;
+  const column = target === "console" ? "active_in_console" : "pushed_to_udash";
+  const tx = db.transaction(() => {
+    if (active) {
+      db.prepare(
+        `UPDATE prompt_versions SET ${column} = 0, updated_at = ? WHERE slot = ? AND id != ?`,
+      ).run(nowMs(), cur.slot, id);
+    }
+    db.prepare(`UPDATE prompt_versions SET ${column} = ?, updated_at = ? WHERE id = ?`).run(
+      active ? 1 : 0,
+      nowMs(),
+      id,
+    );
+  });
+  tx();
+  return db.prepare(`SELECT * FROM prompt_versions WHERE id = ?`).get(id) as PromptVersionRow;
+}
+
+/** 控制台当前激活的所有版本：slot → 文本，跑会话时按调用传给 agent-core */
+export function activeConsolePromptOverrides(db: LangfuseDb): Record<string, string> {
+  const rows = db
+    .prepare(`SELECT slot, content FROM prompt_versions WHERE active_in_console = 1`)
+    .all() as Array<{ slot: string; content: string }>;
+  const out: Record<string, string> = {};
+  for (const r of rows) out[r.slot] = r.content;
+  return out;
 }
 
 export function updateRun(
@@ -1317,13 +1870,29 @@ export function deleteRun(db: LangfuseDb, id: string): boolean {
 }
 
 /** 取队列里最早的一个待执行任务（FIFO），供串行执行器轮询。 */
-export function claimNextPendingRun(db: LangfuseDb): RunRow | null {
+export function claimNextPendingRun(
+  db: LangfuseDb,
+  opts: { sessionSetId?: string | null; unassigned?: boolean } = {},
+): RunRow | null {
   const tx = db.transaction(() => {
     // 用 rowid 做 tiebreaker：created_at 是毫秒精度，同一毫秒创建的多条任务
     // 若只按 created_at 排序，顺序由存储引擎决定，队列就不是严格 FIFO。
+    //
+    // 可以按会话集收窄：面板上的"执行本集还没跑的会话"要的是这个集里的，
+    // 而不是把别的集里排队的会话也一起领走（那样点一下 A 集会把 B 集的活干了）。
+    const where = ["status = 'PENDING'", "kind = 'SESSION'"];
+    const args: unknown[] = [];
+    if (opts.unassigned) {
+      where.push("session_set_id IS NULL");
+    } else if (opts.sessionSetId) {
+      where.push("session_set_id = ?");
+      args.push(opts.sessionSetId);
+    }
     const row = db
-      .prepare(`SELECT id FROM runs WHERE status = 'PENDING' ORDER BY created_at, rowid LIMIT 1`)
-      .get() as { id: string } | undefined;
+      .prepare(
+        `SELECT id FROM runs WHERE ${where.join(" AND ")} ORDER BY created_at, rowid LIMIT 1`,
+      )
+      .get(...(args as never[])) as { id: string } | undefined;
     if (!row) return null;
     const ts = nowMs();
     db.prepare(`UPDATE runs SET status = 'RUNNING', started_at = ?, updated_at = ? WHERE id = ?`).run(
@@ -1403,11 +1972,39 @@ export function upsertScore(
   return db.prepare(`SELECT * FROM scores WHERE id = ?`).get(input.id) as ScoreRow;
 }
 
+/**
+ * 把「按会话集筛选」翻译成 SQL 条件。
+ *
+ * 评分是按 session_id 落的 —— 一次整集评测只产生一条 runs 记录（评测批次），
+ * 所有分挂在被评的那个会话上，所以"哪些分属于这个集"要顺着
+ * runs.session_set_id → runs.session_id 反查回来。
+ */
+function applySessionSetFilter(
+  where: string[],
+  args: unknown[],
+  opts: { sessionSetId?: string; unassigned?: boolean },
+): void {
+  if (opts.sessionSetId) {
+    where.push(
+      `session_id IN (SELECT session_id FROM runs
+                      WHERE session_set_id = ? AND kind = 'SESSION' AND session_id IS NOT NULL)`,
+    );
+    args.push(opts.sessionSetId);
+  } else if (opts.unassigned) {
+    where.push(
+      `session_id IN (SELECT session_id FROM runs
+                      WHERE session_set_id IS NULL AND kind = 'SESSION' AND session_id IS NOT NULL)`,
+    );
+  }
+}
+
 export function listScores(
   db: LangfuseDb,
   opts: {
     runId?: string;
     sessionId?: string;
+    sessionSetId?: string;
+    unassigned?: boolean;
     traceId?: string;
     name?: string;
     evaluatorId?: string;
@@ -1423,6 +2020,8 @@ export function listScores(
   if (opts.sessionId) {
     where.push("session_id = ?");
     args.push(opts.sessionId);
+  } else {
+    applySessionSetFilter(where, args, opts);
   }
   if (opts.traceId) {
     where.push("trace_id = ?");
@@ -1468,7 +2067,13 @@ export type ScoreAggregateRow = {
 
 export function aggregateScores(
   db: LangfuseDb,
-  opts: { evaluatorId?: string; sessionId?: string; runId?: string } = {},
+  opts: {
+    evaluatorId?: string;
+    sessionId?: string;
+    sessionSetId?: string;
+    unassigned?: boolean;
+    runId?: string;
+  } = {},
 ): ScoreAggregateRow[] {
   const where: string[] = [];
   const args: unknown[] = [];
@@ -1479,6 +2084,8 @@ export function aggregateScores(
   if (opts.sessionId) {
     where.push("session_id = ?");
     args.push(opts.sessionId);
+  } else {
+    applySessionSetFilter(where, args, opts);
   }
   if (opts.runId) {
     where.push("run_id = ?");
@@ -1501,7 +2108,14 @@ export type ScoreCategoryCount = { name: string; string_value: string | null; co
 
 export function aggregateCategoricalScores(
   db: LangfuseDb,
-  opts: { evaluatorId?: string; sessionId?: string } = {},
+  opts: {
+    evaluatorId?: string;
+    sessionId?: string;
+    sessionSetId?: string;
+    unassigned?: boolean;
+    /** 只看某一次评测（评测记录）产出的分类分 */
+    runId?: string;
+  } = {},
 ): ScoreCategoryCount[] {
   const where: string[] = ["data_type = 'CATEGORICAL'"];
   const args: unknown[] = [];
@@ -1509,9 +2123,15 @@ export function aggregateCategoricalScores(
     where.push("evaluator_id = ?");
     args.push(opts.evaluatorId);
   }
+  if (opts.runId) {
+    where.push("run_id = ?");
+    args.push(opts.runId);
+  }
   if (opts.sessionId) {
     where.push("session_id = ?");
     args.push(opts.sessionId);
+  } else {
+    applySessionSetFilter(where, args, opts);
   }
   return db
     .prepare(

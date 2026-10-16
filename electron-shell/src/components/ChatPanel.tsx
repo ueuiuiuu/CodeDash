@@ -74,10 +74,17 @@ type Props = {
   onClearAutoSend?: () => void;
   browserFollow?: boolean;
   /**
-   * 初始对话模式。learn 项目传 "study"；其它项目不传，默认 "agent"。
-   * 只作为初始值，用户仍可在底部模式菜单里切换。
+   * 初始对话模式。learn 项目传 "study"；Langfuse 控制台助手传 "langfuse"；
+   * 其它项目不传，默认 "agent"。只作为初始值，用户仍可在底部模式菜单里切换
+   * （modeLock 为 true 时不可切换）。
    */
   defaultMode?: AgentMode;
+  /**
+   * 锁死模式：底部只显示当前模式，不给切菜单。
+   * 给 Langfuse 控制台的助手用 —— 它有专用的工具面与 system prompt，
+   * 切到 agent/plan 会让它变成另一个东西（详情见 store/agent.ts 的 AgentMode 注释）。
+   */
+  modeLock?: boolean;
 };
 
 // ---- 工具名称 → 标签 ----
@@ -104,7 +111,14 @@ const MODE_META: Record<AgentMode, { icon: string; label: string; desc: string }
   plan: { icon: "🧠", label: "Plan", desc: "Read-only planning" },
   chain: { icon: "🔗", label: "Chain", desc: "Sequential tasks" },
   study: { icon: "📚", label: "Study", desc: "Learn bank tutor" },
+  langfuse: { icon: "✦", label: "Console", desc: "Langfuse console assistant" },
 };
+/**
+ * 常规聊天能切换的模式。
+ *
+ * langfuse 刻意不在这个列表里：它只在 Langfuse 控制台的助手窗口使用，且被那个窗口锁死
+ * （见 modeLock）。放进菜单等于给用户一个「把 Agent 变成什么都干不了」的开关。
+ */
 const MODE_ORDER: AgentMode[] = ["agent", "plan", "chain", "study"];
 
 /** 从 tool arguments 中提取一句话描述 */
@@ -457,7 +471,7 @@ function trimMessages(msgs: ChatMessage[], maxMessagesMemory: number): ChatMessa
   return msgs.slice(msgs.length - maxMessagesMemory);
 }
 
-export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow, defaultMode }: Props) {
+export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow, defaultMode, modeLock }: Props) {
   const t = useT();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   /**
@@ -2832,6 +2846,16 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       </div>
       )}
       <div className="chat-input-footer">
+        {modeLock ? (
+          /* 锁死的模式：只显示当前是什么模式，没有箭头也没有菜单 */
+          <div
+            className={`mode-select-toggle mode-${agentMode} mode-locked`}
+            title={MODE_META[agentMode].desc}
+          >
+            <span className="mode-select-icon">{MODE_META[agentMode].icon}</span>
+            <span className="mode-select-label">{MODE_META[agentMode].label}</span>
+          </div>
+        ) : (
         <div className="mode-select" ref={bottomModeRef}>
             <button
               className={`mode-select-toggle mode-${agentMode}`}
@@ -2859,6 +2883,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
               </div>
             )}
           </div>
+        )}
 
           {/* RBAC 角色选择 — Agent 模式 */}
           {agentMode === "agent" && (

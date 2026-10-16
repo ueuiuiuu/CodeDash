@@ -2,12 +2,15 @@
  * 数据集面板（需求 1）
  *
  * 左侧数据集列表，右侧该数据集的条目表格。
- * 条目的 input / expectedOutput / metadata 三列在 API 边界都是 JSON 字符串，
- * 面板里用 textarea 直接编辑 JSON 文本，保存前做一次合法性校验 —— 不合法就拦下来，
- * 而不是把坏数据写进库再让评测阶段去猜。
+ *
+ * 条目就是**一次会话的输入**：会话可能有多轮输入（参考 UDash 的 Chain），
+ * 所以输入在界面上是"一组文本"而不是一个 JSON 填空 —— 让用户手写 JSON 既别扭又容易写错，
+ * 而绝大多数输入本来就是一句话。库里仍然存 JSON（`{"turns":[...]}`），
+ * 由 `itemInputTurns` 统一解析，历史形态（裸字符串、任意 JSON）也都能读。
  *
  * CSV 导入的约定：表头用 `input,expected_output,metadata`（也接受 expectedOutput），
- * 三个单元格的内容都是 JSON。这与导出的格式对称，导出的文件可以直接改完再导回来。
+ * input / expected_output 允许直接写普通文本（不当 JSON 校验），metadata 仍然是 JSON。
+ * 导出的格式与导入对称，改完可以直接导回来。
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -15,6 +18,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { parseJson, type DatasetItem, type DatasetWithCount } from "../../store/langfuse-types";
 import { lfApi } from "../data/api";
 import { parseCsv, parseCell, rowsToObjects, toCsv } from "../data/csv";
+import { buildItemInput, itemInputTurns } from "../data/mappers";
 import {
   Badge,
   Button,
@@ -37,16 +41,25 @@ import {
   previewValue,
 } from "../ui-kit";
 
-/** 表单里三个 JSON 字段的统一表示 */
+/**
+ * 条目表单。
+ *
+ * 一个条目就是"一次会话的输入"。会话可能有多轮输入（第一轮发完、Agent 答完再发第二轮，
+ * 和 UDash 的 Chain 是一个意思），所以输入是**一组文本**而不是一个 JSON 填空 ——
+ * 让用户手写 JSON 既别扭又容易写错，而绝大多数输入本来就是一句话。
+ */
 type ItemDraft = {
-  input: string;
+  /** 按轮次的输入文本；至少保留一项，空的会被忽略 */
+  turns: string[];
+  /** 期望输出（可选）。纯文本；评测器可以拿它当参照 */
   expectedOutput: string;
+  /** 元数据（可选，JSON）。很少用，折叠在高级里 */
   metadata: string;
   status: string;
 };
 
 const EMPTY_DRAFT: ItemDraft = {
-  input: "",
+  turns: [""],
   expectedOutput: "",
   metadata: "",
   status: "ACTIVE",
@@ -69,6 +82,21 @@ function draftToValue(raw: string): unknown {
   const s = raw.trim();
   if (s === "") return undefined;
   return JSON.parse(s);
+}
+
+/**
+ * 把库里存的 JSON 单元格还原成"给人看的纯文本"，用于回填表单。
+ * 历史上可能存过 `"文本"` 也可能存过 `{"k":v}`，两种都要能显示、能继续编辑。
+ */
+function unwrapText(raw: string | null | undefined): string {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  try {
+    const v = JSON.parse(s);
+    return typeof v === "string" ? v : JSON.stringify(v, null, 2);
+  } catch {
+    return s;
+  }
 }
 
 export default function DatasetsPanel() {
@@ -102,12 +130,19 @@ export default function DatasetsPanel() {
     [datasets, selectedId],
   );
 
+  /** 每个数据集被跑成了多少组会话集（"已跑 N 组"那一列） */
+  const [setCounts, setSetCounts] = useState<Record<string, number>>({});
+
   const loadDatasets = useCallback(async (keepSelection = true) => {
     setLoading(true);
     setError(null);
     try {
-      const list = await lfApi.datasets.list();
+      const [list, counts] = await Promise.all([
+        lfApi.datasets.list(),
+        lfApi.sessionSets.countsByDataset(),
+      ]);
       setDatasets(list);
+      setSetCounts(counts);
       setSelectedId((prev) => {
         if (keepSelection && prev && list.some((d) => d.id === prev)) return prev;
         return list[0]?.id ?? null;
@@ -199,8 +234,13 @@ export default function DatasetsPanel() {
     setDraft(
       target
         ? {
-            input: target.input ?? "",
-            expectedOutput: target.expected_output ?? "",
+            // 老条目可能是字符串或任意 JSON，统一解析成轮次列表来编辑
+            turns: (() => {
+              const turns = itemInputTurns(target.input);
+              return turns.length > 0 ? turns : [""];
+            })(),
+            // 期望输出可能是历史遗留的 JSON，原样显示成文本让用户自己决定改不改
+            expectedOutput: unwrapText(target.expected_output),
             metadata: target.metadata ?? "",
             status: target.status,
           }
@@ -212,11 +252,17 @@ export default function DatasetsPanel() {
 
   const saveItem = async () => {
     if (!selectedId) return;
+    const turns = draft.turns.map((t) => t.trim()).filter(Boolean);
+    if (turns.length === 0) {
+      setDraftError("至少要写第一轮的输入");
+      return;
+    }
     for (const [label, raw] of [
-      ["输入", draft.input],
       ["期望输出", draft.expectedOutput],
       ["元数据", draft.metadata],
     ] as const) {
+      // 期望输出按纯文本存（不当 JSON 校验）；只有元数据仍然是 JSON
+      if (label === "期望输出") continue;
       const err = validateJsonField(raw);
       if (err) {
         setDraftError(`${label} 不是合法 JSON：${err}`);
@@ -226,8 +272,8 @@ export default function DatasetsPanel() {
     setDraftError(null);
     try {
       const payload = {
-        input: draftToValue(draft.input),
-        expectedOutput: draftToValue(draft.expectedOutput),
+        input: buildItemInput(turns),
+        expectedOutput: draft.expectedOutput.trim() ? draft.expectedOutput.trim() : null,
         metadata: draftToValue(draft.metadata),
         status: draft.status,
       };
@@ -302,12 +348,15 @@ export default function DatasetsPanel() {
       const inputCell = parseCell(obj.input ?? "");
       const expectedCell = parseCell(expectedRaw);
       const metaCell = parseCell(obj.metadata ?? "");
-      if (!inputCell.ok) bad.push(`第 ${idx + 2} 行 input 不是合法 JSON`);
-      if (!expectedCell.ok) bad.push(`第 ${idx + 2} 行 expected_output 不是合法 JSON`);
+      // input / expected_output 允许直接写一句话（不当 JSON 校验）——
+      // 条目的输入本来就是「用户会说的话」，逼人写成 JSON 只会让人写错。
+      // metadata 仍然是结构化字段，非法 JSON 会拦下来。
       if (!metaCell.ok) bad.push(`第 ${idx + 2} 行 metadata 不是合法 JSON`);
+      const inputValue = inputCell.ok ? inputCell.value : (obj.input ?? "");
+      const expectedValue = expectedCell.ok ? expectedCell.value : expectedRaw;
       parsed.push({
-        input: inputCell.value,
-        expectedOutput: expectedCell.value,
+        input: inputValue,
+        expectedOutput: expectedValue === "" ? undefined : expectedValue,
         metadata: metaCell.value,
       });
     });
@@ -400,6 +449,11 @@ export default function DatasetsPanel() {
                       {d.name}
                     </span>
                     <Badge>{d.item_count} 条</Badge>
+                    {/* 数据集是"一批输入"，跑一次得一组会话集；同一批输入可以反复跑，
+                        所以这里显式告诉用户"已经跑过几组"（同一批次的不同版本） */}
+                    {setCounts[d.id] > 0 ? (
+                      <Badge tone="info">已跑 {setCounts[d.id]} 组会话集</Badge>
+                    ) : null}
                   </div>
                   {d.description ? (
                     <p className="mt-1 line-clamp-2 text-[11px] text-muted-foreground">{d.description}</p>
@@ -469,53 +523,62 @@ export default function DatasetsPanel() {
               ) : items.length === 0 ? (
                 <EmptyState
                   title="该数据集还没有条目"
-                  description="手工新建一条，或用 CSV 批量导入。CSV 表头为 input,expected_output,metadata，单元格内容是 JSON。"
+                  description={
+                    "手工新建一条（一条就是一次会话的输入，可以有多轮），或用 CSV 批量导入。" +
+                    "CSV 表头为 input,expected_output,metadata；input 一列可以写一句话，也可以写 {\"turns\":[\"第一轮\",\"第二轮\"]}。"
+                  }
                 />
               ) : (
                 <Table>
                   <thead>
                     <tr>
                       <Th className="w-10">#</Th>
-                      <Th>输入 input</Th>
-                      <Th>期望输出 expected_output</Th>
+                      <Th>输入（第一轮）</Th>
+                      <Th className="w-20" align="right">
+                        轮数
+                      </Th>
+                      <Th>期望输出</Th>
                       <Th className="w-24">状态</Th>
                       <Th className="w-40">创建时间</Th>
                       <Th className="w-24">操作</Th>
                     </tr>
                   </thead>
                   <tbody>
-                    {items.map((it, idx) => (
-                      <Tr key={it.id}>
-                        <Td className="text-foreground-tertiary">{idx + 1}</Td>
-                        <Td>
-                          <code className="text-[11px] text-foreground-secondary" title={it.input ?? ""}>
-                            {previewValue(it.input)}
-                          </code>
-                        </Td>
-                        <Td>
-                          <code
-                            className="text-[11px] text-foreground-secondary"
-                            title={it.expected_output ?? ""}
-                          >
-                            {previewValue(it.expected_output)}
-                          </code>
-                        </Td>
-                        <Td>
-                          <Badge tone={it.status === "ACTIVE" ? "success" : "neutral"}>{it.status}</Badge>
-                        </Td>
-                        <Td className="text-[11px] text-muted-foreground">{formatTime(it.created_at)}</Td>
-                        <Td>
-                          <div className="flex gap-1">
-                            <Button size="sm" variant="ghost" onClick={() => openItemModal(it)}>
-                              编辑
-                            </Button>
-                            <Button size="sm" variant="ghost" onClick={() => void deleteItem(it)}>
-                              删除
-                            </Button>
-                          </div>
-                        </Td>
-                      </Tr>
-                    ))}
+                    {items.map((it, idx) => {
+                      const turns = itemInputTurns(it.input);
+                      return (
+                        <Tr key={it.id}>
+                          <Td className="text-foreground-tertiary">{idx + 1}</Td>
+                          <Td>
+                            <div className="line-clamp-2 text-[11px] text-foreground-secondary" title={turns.join("\n---\n")}>
+                              {turns[0] ?? "（没有输入）"}
+                            </div>
+                          </Td>
+                          <Td align="right" className="tabular-nums text-[11px] text-muted-foreground">
+                            {turns.length}
+                          </Td>
+                          <Td>
+                            <div className="line-clamp-2 text-[11px] text-muted-foreground" title={unwrapText(it.expected_output)}>
+                              {unwrapText(it.expected_output) || "—"}
+                            </div>
+                          </Td>
+                          <Td>
+                            <Badge tone={it.status === "ACTIVE" ? "success" : "neutral"}>{it.status}</Badge>
+                          </Td>
+                          <Td className="text-[11px] text-muted-foreground">{formatTime(it.created_at)}</Td>
+                          <Td>
+                            <div className="flex gap-1">
+                              <Button size="sm" variant="ghost" onClick={() => openItemModal(it)}>
+                                编辑
+                              </Button>
+                              <Button size="sm" variant="ghost" onClick={() => void deleteItem(it)}>
+                                删除
+                              </Button>
+                            </div>
+                          </Td>
+                        </Tr>
+                      );
+                    })}
                   </tbody>
                 </Table>
               )}
@@ -554,9 +617,9 @@ export default function DatasetsPanel() {
       {/* 条目表单 */}
       <Modal
         open={itemModalOpen}
-        title={editingItem ? "编辑评测项" : "新建评测项"}
+        title={editingItem ? "编辑条目" : "新建条目"}
         onClose={() => setItemModalOpen(false)}
-        width={680}
+        width={720}
         footer={
           <>
             <Button onClick={() => setItemModalOpen(false)}>取消</Button>
@@ -567,30 +630,58 @@ export default function DatasetsPanel() {
         }
       >
         {draftError ? <ErrorNote message={draftError} /> : null}
+
+        <div className="flex flex-col gap-2">
+          <span className="text-xs font-medium text-foreground-secondary">输入（按轮次）</span>
+          <p className="text-[11px] text-muted-foreground">
+            一个条目 = 一次会话的输入。会按顺序发给 Agent：第一轮发完、它答完，再发第二轮
+            （和 UDash 的 Chain 一个意思）。只有一个问题就只写第一轮。
+          </p>
+          {draft.turns.map((t, i) => (
+            <div key={i} className="flex items-start gap-2">
+              <span className="mt-2 w-14 shrink-0 text-[11px] text-muted-foreground">第 {i + 1} 轮</span>
+              <Textarea
+                className="min-h-[64px]"
+                value={t}
+                placeholder={i === 0 ? "例如：阅读 src 目录，找出所有没有错误处理的 fetch 调用并修复" : ""}
+                onChange={(e) => {
+                  const next = [...draft.turns];
+                  next[i] = e.target.value;
+                  setDraft({ ...draft, turns: next });
+                }}
+              />
+              {draft.turns.length > 1 ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="mt-1 shrink-0"
+                  title="删掉这一轮"
+                  onClick={() => setDraft({ ...draft, turns: draft.turns.filter((_, j) => j !== i) })}
+                >
+                  ✕
+                </Button>
+              ) : null}
+            </div>
+          ))}
+          <div>
+            <Button size="sm" onClick={() => setDraft({ ...draft, turns: [...draft.turns, ""] })}>
+              ＋ 添加一轮输入
+            </Button>
+          </div>
+        </div>
+
         <Field
-          label="输入 input"
-          hint={'JSON。两点：空着表示不填；要存字符串必须带引号，例如 "hello"（不写引号会被当成非法 JSON 拦下）。'}
+          label="期望输出（可选）"
+          hint="纯文本。只有「该答成什么样」有明确答案时才填，评测器可以拿它当参照；留空是正常的。"
         >
           <Textarea
-            value={draft.input}
-            onChange={(e) => setDraft({ ...draft, input: e.target.value })}
-            placeholder='{"question": "1+1=?"}'
-          />
-        </Field>
-        <Field label="期望输出 expected_output" hint="JSON。评测器会把它作为参照，例如做精确匹配或给裁判模型看。">
-          <Textarea
+            className="min-h-[64px]"
             value={draft.expectedOutput}
             onChange={(e) => setDraft({ ...draft, expectedOutput: e.target.value })}
-            placeholder='{"answer": "2"}'
+            placeholder="留空表示这次会话没有标准答案"
           />
         </Field>
-        <Field label="元数据 metadata" hint="JSON。放标签、难度、来源等辅助信息，不参与判定。">
-          <Textarea
-            value={draft.metadata}
-            onChange={(e) => setDraft({ ...draft, metadata: e.target.value })}
-            placeholder='{"difficulty": "easy"}'
-          />
-        </Field>
+
         <Field label="状态">
           <Select value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })}>
             <option value="ACTIVE">ACTIVE（参与评测）</option>
@@ -625,7 +716,10 @@ export default function DatasetsPanel() {
         {importError ? <ErrorNote message={importError} /> : null}
         <Field
           label="CSV 内容"
-          hint="表头需包含 input 与 expected_output（也接受 expectedOutput）；metadata 可选。三列的内容都按 JSON 解析。"
+          hint={
+            '表头需包含 input 与 expected_output（也接受 expectedOutput）；metadata 可选。' +
+            'input / expected_output 可以直接写普通文本；想一次写多轮输入，input 用 {"turns":["第一轮","第二轮"]}。'
+          }
         >
           <Textarea
             className="min-h-[220px]"
@@ -634,7 +728,7 @@ export default function DatasetsPanel() {
               setImportText(e.target.value);
               setImportError(null);
             }}
-            placeholder={'input,expected_output,metadata\n{"q":"1+1=?"},{"a":"2"},{"difficulty":"easy"}'}
+            placeholder={'input,expected_output\n阅读 src 目录并修复没有错误处理的 fetch 调用,\n{"turns":["先读 README","再总结成三句话"]},'}
           />
         </Field>
         {importPreview ? (
