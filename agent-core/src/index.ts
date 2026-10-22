@@ -8,7 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { JsonRpcServer } from "./ipc/jsonrpc.js";
-import { config, loadConfig, saveConfig, ensureAdminPlugin } from "./config.js";
+import { config, loadConfig, saveConfig, saveLlmConfig, ensureAdminPlugin } from "./config.js";
 import { initHostBridge } from "./ipc/host-bridge.js";
 import { MainAgent, type StreamSender } from "./orchestrator/main-agent.js";
 import { readFileTool } from "./tools/builtins/read-file.js";
@@ -19,6 +19,14 @@ import { globTool } from "./tools/builtins/glob.js";
 import { createFileTool } from "./tools/builtins/write-file.js";
 import { bashTool } from "./tools/builtins/bash.js";
 import { webFetchTool } from "./tools/builtins/web-fetch.js";
+import { webSearchTool, webReadPageTool } from "./tools/builtins/web-tools.js";
+import { findSkillDoc, parseSkillFrontmatter } from "./skills/skill-doc.js";
+import {
+  uploadImageFile,
+  listFiles as listDeepseekFiles,
+  getFile as getDeepseekFile,
+  deleteFile as deleteDeepseekFile,
+} from "./files/deepseek-files.js";
 import { browserNavigateTool } from "./tools/builtins/browser-navigate.js";
 import { browserSnapshotTool } from "./tools/builtins/browser-snapshot.js";
 import { browserClickTool } from "./tools/builtins/browser-click.js";
@@ -107,6 +115,9 @@ agent.registerTools([
   createFileTool,
   bashTool,
   webFetchTool,
+  // 联网工具（DeepSeek /v1/tools/*）：全局注册，开关关闭时由 selectToolFace 整体下架
+  webSearchTool,
+  webReadPageTool,
   browserNavigateTool,
   browserSnapshotTool,
   browserClickTool,
@@ -385,8 +396,15 @@ server.on("agent/chat", async (params) => {
     allowedTools?: string[];
     /** 这一次调用专用的提示词覆盖（Langfuse 控制台激活的版本），不写全局配置 */
     promptOverrides?: Record<string, string>;
+    /**
+     * 随消息一起发送的图片（已上传到 Files API）。
+     * fileId 必需；filename 仅用于追踪展示，不会发给模型。
+     */
+    images?: Array<{ fileId?: string; filename?: string }>;
   } | null;
-  if (!p?.message) {
+  // 允许"只发图片不写字"：此时 message 为空串，但 images 有内容
+  const hasImages = Array.isArray(p?.images) && p!.images!.some((img) => String(img?.fileId ?? "").trim());
+  if (!p?.message && !hasImages) {
     return { error: "message is required" };
   }
 
@@ -411,10 +429,10 @@ server.on("agent/chat", async (params) => {
 
   // 解析 @mentions，启动对应 MCP 插件
   const mentionedPlugins: string[] = [];
-  let processedMessage = p.message;
+  let processedMessage = p.message ?? "";
   const mentionRegex = /@([\w-]+)/g;
   let match;
-  while ((match = mentionRegex.exec(p.message)) !== null) {
+  while ((match = mentionRegex.exec(processedMessage)) !== null) {
     const pluginName = match[1];
     if (mcpManager.getPluginNames().includes(pluginName) && !mentionedPlugins.includes(pluginName)) {
       mentionedPlugins.push(pluginName);
@@ -455,6 +473,10 @@ server.on("agent/chat", async (params) => {
       p.mode,    // mode: "agent" | "plan" | "study"
       p.allowedTools, // RBAC tool filter
       p.promptOverrides, // 调用方专用的提示词覆盖（Langfuse 控制台激活的版本）
+      // 只有带 fileId 的才算数：渲染层可能在还没上传完时就把占位项放进来了
+      (p.images ?? [])
+        .map((img) => ({ fileId: String(img?.fileId ?? ""), filename: img?.filename }))
+        .filter((img) => img.fileId.length > 0),
     );
 
     return {
@@ -572,6 +594,8 @@ server.on("config/set", async (params) => {
       name: string;
       desc: string;
       when: string;
+      /** 主文档文件名（Skill.md / SKILL.md …） */
+      docName?: string;
       scope: "off" | "project" | "global";
       workspaceRoot?: string;
     }>;
@@ -583,6 +607,12 @@ server.on("config/set", async (params) => {
       workspaceRoot?: string;
     }>;
     promptOverrides?: Record<string, { customValue: string | null }>;
+    /** 联网工具开关 */
+    webEnabled?: boolean;
+    /** 思考强度（DeepSeek 思考模式）：off / low / high / max */
+    reasoningEffort?: "off" | "low" | "high" | "max";
+    /** 单次回复的最大输出 token（注意与 maxTokens=上下文窗口 区分） */
+    llmMaxTokens?: number;
     debugShowModal?: boolean;
     debugWriteToFile?: boolean;
     debugOutputDir?: string;
@@ -591,6 +621,10 @@ server.on("config/set", async (params) => {
   if (p.baseUrl !== undefined) config.llm.baseUrl = p.baseUrl;
   if (p.apiKey !== undefined) config.llm.apiKey = p.apiKey;
   if (p.model !== undefined) config.llm.model = p.model;
+  // 模型凭据落盘：命令行版（以及重启后的 agent-core）都靠它拿到与桌面端一致的配置
+  if (p.baseUrl !== undefined || p.apiKey !== undefined || p.model !== undefined) {
+    saveLlmConfig();
+  }
   if (p.permissionMode) config.tools.permissionMode = p.permissionMode;
   if (p.maxToolLoops !== undefined) config.tools.maxToolLoops = p.maxToolLoops;
   if (p.subAgentMaxLoops !== undefined) config.tools.subAgentMaxLoops = p.subAgentMaxLoops;
@@ -614,6 +648,11 @@ server.on("config/set", async (params) => {
   if (p.rulesEnabled !== undefined) config.rules.enabled = p.rulesEnabled;
   if (p.ruleItems !== undefined) config.rules.items = p.ruleItems;
   if (p.promptOverrides !== undefined) config.promptOverrides = p.promptOverrides;
+  if (p.webEnabled !== undefined) config.web.enabled = p.webEnabled;
+  if (p.reasoningEffort !== undefined) config.llm.reasoningEffort = p.reasoningEffort;
+  if (p.llmMaxTokens !== undefined && Number(p.llmMaxTokens) > 0) {
+    config.llm.maxTokens = Math.floor(Number(p.llmMaxTokens));
+  }
   if (p.debugShowModal !== undefined) config.debug.showModal = p.debugShowModal;
   if (p.debugWriteToFile !== undefined) config.debug.writeToFile = p.debugWriteToFile;
   if (p.debugOutputDir !== undefined) config.debug.outputDir = p.debugOutputDir;
@@ -640,6 +679,9 @@ server.on("config/set", async (params) => {
     apiKeyConfigured: config.llm.apiKey.length > 0,
     embeddingEnabled: config.embedding.enabled,
     localEmbeddingEnabled: config.localEmbedding.enabled,
+    webEnabled: config.web.enabled,
+    reasoningEffort: config.llm.reasoningEffort,
+    llmMaxTokens: config.llm.maxTokens,
   };
 });
 
@@ -661,13 +703,18 @@ server.on("skills/scan", async (params) => {
     name: string;
     desc: string;
     when: string;
+    /** 主文档的真实文件名（Skill.md / SKILL.md …），注入给模型的路径要用它 */
+    docName: string;
   }> = [];
 
   try {
     const entries = fs.readdirSync(folderPath, { withFileTypes: true });
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      const skillMdPath = path.join(folderPath, entry.name, "Skill.md");
+      const skillDir = path.join(folderPath, entry.name);
+      // 按小写比较，兼容标准技能库的全大写 SKILL.md
+      const skillMdPath = findSkillDoc(skillDir);
+      if (!skillMdPath) continue;
       try {
         const content = fs.readFileSync(skillMdPath, "utf-8");
         const parsed = parseSkillFrontmatter(content);
@@ -677,10 +724,11 @@ server.on("skills/scan", async (params) => {
             name: parsed.name ?? entry.name,
             desc: parsed.desc ?? "",
             when: parsed.when ?? "",
+            docName: path.basename(skillMdPath),
           });
         }
       } catch {
-        // Skill.md not found or unreadable in this folder, skip
+        // 读不出来就跳过这一个，不影响同目录下其它技能
       }
     }
   } catch {
@@ -690,23 +738,69 @@ server.on("skills/scan", async (params) => {
   return { skills: results };
 });
 
-/** 解析 Skill.md 中 YAML frontmatter (---...---) */
-function parseSkillFrontmatter(content: string): { name?: string; desc?: string; when?: string } | null {
-  const match = content.match(/^---\s*\n([\s\S]*?)\n---/);
-  if (!match) return null;
-  const yamlBlock = match[1];
-  const result: { name?: string; desc?: string; when?: string } = {};
-  for (const line of yamlBlock.split("\n")) {
-    const kv = line.match(/^(\w[\w\s]*?):\s*(.*)$/);
-    if (!kv) continue;
-    const key = kv[1].trim().toLowerCase();
-    const value = kv[2].trim();
-    if (key === "name") result.name = value;
-    else if (key === "desc" || key === "description") result.desc = value;
-    else if (key === "when") result.when = value;
+// skill 主文档的定位与 frontmatter 解析见 ./skills/skill-doc.ts（可单测）
+
+
+// ============================================================
+// Files API — 图片上传（DeepSeek /files）
+// ============================================================
+
+/**
+ * files/upload — 上传本地图片，返回每张图的 file_id。
+ *
+ * 按输入顺序逐张处理并逐张回报：一批图里某一张格式不对时，其余几张仍应成功，
+ * 结果数组与入参一一对应（失败项带 error），UI 不必靠文件名反查。
+ */
+server.on("files/upload", async (params) => {
+  const p = params as { paths?: string[] } | null;
+  const paths = (Array.isArray(p?.paths) ? p.paths : []).map(String).filter(Boolean);
+  if (paths.length === 0) return { error: "paths required" };
+
+  const results: Array<{
+    path: string;
+    file?: { id: string; filename: string; bytes: number; createdAt: number; purpose: string };
+    error?: string;
+  }> = [];
+  for (const one of paths) {
+    try {
+      results.push({ path: one, file: await uploadImageFile(one) });
+    } catch (e) {
+      results.push({ path: one, error: e instanceof Error ? e.message : String(e) });
+    }
   }
-  return result;
-}
+  return { results };
+});
+
+/** files/list — 列出已上传的图片（默认最近优先） */
+server.on("files/list", async (params) => {
+  const p = params as { limit?: number; order?: "asc" | "desc"; after?: string } | null;
+  try {
+    return await listDeepseekFiles(p ?? {});
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
+/** files/get — 查询单个文件信息 */
+server.on("files/get", async (params) => {
+  const p = params as { fileId?: string } | null;
+  const fileId = String(p?.fileId ?? "").trim();
+  if (!fileId) return { error: "fileId required" };
+  try {
+    return { file: await getDeepseekFile(fileId) };
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+});
+
+/** files/delete — 删除已上传的文件（清理没用上的附件） */
+server.on("files/delete", async (params) => {
+  const p = params as { fileId?: string } | null;
+  const fileId = String(p?.fileId ?? "").trim();
+  if (!fileId) return { error: "fileId required" };
+  const deleted = await deleteDeepseekFile(fileId);
+  return { deleted };
+});
 
 // permission/set — 切换权限模式
 server.on("permission/set", async (params) => {

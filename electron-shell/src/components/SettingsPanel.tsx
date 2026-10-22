@@ -29,6 +29,8 @@ type SkillItem = {
   name: string;
   desc: string;
   when: string;
+  /** 主文档文件名（Skill.md / SKILL.md …）；老配置没有时按 Skill.md 处理 */
+  docName?: string;
   scope: "off" | "project" | "global";
   workspaceRoot?: string;
 };
@@ -54,6 +56,10 @@ type SavedConfig = {
   localEmbeddingEnabled: boolean;
   codeSearchEnabled: boolean;
   llmTaskDetectionEnabled: boolean;
+  /** 联网工具（网页搜索 / 抓取）总开关，默认开启 */
+  webEnabled: boolean;
+  /** 单次回复的最大输出 token；回答被截断时调大 */
+  llmMaxTokens: number;
   llmTaskDetectionAssistantChars: number;
   hotWindowTurns: number;
   warmWindowTurns: number;
@@ -80,6 +86,10 @@ type SavedConfig = {
   notificationPopupEnabled?: boolean;
   /** 工具调用输出默认展开 */
   toolOutputExpanded: boolean;
+  /** 外观：模式选择器只显示图标（简洁） */
+  chatCompactModeSelect: boolean;
+  /** 外观：左右分栏气泡布局（用户靠右、助手靠左） */
+  chatBubbleLayout: boolean;
   /** 语音识别 (Vosk) 启用 */
   voskEnabled: boolean;
   /** Debug 配置 */
@@ -114,6 +124,8 @@ function getDefaultSettings(): SavedConfig {
     localEmbeddingEnabled: true,
     codeSearchEnabled: true,
     llmTaskDetectionEnabled: false,
+    webEnabled: true,
+    llmMaxTokens: 8192,
     llmTaskDetectionAssistantChars: 300,
     hotWindowTurns: 8,
     warmWindowTurns: 12,
@@ -133,6 +145,8 @@ function getDefaultSettings(): SavedConfig {
     systemNotificationEnabled: true,
     soundType: "ding" as SoundType,
     toolOutputExpanded: true,
+    chatCompactModeSelect: false,
+    chatBubbleLayout: false,
     voskEnabled: false,
     debugShowModal: false,
     debugWriteToFile: false,
@@ -282,6 +296,10 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
 
   // LLM Task Detection
   const [llmTaskDetectionEnabled, setLlmTaskDetectionEnabled] = useState(false);
+  /** 联网工具总开关：关掉后 web_search / web_read_page 从工具面整体下架 */
+  const [webEnabled, setWebEnabled] = useState(true);
+  /** 单次回复的最大输出 token（与上下文窗口 maxTokens 不是一回事） */
+  const [llmMaxTokens, setLlmMaxTokens] = useState(8192);
   const [llmTaskDetectionAssistantChars, setLlmTaskDetectionAssistantChars] = useState(300);
 
   // 上下文窗口
@@ -348,6 +366,10 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
   const [systemNotificationEnabled, setSystemNotificationEnabled] = useState(true);
   const [soundType, setSoundType] = useState<SoundType>("ding");
   const [toolOutputExpanded, setToolOutputExpanded] = useState(true);
+  /** 外观：模式选择器只显示图标 */
+  const [chatCompactModeSelect, setChatCompactModeSelect] = useState(false);
+  /** 外观：左右分栏气泡布局 */
+  const [chatBubbleLayout, setChatBubbleLayout] = useState(false);
   const [voskEnabled, setVoskEnabled] = useState(false);
 
   // Vosk 语音识别
@@ -413,6 +435,9 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       setLocalEmbeddingEnabled(saved.localEmbeddingEnabled ?? false);
       setCodeSearchEnabled(saved.codeSearchEnabled ?? false);
       setLlmTaskDetectionEnabled(saved.llmTaskDetectionEnabled ?? false);
+      // 默认开启：老设置里没有这个键时按开处理
+      setWebEnabled(saved.webEnabled ?? true);
+      setLlmMaxTokens(saved.llmMaxTokens ?? 8192);
       setLlmTaskDetectionAssistantChars(saved.llmTaskDetectionAssistantChars ?? 300);
       setHotWindowTurns(saved.hotWindowTurns ?? 8);
       setWarmWindowTurns(saved.warmWindowTurns ?? 12);
@@ -433,6 +458,15 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       setSystemNotificationEnabled(saved.systemNotificationEnabled ?? true);
       setSoundType(saved.soundType ?? "ding");
       setToolOutputExpanded(saved.toolOutputExpanded !== false);
+      // 外观开关同时回写 localStorage：聊天面板直接读它，避免 project.json 与 localStorage 不一致
+      setChatCompactModeSelect(saved.chatCompactModeSelect === true);
+      setChatBubbleLayout(saved.chatBubbleLayout === true);
+      try {
+        localStorage.setItem("udash_chat_compact_mode", saved.chatCompactModeSelect === true ? "1" : "0");
+        localStorage.setItem("udash_chat_bubble_layout", saved.chatBubbleLayout === true ? "1" : "0");
+      } catch {
+        /* localStorage 不可用时忽略 */
+      }
       setVoskEnabled(saved.voskEnabled === true);
       setDebugShowModal(saved.debugShowModal ?? false);
       setDebugWriteToFile(saved.debugWriteToFile ?? false);
@@ -566,7 +600,13 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
     try {
       const result = (await agent.request("skills/scan", { folderPath })) as {
         error?: string;
-        skills?: Array<{ folderName: string; name: string; desc: string; when: string }>;
+        skills?: Array<{
+          folderName: string;
+          name: string;
+          desc: string;
+          when: string;
+          docName: string;
+        }>;
       };
       if (result.error) {
         setStatus("Skills scan failed: " + result.error);
@@ -582,6 +622,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
           name: s.name,
           desc: s.desc,
           when: s.when,
+          // 记住真实文件名：注入给模型的路径要用它，不能假定是 Skill.md
+          docName: s.docName,
           scope: prevMap.get(s.folderName) ?? "off",
           workspaceRoot: prevMap.get(s.folderName) ? (prev.find((p) => p.folderName === s.folderName)?.workspaceRoot) : undefined,
         }));
@@ -701,6 +743,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       localEmbeddingEnabled,
       codeSearchEnabled,
       llmTaskDetectionEnabled,
+      webEnabled,
+      llmMaxTokens,
       llmTaskDetectionAssistantChars,
       hotWindowTurns,
       warmWindowTurns,
@@ -720,6 +764,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
       systemNotificationEnabled,
       soundType,
       toolOutputExpanded,
+      chatCompactModeSelect,
+      chatBubbleLayout,
       voskEnabled,
       debugShowModal,
       debugWriteToFile,
@@ -741,6 +787,8 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
         localEmbeddingEnabled,
         codeSearchEnabled,
         llmTaskDetectionEnabled,
+        webEnabled,
+        llmMaxTokens,
         llmTaskDetectionAssistantChars,
         hotWindowTurns,
         warmWindowTurns,
@@ -961,6 +1009,35 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
                   offset: subAgentForceAtOffset,
                 })}
               </span>
+            </label>
+
+            <div className="settings-divider" />
+
+            <label className="settings-field">
+              <span>{t("agent.webAccess")}</span>
+              <label className="inline-check">
+                <input
+                  type="checkbox"
+                  checked={webEnabled}
+                  onChange={(e) => setWebEnabled(e.target.checked)}
+                />
+                <span>{t("common.enable")}</span>
+              </label>
+              <span className="field-hint">{t("agent.hint.webAccess")}</span>
+            </label>
+
+            <label className="settings-field">
+              <span>{t("agent.llmMaxTokens")}</span>
+              <input
+                type="number"
+                value={llmMaxTokens}
+                onChange={(e) => setLlmMaxTokens(Math.max(256, parseInt(e.target.value) || 8192))}
+                min={256}
+                max={131072}
+                step={256}
+                placeholder="8192"
+              />
+              <span className="field-hint">{t("agent.hint.llmMaxTokens")}</span>
             </label>
           </div>
         );
@@ -1269,6 +1346,34 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
               />
               <span>{t("theme.toolOutputExpanded")}</span>
             </label>
+
+            <label className="inline-check" style={{display:"flex",alignItems:"center",gap:8,cursor:"pointer", marginTop: 8}}>
+              <input
+                type="checkbox"
+                checked={chatCompactModeSelect}
+                onChange={(e) => {
+                  setChatCompactModeSelect(e.target.checked);
+                  localStorage.setItem("udash_chat_compact_mode", e.target.checked ? "1" : "0");
+                  window.dispatchEvent(new CustomEvent("udash-setting-change"));
+                }}
+              />
+              <span>{t("theme.chatCompactModeSelect")}</span>
+            </label>
+            <label className="inline-check" style={{display:"flex",alignItems:"center",gap:8,cursor:"pointer", marginTop: 8}}>
+              <input
+                type="checkbox"
+                checked={chatBubbleLayout}
+                onChange={(e) => {
+                  setChatBubbleLayout(e.target.checked);
+                  localStorage.setItem("udash_chat_bubble_layout", e.target.checked ? "1" : "0");
+                  window.dispatchEvent(new CustomEvent("udash-setting-change"));
+                }}
+              />
+              <span>{t("theme.chatBubbleLayout")}</span>
+            </label>
+            <p className="settings-note" style={{ marginTop: 8 }}>
+              {t("theme.chatAppearanceHint")}
+            </p>
           </div>
         );
 

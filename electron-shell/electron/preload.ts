@@ -26,6 +26,21 @@ const api = {
     return ipcRenderer.invoke("dialog:openFolder");
   },
 
+  /** 选择图片（可多选），返回本地路径 + 缩略图 + 预览图 dataURL */
+  pickImages: async (): Promise<
+    Array<{ path: string; name: string; size: number; dataUrl: string; previewUrl: string }>
+  > => {
+    return ipcRenderer.invoke("dialog:pickImages");
+  },
+
+  /** 把剪贴板里的位图落成临时文件，返回与 pickImages 一致的形状 */
+  saveClipboardImage: async (
+    data: Uint8Array | ArrayBuffer,
+    mimeType: string,
+  ): Promise<{ path: string; name: string; size: number; dataUrl: string; previewUrl: string }> => {
+    return ipcRenderer.invoke("clipboard:saveImage", data, mimeType);
+  },
+
   /** 扫描目录返回文件树 */
   scanDir: async (dirPath: string): Promise<any[]> => {
     return ipcRenderer.invoke("dir:scan", dirPath);

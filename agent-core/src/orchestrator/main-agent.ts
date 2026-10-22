@@ -25,6 +25,7 @@ import type {
   SessionOrigin,
   ToolResult,
   ContentPart,
+  ChatImageRef,
   SubAgentTrace,
   ProjectType,
 } from "../types.js";
@@ -35,6 +36,7 @@ import { SessionStore, normalizeSessionOrigin } from "../session/session-store.j
 import { LlmClient } from "../llm/client.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { langfuseTools, LANGFUSE_TOOL_NAMES } from "../tools/builtins/langfuse-tools.js";
+import { WEB_TOOL_NAMES, isWebToolName } from "../tools/builtins/web-tools.js";
 import { buildLangfuseSystemPrompt } from "../langfuse/langfuse-prompt.js";
 import { addSpan, beginTurn, endSpan, endTurn, isCollecting, rootSpanId } from "../trace/tracer.js";
 import { ToolExecutor, parallelWithLimit } from "../tools/executor.js";
@@ -62,7 +64,11 @@ import { scanProject } from "../init/project-scanner.js";
 import { saveAutoMemory, loadAutoMemories, cleanAutoMemory } from "../memory/auto-memory.js";
 
 // Plan 模式允许的只读工具集
-const PLAN_READONLY_TOOLS = new Set(["ReadFile", "Grep", "Glob", "WebFetch", "expand_turn", "todo_write", "code_search", "ask_user"]);
+const PLAN_READONLY_TOOLS = new Set([
+  "ReadFile", "Grep", "Glob", "WebFetch", "expand_turn", "todo_write", "code_search", "ask_user",
+  // 联网检索是纯读操作，规划阶段查资料正好用得上
+  "web_search", "web_read_page",
+]);
 
 /**
  * study 模式专属工具（题库读写 + 提取产物）。
@@ -96,7 +102,21 @@ const STUDY_ONLY_TOOLS = new Set([
  * 名字集中放在 tools/builtins/langfuse-tools.ts，这里引用而不是再抄一遍，
  * 避免"加了工具但忘了加进白名单"这种漏配。
  */
-const LANGFUSE_TOOLS = new Set<string>([...LANGFUSE_TOOL_NAMES, "ask_user"]);
+const LANGFUSE_TOOLS = new Set<string>([
+  ...LANGFUSE_TOOL_NAMES,
+  // 控制台助手同样需要联网：查 Langfuse 用法、核实评测指标口径都要它。
+  // 联网工具不属于 langfuse 专属，但在 langfuse 模式下必须显式放行。
+  ...WEB_TOOL_NAMES,
+  "ask_user",
+]);
+
+/**
+ * Langfuse 控制台**专属**工具：只该在 langfuse 模式出现。
+ *
+ * 普通模式要排除的是这一组，而不是 LANGFUSE_TOOLS —— 后者还包含联网这类
+ * 所有模式通用的工具，拿它来排除会把联网工具一起从普通模式里剔掉。
+ */
+const LANGFUSE_ONLY_TOOLS = new Set<string>([...LANGFUSE_TOOL_NAMES]);
 
 /**
  * study 模式允许的全部工具：题库工具 + 通用读写/检索工具。
@@ -114,6 +134,9 @@ const STUDY_TOOLS = new Set([  ...STUDY_ONLY_TOOLS,
   "code_search",
   "todo_write",
   "expand_turn",
+  // 联网工具：学习场景查资料很有价值，且是纯读操作
+  "web_search",
+  "web_read_page",
   // 出题前用来确认题型组合 / 题量 / 抽取要求的选择卡片
   "ask_user",
 ]);
@@ -123,23 +146,28 @@ const SUBAGENT_READONLY_TOOLS = new Set([
   "ReadFile", "Grep", "Glob", "WebFetch",
   "code_search", "expand_turn",
   "browser_navigate", "browser_snapshot",
+  // 探索型子 Agent 常要查外部资料，联网检索与抓取都是纯读
+  "web_search", "web_read_page",
 ]);
 
 /** Workflow 子 Agent 工具访问级别 */
 const WORKFLOW_TOOL_SETS: Record<string, Set<string>> = {
   "read": new Set([
-    "ReadFile", "Grep", "Glob", "WebFetch", "code_search", "expand_turn",
+    "ReadFile", "Grep", "Glob", "WebFetch", "web_search", "web_read_page",
+    "code_search", "expand_turn",
     "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
     "browser_scroll", "browser_wait", "browser_screenshot",
   ]),
   "write": new Set([
-    "ReadFile", "Grep", "Glob", "WebFetch", "code_search", "expand_turn",
+    "ReadFile", "Grep", "Glob", "WebFetch", "web_search", "web_read_page",
+    "code_search", "expand_turn",
     "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
     "browser_scroll", "browser_wait", "browser_screenshot",
     "EditFile", "WriteFile", "CreateFile",
   ]),
   "bash": new Set([
-    "ReadFile", "Grep", "Glob", "WebFetch", "code_search", "expand_turn",
+    "ReadFile", "Grep", "Glob", "WebFetch", "web_search", "web_read_page",
+    "code_search", "expand_turn",
     "EditFile", "WriteFile", "CreateFile",
     "Bash",
   ]),
@@ -163,6 +191,24 @@ function truncateForTrace(value: string): string {
 }
 
 /**
+ * 把多模态 content 压成可读文本：保留文字部分，图片用占位标注。
+ *
+ * 之前统一输出 "[多模态内容]"，带图的用户消息在追踪里连文字都看不到 ——
+ * 排查"模型到底看到了什么"时等于两眼一抹黑。
+ */
+function traceContentOf(content: string | ContentPart[]): string {
+  if (typeof content === "string") return truncateForTrace(content);
+  return content
+    .map((part) => {
+      if (part.type === "text") return truncateForTrace(part.text);
+      if (part.type === "file") return `[图片 ${part.file_id}]`;
+      return "[图片]";
+    })
+    .filter((s) => s.length > 0)
+    .join("\n");
+}
+
+/**
  * 把发给模型的 messages 压成一个适合落库的形状。
  *
  * 为什么不原样存：一轮对话的上下文常常有几百 KB（含工具定义与历史），
@@ -180,7 +226,7 @@ function compactMessages(messages: Message[]): unknown {
   const tail = nonSystem.slice(-TRACE_MESSAGE_LIMIT);
   const kept = [...systems, ...tail].map((m) => ({
     role: m.role,
-    content: typeof m.content === "string" ? truncateForTrace(m.content) : "[多模态内容]",
+    content: traceContentOf(m.content),
     tool_calls: m.tool_calls?.map((tc) => ({
       name: tc.function.name,
       arguments: truncateForTrace(tc.function.arguments),
@@ -235,11 +281,13 @@ function selectToolFace<T>(
   let tools = all.filter((t) => {
     const n = nameOf(t);
     if (isMcpTool(n)) return true;
+    // 联网开关关闭时整体下架：模型看不到工具，也就不会去调
+    if (!config.web.enabled && isWebToolName(n)) return false;
     if (isPlanMode) return PLAN_READONLY_TOOLS.has(n);
     if (isStudyMode) return STUDY_TOOLS.has(n);
     // langfuse 助手只干控制台的事，给它读写文件的工具没有意义，还会让它分心
     if (isLangfuseMode) return LANGFUSE_TOOLS.has(n);
-    return !STUDY_ONLY_TOOLS.has(n) && !LANGFUSE_TOOLS.has(n);
+    return !STUDY_ONLY_TOOLS.has(n) && !LANGFUSE_ONLY_TOOLS.has(n);
   });
   if (!isPlanMode && allowedTools && allowedTools.length > 0) {
     const allowedSet = new Set(allowedTools);
@@ -349,6 +397,8 @@ export type QueuedOperation = {
    * 否则激活一个版本会把主界面聊天的提示词也一起改掉。
    */
   promptOverrides?: Record<string, string>;
+  /** 随本轮一起发送的图片（Files API 引用） */
+  images?: ChatImageRef[];
   resolve: (turn: Turn) => void;
   reject: (err: Error) => void;
   send: StreamSender;
@@ -913,6 +963,7 @@ export class MainAgent {
     mode?: "agent" | "plan" | "study" | "langfuse",
     allowedTools?: string[],
     promptOverrides?: Record<string, string>,
+    images?: ChatImageRef[],
   ): Promise<Turn> {
     return new Promise<Turn>((resolve, reject) => {
       const sid = sessionId ?? this.#activeSessionId ?? "default";
@@ -926,6 +977,7 @@ export class MainAgent {
         mode,
         allowedTools,
         promptOverrides,
+        images,
         resolve,
         reject,
         send,
@@ -1057,6 +1109,7 @@ export class MainAgent {
                 const turn = await this.runTurn(
                     op.message, op.send, op.workspaceRoot, op.systemPrompt,
                     op.sessionId, op.mode, op.allowedTools, w, op.promptOverrides,
+                    op.images,
                 );
                 op.resolve(turn);
             } catch (e) {
@@ -1481,6 +1534,8 @@ export class MainAgent {
     worker?: WorkerState,
     /** 这一轮专用的提示词覆盖（系统提示词 + tool.<名字> 的工具描述），来自调用方 */
     callPromptOverrides?: Record<string, string>,
+    /** 随本轮发送的图片（Files API 引用） */
+    images?: ChatImageRef[],
   ): Promise<Turn> {
     const sess = worker?.session ?? this.#session;
     sess.transition("thinking");
@@ -1495,7 +1550,22 @@ export class MainAgent {
     };
 
     // 1. 添加用户消息
-    turn.messages.push({ role: "user", content: userMessage });
+    /**
+     * 用户消息的两种形态：
+     *   纯文本 → 直接字符串，保持历史行为（token 计数、索引、日志都不受影响）
+     *   带图片 → OpenAI 兼容的 content 数组：[{type:"text"}, {type:"file", file_id}...]
+     *
+     * 图片只能出现在 user 消息里：放进 system / assistant 会被服务端判 400。
+     */
+    const userContent: string | ContentPart[] =
+      images && images.length > 0
+        ? [
+            // 只发图片时不塞空文本块：某些服务端会拒绝空的 text 部分
+            ...(userMessage.trim() ? [{ type: "text" as const, text: userMessage }] : []),
+            ...images.map((img) => ({ type: "file" as const, file_id: img.fileId })),
+          ]
+        : userMessage;
+    turn.messages.push({ role: "user", content: userContent });
 
     // 追踪：开始采集本轮。开关判定在主进程（这里问一次并缓存），
     // 关掉的项目连树都不会构造。失败不影响对话。
@@ -1504,7 +1574,7 @@ export class MainAgent {
       workspaceRoot: workspaceRoot ?? null,
       turnId: turn.id,
       name: userMessage.slice(0, 80),
-      input: { text: userMessage },
+      input: images && images.length > 0 ? { text: userMessage, images: images.length } : { text: userMessage },
     });
     // 追踪：本轮采集期间的异常记在这里，由 finally 负责在异常路径上也提交观测树。
     // 为什么不直接在 catch 里提交：runTurn 里有多个 return 分支（Plan 模式、提前返回等），
@@ -1660,7 +1730,7 @@ export class MainAgent {
       if (autoMemoryText) {
         msgs.push({ role: "system", content: autoMemoryText });
       }
-      msgs.push({ role: "user", content: userMessage });
+      msgs.push({ role: "user", content: userContent });
     };
 
     const buildResult = buildCtx();
@@ -2755,16 +2825,25 @@ function buildSkillsBlock(
     if (filtered.length === 0) return null;
 
     const lines = filtered.map((item) => {
-      const skillPath = skillsCfg.folderPath
-        ? `${skillsCfg.folderPath}/${item.folderName}/Skill.md`
-        : `${item.folderName}/Skill.md`;
-      return [
-        `### Skill: ${item.name}`,
-        `- 描述: ${item.desc}`,
-        `- 触发条件: ${item.when}`,
-        `- 路径: ${skillPath}`,
-        `（若需要了解此 Skill 的详细信息，请自行读取上述路径中的 Skill.md 文件）`,
-      ].join("\n");
+      // 技能目录与主文档：文件名用扫描时记下的真实名字
+      // （标准技能库是全大写 SKILL.md，这里不能再硬编码 Skill.md）
+      const skillDir = skillsCfg.folderPath
+        ? `${skillsCfg.folderPath}/${item.folderName}`
+        : item.folderName;
+      const skillPath = `${skillDir}/${item.docName ?? "Skill.md"}`;
+
+      const block: string[] = [`### Skill: ${item.name}`];
+      // 描述与触发条件都可能为空（标准技能只有 description），空字段就不输出，
+      // 免得提示词里出现 "- 触发条件: " 这种没有信息量的行
+      if (item.desc) block.push(`- 描述: ${item.desc}`);
+      if (item.when) block.push(`- 触发条件: ${item.when}`);
+      block.push(`- 技能文件: ${skillPath}`);
+      block.push(`- 技能目录: ${skillDir}`);
+      block.push(
+        `（需要了解详情时读取「技能文件」；该文件里提到的相对路径（如 references/xxx.md、scripts/yyy.py）` +
+          `都相对于「技能目录」，读取或执行时请先拼成完整路径。）`,
+      );
+      return block.join("\n");
     });
 
     return `## Skills（可用技能）\n${lines.join("\n\n")}`;

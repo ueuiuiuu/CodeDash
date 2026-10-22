@@ -10,7 +10,7 @@
  *  6. 文件 I/O 代理 (agent-core 通过 JSON-RPC 反向调用)
  */
 
-import { app, BrowserWindow, BrowserView, ipcMain, dialog, session, Notification } from "electron";
+import { app, BrowserWindow, BrowserView, ipcMain, dialog, session, Notification, nativeImage } from "electron";
 import { spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
@@ -5258,6 +5258,111 @@ function createWindow() {
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];
   });
+
+  /**
+   * dialog:pickImages — 选择图片并返回缩略图与预览图。
+   *
+   * 为什么由主进程生成图：渲染层是 http:// 环境（dev 下是 vite），
+   * 直接引用 file:// 会被 webSecurity 拦掉；把整张原图转 base64 传过去
+   * 又会把几 MB 的字符串塞进 IPC。
+   * 所以这里给两张：96px 缩略图（输入框芯片）和 960px 预览图（点开放的灯箱）。
+   */
+  const imageDataUrlOfPath = (filePath: string, maxWidth: number): string => {
+    try {
+      const image = nativeImage.createFromPath(filePath);
+      if (image.isEmpty()) return "";
+      const { width } = image.getSize();
+      // 小于目标宽度就不放大，避免糊图
+      return (width > maxWidth ? image.resize({ width: maxWidth }) : image).toDataURL();
+    } catch {
+      return "";
+    }
+  };
+
+  const imageDataUrlOfBuffer = (buffer: Buffer, maxWidth: number): string => {
+    try {
+      const image = nativeImage.createFromBuffer(buffer);
+      if (image.isEmpty()) return "";
+      const { width } = image.getSize();
+      return (width > maxWidth ? image.resize({ width: maxWidth }) : image).toDataURL();
+    } catch {
+      return "";
+    }
+  };
+
+  ipcMain.handle("dialog:pickImages", async () => {
+    if (!mainWindow) return [];
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: "选择图片",
+      properties: ["openFile", "multiSelections"],
+      filters: [{ name: "图片", extensions: ["jpg", "jpeg", "png", "gif", "webp"] }],
+    });
+    if (result.canceled) return [];
+
+    return result.filePaths.map((filePath) => {
+      let size = 0;
+      try {
+        size = fs.statSync(filePath).size;
+      } catch {
+        /* 读不到大小不影响后续上传 */
+      }
+      return {
+        path: filePath,
+        name: path.basename(filePath),
+        size,
+        dataUrl: imageDataUrlOfPath(filePath, 96),
+        previewUrl: imageDataUrlOfPath(filePath, 960),
+      };
+    });
+  });
+
+  /**
+   * clipboard:saveImage — 把剪贴板里的位图落成临时文件，返回与选图一致的形状。
+   *
+   * 为什么要落盘而不是直接把 base64 传给 agent-core：
+   *   上传接口读的是本地文件，复用同一条路径就不用给上传 RPC 再加一套字节流分支；
+   *   而且临时文件还能被 ReadFile 等工具看到，行为与"选一张图"完全一致。
+   * 文件名带时间戳+随机串，避免同名覆盖；目录放在系统 temp 下，不污染用户项目。
+   */
+  ipcMain.handle(
+    "clipboard:saveImage",
+    async (_event, data: Uint8Array | ArrayBuffer, mimeType: string) => {
+      const buffer = Buffer.from(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+      const ext =
+        mimeType === "image/png" ? ".png"
+        : mimeType === "image/gif" ? ".gif"
+        : mimeType === "image/webp" ? ".webp"
+        : ".jpg";
+      const dir = path.join(os.tmpdir(), "udash-clipboard");
+      fs.mkdirSync(dir, { recursive: true });
+      // 顺手清掉一天前的旧图：粘贴的图片会不断堆积，不清就没有上限。
+      // 失败一律忽略 —— 清理是附属动作，不该影响本次保存。
+      try {
+        const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+        for (const old of fs.readdirSync(dir)) {
+          const oldPath = path.join(dir, old);
+          try {
+            if (fs.statSync(oldPath).mtimeMs < cutoff) fs.unlinkSync(oldPath);
+          } catch {
+            /* 正被占用就留着 */
+          }
+        }
+      } catch {
+        /* 忽略 */
+      }
+      const name = `paste-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+      const filePath = path.join(dir, name);
+      fs.writeFileSync(filePath, buffer);
+
+      return {
+        path: filePath,
+        name,
+        size: buffer.length,
+        dataUrl: imageDataUrlOfBuffer(buffer, 96),
+        previewUrl: imageDataUrlOfBuffer(buffer, 960),
+      };
+    },
+  );
 
   // dir:scan — 扫描目录返回文件树
   ipcMain.handle("dir:scan", async (_event, dirPath: string) => {

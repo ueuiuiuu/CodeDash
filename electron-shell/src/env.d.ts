@@ -4,6 +4,15 @@ interface UDashAPI {
   agentRequest(method: string, params?: unknown): Promise<unknown>;
   onAgentNotification(callback: (method: string, params: unknown) => void): () => void;
   openFolder(): Promise<string | null>;
+  /** 选择图片（可多选）；返回本地路径、文件名、大小、缩略图与预览图 dataURL */
+  pickImages(): Promise<
+    Array<{ path: string; name: string; size: number; dataUrl: string; previewUrl: string }>
+  >;
+  /** 把剪贴板图片落成临时文件，返回与 pickImages 一致的形状 */
+  saveClipboardImage(
+    data: Uint8Array | ArrayBuffer,
+    mimeType: string,
+  ): Promise<{ path: string; name: string; size: number; dataUrl: string; previewUrl: string }>;
   scanDir(dirPath: string): Promise<any[]>;
   fileRead(filePath: string): Promise<{ content?: string; error?: string }>;
   fileWrite(filePath: string, content: string): Promise<{ success: boolean; error?: string }>;

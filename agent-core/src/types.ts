@@ -17,7 +17,26 @@ export type ProjectConfig = {
 // --- 多模态内容块 ---
 export type ContentPart =
   | { type: "text"; text: string }
-  | { type: "image_url"; image_url: { url: string; detail?: "low" | "high" | "auto" } };
+  | { type: "image_url"; image_url: { url: string; detail?: "low" | "high" | "auto" } }
+  /**
+   * Files API 上传后的图片引用。
+   *
+   * 与 image_url 的区别：file_id 指向服务端已存的文件，单图可到 64 MiB，
+   * 且不计入请求体的 48 MiB 内联上限；image_url 则是内联 base64 或外链。
+   */
+  | { type: "file"; file_id: string };
+
+/**
+ * 一条待发送的图片附件（已上传，只有引用信息）。
+ *
+ * 不携带本地路径与预览图：那些属于 UI 状态，一旦跨进程传输就会把
+ * base64 塞进 JSON-RPC，白白放大 stdio 流量。
+ */
+export type ChatImageRef = {
+  fileId: string;
+  /** 仅用于展示与追踪；API 不接受 file_id + filename 同时出现 */
+  filename?: string;
+};
 
 /**
  * 从 Message.content 提取纯文本。

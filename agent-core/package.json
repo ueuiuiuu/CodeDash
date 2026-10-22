@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx --watch src/index.ts",
+    "cli": "tsx src/cli.ts",
     "start": "tsx src/index.ts",
     "test": "tsx --test test/*.test.ts",
     "build": "tsc --outDir dist"

@@ -46,6 +46,12 @@ const zhCN: LangPack = {
     "models.add": "+ 添加模型",
 
     "agent.title": "Agent",
+    "agent.webAccess": "联网工具",
+    "agent.hint.webAccess":
+      "允许 Agent 使用网页搜索与网页抓取（web_search / web_read_page）。用的是同一个 DeepSeek API Key，不需要额外配置。关闭后这些工具会从工具面整体下架，UDash 与 Langfuse 助手同时生效。",
+    "agent.llmMaxTokens": "Max Output Tokens",
+    "agent.hint.llmMaxTokens":
+      "单次回复的最大输出 token（不是上下文窗口）。回答到一半被截断时调大；带思考模式时建议至少 8192。",
     "agent.permissionMode": "Tool Permission",
     "agent.permissionMode.ask": "Ask (confirm each tool)",
     "agent.permissionMode.yolo": "YOLO (auto-approve)",
@@ -131,6 +137,9 @@ const zhCN: LangPack = {
     "theme.editor": "编辑器",
     "theme.minimap": "滚动条旁显示代码小地图（Minimap）",
     "theme.toolOutputExpanded": "工具调用结果默认展开",
+    "theme.chatCompactModeSelect": "简洁模式选择器（只显示图标）",
+    "theme.chatBubbleLayout": "左右分栏对话（我方靠右、助手靠左）",
+    "theme.chatAppearanceHint": "两项都即时生效，只改聊天区外观，不改变模型的任何行为。",
 
     "notification.title": "Agent 完成通知",
     "notification.desc": "当 Agent 任务执行完成时触发。以下选项可自由组合，即时生效。",
@@ -197,6 +206,14 @@ const zhCN: LangPack = {
     "chat.tool.Glob": "搜索文件",
     "chat.tool.Grep": "搜索内容",
     "chat.tool.WebFetch": "抓取网页",
+    "chat.tool.web_search": "联网搜索",
+    "chat.tool.web_read_page": "读取网页",
+    "chat.thinking.off": "思考：关闭",
+    "chat.thinking.low": "思考：低",
+    "chat.thinking.high": "思考：高",
+    "chat.thinking.max": "思考：最高",
+    "chat.thinking.hint":
+      "思考强度（DeepSeek 思考模式）。越高越慢、越费 token；关闭则直接作答。改动立即对下一条消息生效。",
     "chat.recalling": "正在检索记忆...",
     "chat.approveTools": "批准工具执行",
     "chat.agentIdle": "Idle",

@@ -9,7 +9,7 @@
  */
 
 import type { Message, ToolDef } from "../types.js";
-import { config as appConfig } from "../config.js";
+import { config as appConfig, type ReasoningEffort } from "../config.js";
 import { SseParser, type StreamCallback } from "./streaming.js";
 
 export type LlmConfig = {
@@ -18,6 +18,8 @@ export type LlmConfig = {
   model: string;
   maxTokens: number;
   temperature: number;
+  /** 思考强度；见 config.ReasoningEffort */
+  reasoningEffort: ReasoningEffort;
 };
 
 export class LlmClient {
@@ -32,6 +34,15 @@ export class LlmClient {
    * 一旦遇到 400 就永久关掉这个字段（本次进程内），避免每次请求都白试一遍。
    */
   #streamUsageSupported = true;
+
+  /**
+   * 服务端是否接受思考模式的 `thinking` / `reasoning_effort` 字段。
+   *
+   * 这两个是 DeepSeek 的扩展，OpenAI 等兼容服务端可能直接返回 400。
+   * 与 stream_options 同样的策略：遇到 400 就永久关掉（本次进程内）并重试一次，
+   * 保证非 DeepSeek 的模型也能正常对话，代价只是每个进程的第一次请求多走一次。
+   */
+  #reasoningSupported = true;
 
   /** 最近一次流式/非流式调用拿到的真实 token 用量（没拿到为 null） */
   #lastUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | null = null;
@@ -58,6 +69,7 @@ export class LlmClient {
       model: this.#overrides.model ?? appConfig.llm.model,
       maxTokens: this.#overrides.maxTokens ?? appConfig.llm.maxTokens,
       temperature: this.#overrides.temperature ?? appConfig.llm.temperature,
+      reasoningEffort: this.#overrides.reasoningEffort ?? appConfig.llm.reasoningEffort,
     };
   }
 
@@ -70,6 +82,14 @@ export class LlmClient {
     tools?: ToolDef[],
     onEvent?: StreamCallback,
   ): Promise<Message> {
+    // 早失败：没配 Key 就别发请求了。否则只会得到一个 fetch failed，
+    // 用户看着"网络错误"去查网络，实际是配置没同步过来。
+    if (!this.#effectiveCfg.apiKey) {
+      throw new Error(
+        "未配置 LLM API Key。请配置模型凭据（桌面端：Settings → Models；" +
+          "命令行：设置 UDASH_LLM_KEY 或传 --api-key）。",
+      );
+    }
     this.#abortController = new AbortController();
     const parser = new SseParser((event) => {
       onEvent?.(event);
@@ -78,31 +98,9 @@ export class LlmClient {
     const body = this.buildRequestBody(messages, tools, true);
     const url = this.#effectiveUrl();
 
-    /**
-     * 发一次流式请求。
-     *
-     * 抽出成内部函数是为了实现"服务端拒绝 stream_options 时去掉它重试一次"：
-     * 少数网关对未知字段直接 400，而用量上报是可选优化，不该让整个请求失败。
-     */
-    const sendStream = async (payload: Record<string, unknown>): Promise<Response> =>
-      fetch(url, {
-        method: "POST",
-        headers: this.#headers(),
-        body: JSON.stringify(payload),
-        signal: this.#abortController!.signal,
-      });
-
     let response: Response;
     try {
-      response = await sendStream(body);
-
-      // 400 且请求体里带了 stream_options → 判定为服务端不支持该字段，去掉后重试一次
-      if (response.status === 400 && body.stream_options) {
-        this.#streamUsageSupported = false;
-        const withoutUsage = { ...body };
-        delete withoutUsage.stream_options;
-        response = await sendStream(withoutUsage);
-      }
+      response = await this.#post(body);
     } catch (fetchErr) {
       const reason = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
       const keyStatus = this.#effectiveCfg.apiKey
@@ -170,18 +168,21 @@ export class LlmClient {
   // ==========================================================
 
   async chat(messages: Message[], tools?: ToolDef[]): Promise<Message> {
+    // 与流式同一套早失败：辅助调用（起标题/压缩/裁判）也不该在没 Key 时白跑一次网络
+    if (!this.#effectiveCfg.apiKey) {
+      throw new Error(
+        "未配置 LLM API Key。请配置模型凭据（桌面端：Settings → Models；" +
+          "命令行：设置 UDASH_LLM_KEY 或传 --api-key）。",
+      );
+    }
     this.#abortController = new AbortController();
 
     const body = this.buildRequestBody(messages, tools, false);
     const url = this.#effectiveUrl();
     let response: Response;
     try {
-      response = await fetch(url, {
-        method: "POST",
-        headers: this.#headers(),
-        body: JSON.stringify(body),
-        signal: this.#abortController.signal,
-      });
+      // 与流式共用同一条"可选字段被拒就重试"的路径
+      response = await this.#post(body);
     } catch (fetchErr) {
       const reason = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
       const keyStatus = this.#effectiveCfg.apiKey
@@ -247,6 +248,48 @@ export class LlmClient {
     return `${this.#effectiveCfg.baseUrl}/chat/completions`;
   }
 
+  /**
+   * 发送请求，并在网关拒绝可选字段时逐个去掉重试。
+   *
+   * 目前有两类可选字段，互不影响，最多重试两次：
+   *   stream_options            —— 用量上报；少数网关对未知字段直接 400
+   *   thinking / reasoning_effort —— DeepSeek 的思考模式扩展；非 DeepSeek 服务端可能 400
+   *
+   * 每类一旦被拒就在本次进程内永久关闭，避免每次请求都白试一遍。
+   * 流式与非流式共用这一条路径，否则"非流式的辅助调用（起标题、压缩、裁判）"
+   * 会在不支持的服务端上直接失败。
+   */
+  async #post(body: Record<string, unknown>): Promise<Response> {
+    const url = this.#effectiveUrl();
+    const send = (payload: Record<string, unknown>): Promise<Response> =>
+      fetch(url, {
+        method: "POST",
+        headers: this.#headers(),
+        body: JSON.stringify(payload),
+        signal: this.#abortController!.signal,
+      });
+
+    let payload = body;
+    let response = await send(payload);
+
+    if (response.status === 400 && payload.stream_options) {
+      this.#streamUsageSupported = false;
+      const next = { ...payload };
+      delete next.stream_options;
+      payload = next;
+      response = await send(payload);
+    }
+    if (response.status === 400 && (payload.thinking || payload.reasoning_effort)) {
+      this.#reasoningSupported = false;
+      const next = { ...payload };
+      delete next.thinking;
+      delete next.reasoning_effort;
+      payload = next;
+      response = await send(payload);
+    }
+    return response;
+  }
+
   /** 构建请求头 */
   #headers(): Record<string, string> {
     const headers: Record<string, string> = {
@@ -293,6 +336,16 @@ export class LlmClient {
 
     if (tools && tools.length === 0) {
       delete body.tools;
+    }
+
+    // 思考模式：DeepSeek 用 thinking 开关 + reasoning_effort 强度
+    // （见 api-docs.deepseek.com/guides/thinking_mode）。
+    // 注意官方说明：思考模式下 temperature 不生效（但不会报错），所以照常发送即可。
+    // 不认这两个字段的网关由 chatStream 的 400 兜底去掉。
+    if (this.#reasoningSupported) {
+      const effort = this.#effectiveCfg.reasoningEffort;
+      body.thinking = { type: effort === "off" ? "disabled" : "enabled" };
+      if (effort !== "off") body.reasoning_effort = effort;
     }
 
     // 开启流式用量上报：不显式要求的话，OpenAI 兼容的流式响应里**不会**带 usage，

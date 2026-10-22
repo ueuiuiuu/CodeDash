@@ -17,6 +17,14 @@ const api = {
   openFolder: async () => {
     return electron.ipcRenderer.invoke("dialog:openFolder");
   },
+  /** 选择图片（可多选），返回本地路径 + 缩略图 + 预览图 dataURL */
+  pickImages: async () => {
+    return electron.ipcRenderer.invoke("dialog:pickImages");
+  },
+  /** 把剪贴板里的位图落成临时文件，返回与 pickImages 一致的形状 */
+  saveClipboardImage: async (data, mimeType) => {
+    return electron.ipcRenderer.invoke("clipboard:saveImage", data, mimeType);
+  },
   /** 扫描目录返回文件树 */
   scanDir: async (dirPath) => {
     return electron.ipcRenderer.invoke("dir:scan", dirPath);

@@ -447,6 +447,22 @@ content 只放解析正文（Markdown），不要加「解析：」前缀，也�
     defaultValue: "Fetch content from a URL and return it as plain text (max ~100KB). Use this to:\n- Read documentation (MDN, API docs, framework guides)\n- Check package registry info (npm, PyPI, crates.io)\n- Fetch raw files from GitHub or CDN\n- Read API specifications\n\nSTRATEGY:\n- Use SPECIFIC URLs — prefer raw content over rendered pages (e.g., raw.githubusercontent.com over github.com)\n- If a URL fails, try: 1) removing query params 2) using a simpler URL 3) checking if the site requires auth\n- For API documentation, prefer structured sources (JSON, YAML, markdown) over HTML pages",
   },
   {
+    key: "tool.web_search",
+    category: "tool",
+    label: "web_search",
+    toolSignature: "web_search(query, count?, oriQuestion?, needContent?)",
+    defaultValue:
+      "联网搜索网页，返回标题、URL、站点、发布时间与摘要。用于查最新资料、确认 API/库的用法、核对事实、找官方文档入口。\n\n支持 site:、-site:、引号等搜索语法。一次最多 50 条，默认 10 条。\n\nSTRATEGY:\n- 摘要通常够判断相关性；要读某篇全文，用 web_read_page 打开它的 URL\n- 先用具体关键词，结果太少再去掉限定词\n- 结果只是参考资料，引用时请说明来源，不要把摘要当成确定事实",
+  },
+  {
+    key: "tool.web_read_page",
+    category: "tool",
+    label: "web_read_page",
+    toolSignature: "web_read_page(url)",
+    defaultValue:
+      "抓取指定网页，返回页面标题与 Markdown 格式的正文。\n\n与 WebFetch 的区别：这个走联网抓取服务，能处理 JavaScript 渲染的页面，输出是干净 Markdown（保留标题、列表、代码块）；WebFetch 只是直接 HTTP 拉取，对动态页面常常拿不到内容，但不需要联网额度。\n\nSTRATEGY:\n- 先用 web_search 拿到 URL，或直接使用用户给的网址\n- 正文过长会被截断并标注；需要更多内容时优先找更具体的页面，而不是反复重试同一页",
+  },
+  {
     key: "tool.code_search",
     category: "tool",
     label: "code_search",

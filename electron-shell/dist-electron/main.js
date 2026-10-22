@@ -13471,6 +13471,79 @@ function createWindow() {
     if (result.canceled || result.filePaths.length === 0) return null;
     return result.filePaths[0];
   });
+  const imageDataUrlOfPath = (filePath, maxWidth) => {
+    try {
+      const image = electron.nativeImage.createFromPath(filePath);
+      if (image.isEmpty()) return "";
+      const { width } = image.getSize();
+      return (width > maxWidth ? image.resize({ width: maxWidth }) : image).toDataURL();
+    } catch {
+      return "";
+    }
+  };
+  const imageDataUrlOfBuffer = (buffer, maxWidth) => {
+    try {
+      const image = electron.nativeImage.createFromBuffer(buffer);
+      if (image.isEmpty()) return "";
+      const { width } = image.getSize();
+      return (width > maxWidth ? image.resize({ width: maxWidth }) : image).toDataURL();
+    } catch {
+      return "";
+    }
+  };
+  electron.ipcMain.handle("dialog:pickImages", async () => {
+    if (!mainWindow) return [];
+    const result = await electron.dialog.showOpenDialog(mainWindow, {
+      title: "选择图片",
+      properties: ["openFile", "multiSelections"],
+      filters: [{ name: "图片", extensions: ["jpg", "jpeg", "png", "gif", "webp"] }]
+    });
+    if (result.canceled) return [];
+    return result.filePaths.map((filePath) => {
+      let size = 0;
+      try {
+        size = fs.statSync(filePath).size;
+      } catch {
+      }
+      return {
+        path: filePath,
+        name: path.basename(filePath),
+        size,
+        dataUrl: imageDataUrlOfPath(filePath, 96),
+        previewUrl: imageDataUrlOfPath(filePath, 960)
+      };
+    });
+  });
+  electron.ipcMain.handle(
+    "clipboard:saveImage",
+    async (_event, data, mimeType) => {
+      const buffer = Buffer.from(data instanceof ArrayBuffer ? new Uint8Array(data) : data);
+      const ext = mimeType === "image/png" ? ".png" : mimeType === "image/gif" ? ".gif" : mimeType === "image/webp" ? ".webp" : ".jpg";
+      const dir = path.join(os.tmpdir(), "udash-clipboard");
+      fs.mkdirSync(dir, { recursive: true });
+      try {
+        const cutoff = Date.now() - 24 * 60 * 60 * 1e3;
+        for (const old of fs.readdirSync(dir)) {
+          const oldPath = path.join(dir, old);
+          try {
+            if (fs.statSync(oldPath).mtimeMs < cutoff) fs.unlinkSync(oldPath);
+          } catch {
+          }
+        }
+      } catch {
+      }
+      const name = `paste-${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+      const filePath = path.join(dir, name);
+      fs.writeFileSync(filePath, buffer);
+      return {
+        path: filePath,
+        name,
+        size: buffer.length,
+        dataUrl: imageDataUrlOfBuffer(buffer, 96),
+        previewUrl: imageDataUrlOfBuffer(buffer, 960)
+      };
+    }
+  );
   electron.ipcMain.handle("dir:scan", async (_event, dirPath) => {
     return await scanDir(dirPath);
   });

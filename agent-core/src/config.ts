@@ -13,6 +13,13 @@ import { fileURLToPath } from "node:url";
 /** 配置持久化目录 */
 const CONFIG_DIR = process.env.UDASH_CONFIG_DIR ?? path.join(os.homedir(), ".udash");
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
+/**
+ * 模型凭据单独存一个文件。
+ *
+ * 为什么不全塞进 config.json：config.json 里都是非敏感设置（Skills/Rules/上下文），
+ * 而这里含 API Key。分开存放既能单独收紧权限，也方便用户决定要不要纳入备份/同步。
+ */
+const LLM_FILE = path.join(CONFIG_DIR, "llm.json");
 
 /** MCP 插件配置项（运行时配置与持久化配置共用同一形状） */
 export type McpServerConfigEntry = {
@@ -57,17 +64,83 @@ type PersistedConfig = {
   mcpServers?: McpServerConfigEntry[];
   contextMaxTokens?: number;
   contextHotWindowTurns?: number;
+  /** 联网工具（网页搜索 / 抓取）总开关，默认开启 */
+  webEnabled?: boolean;
+  /** 思考强度：命令行版与重启后的 agent-core 都要沿用同一个档位 */
+  reasoningEffort?: "off" | "low" | "high" | "max";
+  /** 单次回复最大输出 token */
+  llmMaxTokens?: number;
   /** Debug 配置持久化 */
   debugShowModal?: boolean;
   debugWriteToFile?: boolean;
   debugOutputDir?: string;
 };
 
+/**
+ * 从 llm.json 载入模型凭据。
+ *
+ * 优先级：环境变量 > llm.json > 内置默认值。
+ * 环境变量排前面，是为了让 CI / 临时切换不被磁盘上的旧值压住。
+ */
+function loadLlmConfig(): void {
+  let saved: { baseUrl?: string; apiKey?: string; model?: string } = {};
+  try {
+    if (fs.existsSync(LLM_FILE)) {
+      // 去掉 BOM：用记事本/PowerShell 写过的 JSON 常带它，JSON.parse 会直接失败
+      const raw = fs.readFileSync(LLM_FILE, "utf-8").replace(/^\uFEFF/, "");
+      saved = JSON.parse(raw) ?? {};
+    }
+  } catch {
+    // 文件损坏就当没有，继续用环境变量/当前值
+    saved = {};
+  }
+
+  // 优先级集中在这里定义：环境变量 > llm.json > 当前值（模块加载时来自默认值）
+  const baseUrl = process.env.UDASH_LLM_URL ?? saved.baseUrl;
+  const apiKey = process.env.UDASH_LLM_KEY ?? saved.apiKey;
+  const model = process.env.UDASH_LLM_MODEL ?? saved.model;
+  if (baseUrl) config.llm.baseUrl = baseUrl;
+  if (apiKey) config.llm.apiKey = apiKey;
+  if (model) config.llm.model = model;
+}
+
+/**
+ * 把当前模型凭据写回 llm.json。
+ *
+ * 桌面端每次切换模型都会经 config/set 调到这里，于是命令行版启动时读到的
+ * 就是用户在 CodeDash 里配好的那一份，不需要再填一遍；agent-core 重启后
+ * 也不会退回"默认 baseUrl + 空 key"。
+ */
+export function saveLlmConfig(): void {
+  try {
+    if (!fs.existsSync(CONFIG_DIR)) fs.mkdirSync(CONFIG_DIR, { recursive: true });
+    fs.writeFileSync(
+      LLM_FILE,
+      JSON.stringify(
+        { baseUrl: config.llm.baseUrl, apiKey: config.llm.apiKey, model: config.llm.model },
+        null,
+        2,
+      ),
+      "utf-8",
+    );
+    // 含 API Key：尽量收紧到仅本人可读（POSIX 生效；Windows 上是 no-op）
+    try {
+      fs.chmodSync(LLM_FILE, 0o600);
+    } catch {
+      /* 忽略 */
+    }
+  } catch {
+    // 写失败不影响运行
+  }
+}
+
 /** 从磁盘加载 Skills/Rules 配置 */
 export function loadConfig(): void {
+  // 模型凭据单独加载：即使没有 config.json 也要生效（命令行版就靠它）
+  loadLlmConfig();
   try {
     if (!fs.existsSync(CONFIG_FILE)) return;
-    const raw = fs.readFileSync(CONFIG_FILE, "utf-8");
+    const raw = fs.readFileSync(CONFIG_FILE, "utf-8").replace(/^\uFEFF/, "");
     const saved: PersistedConfig = JSON.parse(raw);
     if (saved.skillsEnabled !== undefined) config.skills.enabled = saved.skillsEnabled;
     if (saved.skillsFolderPath !== undefined) config.skills.folderPath = saved.skillsFolderPath;
@@ -77,6 +150,11 @@ export function loadConfig(): void {
     if (saved.mcpServers !== undefined && Array.isArray(saved.mcpServers)) config.mcp.servers = saved.mcpServers;
     if (saved.contextMaxTokens !== undefined) config.context.maxTokens = saved.contextMaxTokens;
     if (saved.contextHotWindowTurns !== undefined) config.context.hotWindowTurns = saved.contextHotWindowTurns;
+    if (saved.webEnabled !== undefined) config.web.enabled = saved.webEnabled;
+    if (saved.reasoningEffort !== undefined) config.llm.reasoningEffort = saved.reasoningEffort;
+    if (saved.llmMaxTokens !== undefined && Number(saved.llmMaxTokens) > 0) {
+      config.llm.maxTokens = Math.floor(Number(saved.llmMaxTokens));
+    }
     if (saved.debugShowModal !== undefined) config.debug.showModal = saved.debugShowModal;
     if (saved.debugWriteToFile !== undefined) config.debug.writeToFile = saved.debugWriteToFile;
     if (saved.debugOutputDir !== undefined) config.debug.outputDir = saved.debugOutputDir;
@@ -147,6 +225,9 @@ export function saveConfig(): void {
       mcpServers: config.mcp.servers,
       contextMaxTokens: config.context.maxTokens,
       contextHotWindowTurns: config.context.hotWindowTurns,
+      webEnabled: config.web.enabled,
+      reasoningEffort: config.llm.reasoningEffort,
+      llmMaxTokens: config.llm.maxTokens,
       debugShowModal: config.debug.showModal,
       debugWriteToFile: config.debug.writeToFile,
       debugOutputDir: config.debug.outputDir,
@@ -180,14 +261,39 @@ function isVisionModel(model: string): boolean {
 /** 内置示例插件：脚本缺失时为 null，此时不注入配置项 */
 const demoPluginEntry = buildDemoPlugin();
 
+/**
+ * 思考强度档位。
+ *
+ * 取值与 DeepSeek 的 `reasoning_effort` 对齐（low / high / max），
+ * 外加 `off` 表示关闭思考模式。官方的 minimal/medium/xhigh 等会映射到这三档，
+ * 这里只暴露实际有区别的三档，避免下拉里出现两个行为相同的选项。
+ */
+export type ReasoningEffort = "off" | "low" | "high" | "max";
+
 export const config = {
   // LLM API 配置 (OpenAI 兼容接口)
   llm: {
     baseUrl: process.env.UDASH_LLM_URL ?? "https://api.openai.com/v1",
     apiKey: process.env.UDASH_LLM_KEY ?? "",
     model: process.env.UDASH_LLM_MODEL ?? "gpt-4o",
-    maxTokens: parseInt(process.env.UDASH_LLM_MAX_TOKENS ?? "4096", 10),
+    /**
+     * 单次回复的最大输出 token。
+     *
+     * 之前默认 4096，长回答（尤其开了思考模式的）很容易被截断；8192 能覆盖绝大多数情况。
+     * 运行时可经 config/set 的 maxTokens 调整，不必重启。
+     */
+    maxTokens: parseInt(process.env.UDASH_LLM_MAX_TOKENS ?? "8192", 10),
     temperature: parseFloat(process.env.UDASH_LLM_TEMP ?? "0.3"),
+    /**
+     * 思考强度（DeepSeek 思考模式）。
+     *
+     *   off              → {"thinking":{"type":"disabled"}}
+     *   low / high / max → 开启思考，并带 reasoning_effort
+     *
+     * 默认 high：与 DeepSeek 服务端默认值一致，不显式设置也不会行为突变。
+     * 非 DeepSeek 的服务端若不认这两个字段，client.ts 会去掉它们重试一次。
+     */
+    reasoningEffort: (process.env.UDASH_REASONING_EFFORT ?? "high") as ReasoningEffort,
     /**
      * 是否支持视觉多模态输入。
      * 优先读取环境变量 UDASH_LLM_VISION=true/false；
@@ -279,6 +385,27 @@ export const config = {
     writableRoot: path.join(os.tmpdir(), "udash-writable"),
   },
 
+  /**
+   * 联网工具（DeepSeek 网页搜索 / 网页抓取）。
+   *
+   * 用的是**同一个 DeepSeek API Key**，端点在同一 host 的 /v1/tools/* 下，
+   * 所以不需要用户再配一把 key。关掉 enabled 后这些工具不会出现在工具面里，
+   * 模型看不到也就不会去调。
+   */
+  web: {
+    /** 默认开启；设置面板可关。关掉后 web_search / web_read_page 整体下架 */
+    enabled: true,
+    /**
+     * 工具接口的根地址。留空时从 llm.baseUrl 推导（去掉结尾的 /v1 再拼 /v1/tools），
+     * 这样换了 DeepSeek 代理地址也不用单独再配一次。
+     */
+    baseUrl: process.env.UDASH_WEB_BASE_URL ?? "",
+    /** 搜索默认返回条数（接口允许 1-50） */
+    defaultCount: 10,
+    /** 单次请求超时 */
+    timeoutMs: 20_000,
+  },
+
   // 调试配置
   debug: {
     /** 发送 LLM 请求前，将完整 messages 弹出 Modal */
@@ -305,6 +432,8 @@ export const config = {
       name: string;
       desc: string;
       when: string;
+      /** 主文档文件名（Skill.md / SKILL.md …）；老配置没有时按 Skill.md 处理 */
+      docName?: string;
       scope: "off" | "project" | "global";
       /** project scope 时记录所属项目路径 */
       workspaceRoot?: string;

@@ -45,6 +45,12 @@ const enUS: LangPack = {
 
     // ====== Agent settings ======
     "agent.title": "Agent",
+    "agent.webAccess": "Web Access",
+    "agent.hint.webAccess":
+      "Let the agent search the web and read pages (web_search / web_read_page). Uses the same DeepSeek API key, so there is nothing extra to configure. Turning it off removes both tools from every mode, including the Langfuse assistant.",
+    "agent.llmMaxTokens": "Max Output Tokens",
+    "agent.hint.llmMaxTokens":
+      "Maximum output tokens for a single reply (not the context window). Raise it when answers get cut off mid-way; 8192 or more is recommended with thinking mode.",
     "agent.permissionMode": "Tool Permission",
     "agent.permissionMode.ask": "Ask (confirm each tool)",
     "agent.permissionMode.yolo": "YOLO (auto-approve)",
@@ -136,6 +142,9 @@ const enUS: LangPack = {
     "theme.editor": "Editor",
     "theme.minimap": "Show code minimap in scrollbar",
     "theme.toolOutputExpanded": "Expand tool output by default",
+    "theme.chatCompactModeSelect": "Compact mode selector (icon only)",
+    "theme.chatBubbleLayout": "Left/right conversation bubbles (you right, assistant left)",
+    "theme.chatAppearanceHint": "Both apply immediately and only change the chat appearance, never model behavior.",
 
     // ====== Notification settings ======
     "notification.title": "Completion Notifications",
@@ -208,6 +217,14 @@ const enUS: LangPack = {
     "chat.tool.Glob": "Search files",
     "chat.tool.Grep": "Search content",
     "chat.tool.WebFetch": "Fetch web",
+    "chat.tool.web_search": "Web search",
+    "chat.tool.web_read_page": "Read page",
+    "chat.thinking.off": "Thinking: Off",
+    "chat.thinking.low": "Thinking: Low",
+    "chat.thinking.high": "Thinking: High",
+    "chat.thinking.max": "Thinking: Max",
+    "chat.thinking.hint":
+      "Reasoning effort (DeepSeek thinking mode). Higher is slower and costs more tokens; Off answers directly. Changes apply to the next message.",
     "chat.recalling": "Recalling memory...",
     "chat.approveTools": "Approve tool execution",
     "chat.agentIdle": "Idle",

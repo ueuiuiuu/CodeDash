@@ -3965,6 +3965,180 @@ html, body, #root {
   font-weight: 600;
 }
 
+/* ---- 思考强度选择（Chat 底部） ---- */
+.thinking-dropdown {
+  position: relative;
+  margin-left: 6px;
+}
+/* 复用 model 下拉的按钮/菜单样式；这里只把宽度收窄一点，避免占掉输入区的横向空间 */
+.thinking-dropdown .model-dropdown-toggle {
+  max-width: 110px;
+}
+
+/* ---- 待发送的图片附件 ---- */
+.chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px 0;
+}
+.chat-attachment {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--bg-lighter);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.chat-attachment img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+/* 点缩略图打开灯箱 */
+.chat-attachment-thumb {
+  cursor: zoom-in;
+}
+/* 上传失败：保留缩略图但描红，用户能看出是哪一张没成功 */
+.chat-attachment.failed {
+  border-color: #ef4444;
+}
+.chat-attachment-name {
+  font-size: 9px;
+  padding: 2px;
+  overflow: hidden;
+  text-align: center;
+  color: var(--fg-dim);
+}
+.chat-attachment-status {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  font-size: 9px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+}
+.chat-attachment-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 16px;
+  height: 16px;
+  line-height: 14px;
+  border: none;
+  border-radius: 0 0 0 6px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+.chat-attachment-remove:hover {
+  background: #ef4444;
+}
+
+/* ---- 用户消息里附带的图片 ---- */
+.chat-msg-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.chat-msg-images img {
+  max-width: 128px;
+  max-height: 128px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+}
+.chat-msg-image-chip {
+  font-size: 10px;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--fg-dim);
+}
+
+/* ---- 图片灯箱（点缩略图放大） ---- */
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  background: rgba(0, 0, 0, 0.78);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  cursor: zoom-out;
+}
+.image-lightbox img {
+  max-width: 92vw;
+  max-height: 88vh;
+  border-radius: 8px;
+  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.5);
+  cursor: default;
+}
+.image-lightbox-close {
+  position: absolute;
+  top: 16px;
+  right: 20px;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.15);
+  color: #fff;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.image-lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+/* ---- 外观：简洁模式选择器（只显示图标） ---- */
+.mode-select-toggle.compact {
+  gap: 0;
+  padding: 5px 7px;
+}
+
+/* ---- 外观：左右分栏气泡布局 ---- */
+/* 气泡布局下取消用户消息的吸顶：吸顶会把上一条一直压在顶部，失去对话的先后感 */
+.chat-messages.bubble-layout .sticky-section {
+  position: static;
+  z-index: auto;
+  margin: 0;
+  padding: 0;
+  border-bottom: none;
+  background: transparent;
+}
+.chat-messages.bubble-layout .chat-msg.user {
+  justify-content: flex-end;
+}
+.chat-messages.bubble-layout .chat-msg.user .msg-bubble {
+  width: auto;
+  max-width: 72%;
+  background: var(--accent-dim);
+  border-color: transparent;
+  color: #fff;
+  border-radius: 14px 14px 4px 14px;
+}
+/* 气泡本身已经够窄，再折成一行会看不全 */
+.chat-messages.bubble-layout .user-msg-collapsible .user-msg-text {
+  display: block;
+  overflow: visible;
+  -webkit-line-clamp: unset;
+}
+.chat-messages.bubble-layout .user-msg-collapsible::after {
+  display: none;
+}
+
 /* ---- Token 占比环形圈 ---- */
 .ctx-ring-wrapper {
   display: flex;
