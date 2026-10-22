@@ -8,8 +8,18 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { config } from "../config.js";
-import type { Session } from "../types.js";
+import type { Session, SessionOrigin } from "../types.js";
 import { randomUUID } from "node:crypto";
+
+/**
+ * 把任意来源值收敛成 SessionOrigin。
+ *
+ * 老会话文件（来源字段上线前写的）里没有这个字段，一律按 chat 处理 ——
+ * 不能因为"没标记"就把用户自己的历史对话判成评测跑批的产物。
+ */
+export function normalizeSessionOrigin(value: unknown): SessionOrigin {
+  return value === "eval" ? "eval" : "chat";
+}
 
 export class SessionStore {
   #dir: string;
@@ -20,7 +30,11 @@ export class SessionStore {
   }
 
   /** 创建新会话 */
-  create(workspaceRoot?: string, compressionMode?: "async" | "sync" | "manual"): Session {
+  create(
+    workspaceRoot?: string,
+    compressionMode?: "async" | "sync" | "manual",
+    origin?: SessionOrigin,
+  ): Session {
     const session: Session = {
       id: randomUUID(),
       state: "idle",
@@ -28,6 +42,8 @@ export class SessionStore {
       tasks: [],
       workspaceRoot,
       compressionMode: compressionMode ?? "async",
+      // 不传就是用户对话：评测跑批必须显式声明 eval，免得悄悄污染用户的会话列表
+      origin: origin ?? "chat",
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };

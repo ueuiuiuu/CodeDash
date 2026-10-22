@@ -48,6 +48,33 @@ export type RunStatus = "PENDING" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCEL
 export type EvalScope = "turn" | "generation" | "session" | "both";
 
 export type RunKind = "SESSION" | "EVAL" | "DATASET";
+
+/**
+ * 记忆（压缩）模式，与 agent-core `session/create` 的 compressionMode 一一对应。
+ *
+ *   async  —— 分层注入（热窗口原文 + 冷/热摘要 + 召回）+ 后台压缩，效果延迟一轮生效
+ *   sync   —— 全部轮次原文 + 阻塞式全文压缩，越过阈值时本轮立即生效
+ *   manual —— 不自动压缩（agent-core 内部语义，控制台目前不暴露）
+ *
+ * 它是对"这条用例用什么上下文策略跑"的描述，所以挂在数据集条目上：
+ * 同一个数据集里可以同时有常规短会话（异步）和压到上下文边界的长会话（同步）。
+ */
+export type CompressionMode = "async" | "sync" | "manual";
+
+/** 记忆模式的中文标签（面板、会话集列表共用） */
+export const COMPRESSION_MODE_LABEL: Record<CompressionMode, string> = {
+  async: "异步",
+  sync: "同步",
+  manual: "手动",
+};
+
+/** 记忆模式的一句话说明，用在标题气泡与表单提示里 */
+export const COMPRESSION_MODE_HINT: Record<CompressionMode, string> = {
+  async: "分层注入 + 后台压缩，压缩效果延迟一轮生效；不阻塞当前轮",
+  sync: "全量原文 + 阻塞式全文压缩，越过上下文阈值时本轮立即变短；延迟更高",
+  manual: "不自动压缩上下文",
+};
+
 /** 规则型评测器支持的算子。字段与算子都是封闭集合，执行器按它解释即可。 */
 export type EvaluatorRuleOp =
   | "contains"
@@ -117,6 +144,8 @@ export type DatasetItem = {
   id: string;
   dataset_id: string | null;
   status: string;
+  /** 跑这条用例时用的记忆模式：async = 分层注入 + 后台压缩，sync = 全量原文 + 阻塞压缩 */
+  compression_mode: CompressionMode;
   input: string | null;
   expected_output: string | null;
   metadata: string | null;

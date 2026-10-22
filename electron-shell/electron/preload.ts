@@ -263,6 +263,11 @@ const api = {
     ipcRenderer.invoke("langfuse:datasetItems:update", id, patch),
   langfuseDatasetItemsDelete: (id: string): Promise<boolean> =>
     ipcRenderer.invoke("langfuse:datasetItems:delete", id),
+  langfuseDatasetItemsSetCompressionMode: (
+    ids: string[],
+    mode: string,
+  ): Promise<{ updated: number }> =>
+    ipcRenderer.invoke("langfuse:datasetItems:setCompressionMode", ids, mode),
 
   // 评测器
   langfuseEvaluatorsList: (): Promise<any[]> => ipcRenderer.invoke("langfuse:evaluators:list"),

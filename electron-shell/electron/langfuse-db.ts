@@ -138,10 +138,24 @@ export type DatasetRow = {
   updated_at: number;
 };
 
+/**
+ * 记忆（压缩）模式：与 agent-core `session/create` 接受的取值一一对应。
+ *
+ *   async  —— 分层注入（热窗口原文 + 冷/热摘要 + 召回）+ 后台压缩，效果延迟一轮生效
+ *   sync   —— 全部轮次原文 + 阻塞式全文压缩，越过阈值时本轮立即生效
+ *   manual —— 不自动压缩（agent-core 内部另有语义，控制台目前不暴露）
+ *
+ * 它决定的是"这条用例用什么上下文策略跑"，所以挂在**条目**上而不是全局设置上：
+ * 同一个数据集里可以既有要用异步模式跑的常规会话，也有要压到上下文边界的长会话。
+ */
+export type CompressionMode = "async" | "sync" | "manual";
+
 export type DatasetItemRow = {
   id: string;
   dataset_id: string | null;
   status: string;
+  /** 跑这条用例时用的记忆模式；见 CompressionMode */
+  compression_mode: string;
   input: string | null;
   expected_output: string | null;
   metadata: string | null;
@@ -381,6 +395,7 @@ CREATE TABLE IF NOT EXISTS dataset_items (
   id TEXT PRIMARY KEY,
   dataset_id TEXT REFERENCES datasets(id) ON DELETE SET NULL,
   status TEXT NOT NULL DEFAULT 'ACTIVE',
+  compression_mode TEXT NOT NULL DEFAULT 'async',
   input TEXT,
   expected_output TEXT,
   metadata TEXT,
@@ -624,6 +639,9 @@ const EXPECTED_COLUMNS: Record<string, Record<string, string>> = {
   session_sets: { dataset_id: "TEXT" },
   scores: { dataset_item_id: "TEXT" },
   traces: { workspace_root: "TEXT" },
+  // 记忆模式（同步 / 异步压缩）挂在条目上：老库补列后统一落到默认的异步模式，
+  // 与 agent-core 不带 compressionMode 时的默认行为一致，行为不会悄悄改变。
+  dataset_items: { compression_mode: "TEXT DEFAULT 'async'" },
   // 早期版本没有 mode 列（只能自定义模型）。默认 inherit 之后，
   // 老库升级上来会变成"跟随 UDASH 对话模型"，而它原来的自定义配置仍在表里，
   // 用户想要旧行为只需在设置里切回 custom。
@@ -849,6 +867,8 @@ export function createDatasetItem(
     expectedOutput?: unknown;
     metadata?: unknown;
     status?: string;
+    /** 跑这条用例时用哪种记忆模式；不传就是异步（与 agent-core 默认一致） */
+    compressionMode?: CompressionMode | string;
     sourceSessionId?: string | null;
     sourceTurnId?: string | null;
   },
@@ -857,12 +877,13 @@ export function createDatasetItem(
   const id = genId();
   db.prepare(
     `INSERT INTO dataset_items
-       (id, dataset_id, status, input, expected_output, metadata, source_session_id, source_turn_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, dataset_id, status, compression_mode, input, expected_output, metadata, source_session_id, source_turn_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     input.datasetId,
     input.status ?? "ACTIVE",
+    normalizeCompressionMode(input.compressionMode),
     toJson(input.input),
     toJson(input.expectedOutput),
     toJson(input.metadata),
@@ -882,6 +903,7 @@ export function createManyDatasetItems(
     input?: unknown;
     expectedOutput?: unknown;
     metadata?: unknown;
+    compressionMode?: CompressionMode | string;
     sourceSessionId?: string | null;
     sourceTurnId?: string | null;
   }>,
@@ -926,6 +948,7 @@ export function updateDatasetItem(
     expectedOutput?: unknown;
     metadata?: unknown;
     status?: string;
+    compressionMode?: CompressionMode | string;
   },
 ): DatasetItemRow | null {
   const sets: string[] = [];
@@ -946,6 +969,10 @@ export function updateDatasetItem(
     sets.push("status = ?");
     args.push(patch.status);
   }
+  if (patch.compressionMode !== undefined) {
+    sets.push("compression_mode = ?");
+    args.push(normalizeCompressionMode(patch.compressionMode));
+  }
   if (sets.length === 0) return getDatasetItem(db, id);
 
   sets.push("updated_at = ?");
@@ -957,6 +984,47 @@ export function updateDatasetItem(
 
 export function deleteDatasetItem(db: LangfuseDb, id: string): boolean {
   return db.prepare(`DELETE FROM dataset_items WHERE id = ?`).run(id).changes > 0;
+}
+
+/**
+ * agent-core 只认这三个值。空值、非法值一律落回 async（与 agent-core 的默认值一致），
+ * 大小写与中英文写法都接受 —— CSV 里写"同步"和"sync"是同样常见的用法。
+ */
+export function normalizeCompressionMode(value: unknown): CompressionMode {
+  const v = String(value ?? "").trim().toLowerCase();
+  if (v === "sync" || v === "同步") return "sync";
+  if (v === "manual" || v === "手动") return "manual";
+  return "async";
+}
+
+/**
+ * 批量设置若干条目的记忆模式，返回实际更新的条数。
+ *
+ * 单独一个函数而不是遍历调 updateDatasetItem：批量改模式是数据集面板的主用法
+ * （挑一批长会话统一改成同步模式），逐条准备语句没必要；整个批量包在一个事务里，
+ * 避免中途失败留下"改了一半"的状态。
+ */
+export function setDatasetItemsCompressionMode(
+  db: LangfuseDb,
+  ids: string[],
+  mode: CompressionMode | string,
+): number {
+  const list = (Array.isArray(ids) ? ids : [])
+    .map((id) => String(id ?? "").trim())
+    .filter(Boolean);
+  if (list.length === 0) return 0;
+
+  const target = normalizeCompressionMode(mode);
+  const stmt = db.prepare(
+    `UPDATE dataset_items SET compression_mode = ?, updated_at = ? WHERE id = ?`,
+  );
+  const ts = nowMs();
+  const tx = db.transaction(() => {
+    let changed = 0;
+    for (const id of list) changed += stmt.run(target, ts, id).changes;
+    return changed;
+  });
+  return tx() as number;
 }
 
 // ============================================================

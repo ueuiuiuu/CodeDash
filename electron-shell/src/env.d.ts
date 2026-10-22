@@ -144,6 +144,11 @@ interface UDashAPI {
     patch: Record<string, unknown>,
   ): Promise<import("./store/langfuse-types").DatasetItem | null>;
   langfuseDatasetItemsDelete(id: string): Promise<boolean>;
+  /** 批量设置条目记忆模式（同步 / 异步）；单行改与批量改共用 */
+  langfuseDatasetItemsSetCompressionMode(
+    ids: string[],
+    mode: string,
+  ): Promise<{ updated: number }>;
 
   langfuseEvaluatorsList(): Promise<import("./store/langfuse-types").EvaluatorWithLatest[]>;
   langfuseEvaluatorsGet(id: string): Promise<import("./store/langfuse-types").Evaluator | null>;

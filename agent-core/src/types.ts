@@ -155,6 +155,21 @@ export type JsonRpcNotification = {
 // --- Session 状态机 ---
 export type SessionState = "idle" | "thinking" | "executing_tools" | "done";
 
+/**
+ * 会话来源。
+ *
+ *   chat —— 用户自己跟 AI 对话产生的会话（默认值）
+ *   eval —— 评测控制台跑数据集/任务时由程序创建的会话
+ *
+ * 为什么要记这个：两者的生命周期和用途完全不同。用户的对话属于"我的工作区"，
+ * 评测跑出来的会话属于"某次跑批的结果"。混在同一个列表里，用户既分不清哪条是
+ * 自己聊的、哪条是机器跑的，也没法对"我的会话"做整体操作。所以列表默认只列 chat，
+ * eval 会话到 Langfuse 控制台的追踪/会话集里看。
+ *
+ * 老会话文件里没有这个字段，读出来按 chat 处理（见 listSessions）。
+ */
+export type SessionOrigin = "chat" | "eval";
+
 export type Session = {
   id: string;
   state: SessionState;
@@ -162,6 +177,8 @@ export type Session = {
   tasks: Task[];
   workspaceRoot?: string;
   title?: string;
+  /** 这个会话是谁建的：用户对话(chat)还是评测跑批(eval) */
+  origin?: SessionOrigin;
   createdAt: number;
   updatedAt: number;
   /** 压缩模式: async=分层+后台摘要+四级级联, sync=全Hot+90%阻塞压缩, manual=手动(滑动窗口+save_memory+项目记忆) */

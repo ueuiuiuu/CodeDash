@@ -137,6 +137,45 @@ check(
   check("itemInputTurns 丢掉空白轮次", dbm.itemInputTurns('{"turns":["a","  ","b"]}').length === 2);
 }
 
+// 记忆模式：挂在条目上，决定这条用例用同步还是异步压缩策略跑。
+// 默认必须是 async —— 与 agent-core 不带 compressionMode 时的行为一致，
+// 这样老用例升级上来不会莫名其妙变慢。
+{
+  const def = dbm.createDatasetItem(db, { datasetId: ds.id, input: { q: "默认模式" } });
+  check("条目记忆模式默认 async", def.compression_mode === "async");
+
+  const syncItem = dbm.createDatasetItem(db, {
+    datasetId: ds.id,
+    input: { q: "要压上下文的长会话" },
+    compressionMode: "sync",
+  });
+  check("新建条目可指定 sync", syncItem.compression_mode === "sync");
+
+  check(
+    "单条可改回 async",
+    dbm.updateDatasetItem(db, syncItem.id, { compressionMode: "async" }).compression_mode === "async",
+  );
+
+  // 批量设置是数据集面板的主用法：挑一批长会话统一改成同步模式
+  const bulkA = dbm.createDatasetItem(db, { datasetId: ds.id, input: { q: "批量-1" } });
+  const bulkB = dbm.createDatasetItem(db, { datasetId: ds.id, input: { q: "批量-2" } });
+  const changed = dbm.setDatasetItemsCompressionMode(
+    db,
+    [bulkA.id, bulkB.id, "不存在的-id"],
+    "sync",
+  );
+  check("批量设置返回实际更新条数（不存在的 id 不计）", changed === 2, changed);
+  check(
+    "批量设置后两条都是 sync",
+    dbm.getDatasetItem(db, bulkA.id).compression_mode === "sync" &&
+      dbm.getDatasetItem(db, bulkB.id).compression_mode === "sync",
+  );
+  check("批量设置为空数组时不动库", dbm.setDatasetItemsCompressionMode(db, [], "sync") === 0);
+  check("非法模式兜底成 async", dbm.normalizeCompressionMode("whatever") === "async");
+  check("模式大小写容错", dbm.normalizeCompressionMode(" SYNC ") === "sync");
+  check("模式中文写法容错", dbm.normalizeCompressionMode("同步") === "sync");
+}
+
 // ---------- 评测器与版本 ----------
 console.log("\n[evaluators]");
 const evRule = dbm.createEvaluator(db, { name: "含关键词", type: "RULE" });
@@ -481,6 +520,53 @@ check("可切回 inherit", dbm.getEvalModelConfig(db).mode === "inherit");
       dbm.listSessionSetMembers(upgraded, set.id).length === 1,
   );
   check("迁移后重跑会克隆归属", dbm.rerunRun(upgraded, "legacy-run-1").session_set_id === set.id);
+  upgraded.close();
+}
+
+// 老库升级路径：记忆模式上线之前的 dataset_items 没有 compression_mode 列。
+// 升级后应当补上并统一落到 async，老条目照常可读、可批量改。
+{
+  const legacyPath = path.join(dataDir, "legacy-items.db");
+  const legacy = new Database(legacyPath);
+  legacy.pragma("journal_mode = WAL");
+  legacy.exec(`
+    CREATE TABLE datasets (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT,
+      metadata TEXT,
+      input_schema TEXT,
+      expected_output_schema TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE dataset_items (
+      id TEXT PRIMARY KEY,
+      dataset_id TEXT REFERENCES datasets(id) ON DELETE SET NULL,
+      status TEXT NOT NULL DEFAULT 'ACTIVE',
+      input TEXT,
+      expected_output TEXT,
+      metadata TEXT,
+      source_session_id TEXT,
+      source_turn_id TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    INSERT INTO datasets (id, name, created_at, updated_at) VALUES ('legacy-ds', '老数据集', 1, 1);
+    INSERT INTO dataset_items (id, dataset_id, status, input, created_at, updated_at)
+    VALUES ('legacy-item', 'legacy-ds', 'ACTIVE', '"老条目"', 1, 1);
+  `);
+  legacy.close();
+
+  const upgraded = dbm.openLangfuseDb(legacyPath);
+  const legacyItem = dbm.getDatasetItem(upgraded, "legacy-item");
+  check("迁移后老条目仍可读", legacyItem !== null && legacyItem.input.includes("老条目"));
+  check("迁移后补上 compression_mode 列并默认 async", legacyItem.compression_mode === "async");
+  check(
+    "迁移后老条目可以直接批量改模式",
+    dbm.setDatasetItemsCompressionMode(upgraded, ["legacy-item"], "sync") === 1 &&
+      dbm.getDatasetItem(upgraded, "legacy-item").compression_mode === "sync",
+  );
   upgraded.close();
 }
 

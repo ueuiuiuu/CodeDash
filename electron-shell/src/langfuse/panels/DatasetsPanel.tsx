@@ -15,7 +15,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { parseJson, type DatasetItem, type DatasetWithCount } from "../../store/langfuse-types";
+import {
+  COMPRESSION_MODE_HINT,
+  COMPRESSION_MODE_LABEL,
+  parseJson,
+  type CompressionMode,
+  type DatasetItem,
+  type DatasetWithCount,
+} from "../../store/langfuse-types";
 import { lfApi } from "../data/api";
 import { parseCsv, parseCell, rowsToObjects, toCsv } from "../data/csv";
 import { buildItemInput, itemInputTurns } from "../data/mappers";
@@ -56,6 +63,16 @@ type ItemDraft = {
   /** 元数据（可选，JSON）。很少用，折叠在高级里 */
   metadata: string;
   status: string;
+  /**
+   * 记忆模式（同步 / 异步）。
+   *
+   * 这是**跑这条用例时**的上下文策略，不是数据本身的属性：
+   *   异步 = 分层注入 + 后台压缩，压缩效果延迟一轮生效，不阻塞当前轮
+   *   同步 = 全量原文 + 阻塞式全文压缩，越过阈值时本轮立即变短，延迟更高
+   *
+   * 短用例两种模式产出完全一样（都远没到 80% 的触发阈值），要测出差异得用长会话。
+   */
+  compressionMode: CompressionMode;
 };
 
 const EMPTY_DRAFT: ItemDraft = {
@@ -63,6 +80,8 @@ const EMPTY_DRAFT: ItemDraft = {
   expectedOutput: "",
   metadata: "",
   status: "ACTIVE",
+  // 默认异步：与 agent-core 不带 compressionMode 时的行为一致，老用例升级后不会悄悄变慢
+  compressionMode: "async",
 };
 
 /** 校验一个 JSON 文本框：空串合法（表示不填），非空则必须是合法 JSON */
@@ -125,6 +144,15 @@ export default function DatasetsPanel() {
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
 
+  /**
+   * 勾选的条目 id，用于批量设置记忆模式。
+   *
+   * 记忆模式是"跑之前"的配置，所以批量入口放在条目表格上而不是会话集上：
+   * 先挑出一批长会话统一改成同步模式，再从数据集建会话集跑。
+   */
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [modeBusy, setModeBusy] = useState(false);
+
   const selected = useMemo(
     () => datasets.find((d) => d.id === selectedId) ?? null,
     [datasets, selectedId],
@@ -163,6 +191,8 @@ export default function DatasetsPanel() {
     try {
       const list = await lfApi.datasetItems.list({ datasetId, limit: 500 });
       setItems(list);
+      // 条目被删掉后勾选状态要跟着失效，否则批量操作会对着幽灵 id 发 UPDATE
+      setCheckedIds((prev) => prev.filter((id) => list.some((it) => it.id === id)));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -243,6 +273,7 @@ export default function DatasetsPanel() {
             expectedOutput: unwrapText(target.expected_output),
             metadata: target.metadata ?? "",
             status: target.status,
+            compressionMode: target.compression_mode ?? "async",
           }
         : EMPTY_DRAFT,
     );
@@ -276,6 +307,7 @@ export default function DatasetsPanel() {
         expectedOutput: draft.expectedOutput.trim() ? draft.expectedOutput.trim() : null,
         metadata: draftToValue(draft.metadata),
         status: draft.status,
+        compressionMode: draft.compressionMode,
       };
       if (editingItem) {
         await lfApi.datasetItems.update(editingItem.id, payload);
@@ -299,14 +331,56 @@ export default function DatasetsPanel() {
     }
   };
 
+  // ---------- 记忆模式（同步 / 异步） ----------
+
+  /**
+   * 给一批条目设置记忆模式。
+   *
+   * 单行下拉传一个 id，批量操作传勾选的全部 —— 两条路径共用同一个 IPC，
+   * 因为落库都是同一条 UPDATE。改完重新拉一次列表而不做乐观更新：
+   * 模式会影响后续跑批，显示值与库里的值不一致比多等一次往返更糟。
+   */
+  const setMode = async (ids: string[], mode: CompressionMode) => {
+    if (ids.length === 0) return;
+    setModeBusy(true);
+    setError(null);
+    try {
+      const res = await lfApi.datasetItems.setCompressionMode(ids, mode);
+      await Promise.all([loadItems(selectedId), loadDatasets()]);
+      setNotice(`已把 ${res.updated} 条条目设为「${COMPRESSION_MODE_LABEL[mode]}」模式`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setModeBusy(false);
+    }
+  };
+
+  const toggleChecked = (id: string) => {
+    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const allChecked = items.length > 0 && checkedIds.length === items.length;
+
+  const toggleAll = () => {
+    setCheckedIds(allChecked ? [] : items.map((it) => it.id));
+  };
+
   // ---------- CSV 导入 / 导出 ----------
 
   /** 从当前数据集导出 CSV：列名与导入格式对称，改完可直接导回 */
   const exportCsv = async () => {
     if (!selected) return;
-    const rows: Array<Array<string>> = [["input", "expected_output", "metadata", "status"]];
+    const rows: Array<Array<string>> = [
+      ["input", "expected_output", "metadata", "status", "compression_mode"],
+    ];
     for (const it of items) {
-      rows.push([it.input ?? "", it.expected_output ?? "", it.metadata ?? "", it.status]);
+      rows.push([
+        it.input ?? "",
+        it.expected_output ?? "",
+        it.metadata ?? "",
+        it.status,
+        it.compression_mode ?? "async",
+      ]);
     }
     const csv = toCsv(rows);
     try {
@@ -339,7 +413,12 @@ export default function DatasetsPanel() {
       return;
     }
     const objects = rowsToObjects(rows);
-    const parsed: Array<{ input?: unknown; expectedOutput?: unknown; metadata?: unknown }> = [];
+    const parsed: Array<{
+      input?: unknown;
+      expectedOutput?: unknown;
+      metadata?: unknown;
+      compressionMode?: CompressionMode;
+    }> = [];
     const bad: string[] = [];
 
     objects.forEach((obj, idx) => {
@@ -348,6 +427,14 @@ export default function DatasetsPanel() {
       const inputCell = parseCell(obj.input ?? "");
       const expectedCell = parseCell(expectedRaw);
       const metaCell = parseCell(obj.metadata ?? "");
+      // 记忆模式也接受中英文两种写法；不写或写错就落回异步，不因为这一列把整批导入拦下来
+      const modeRaw = String(
+        obj.compression_mode ?? obj.compressionMode ?? obj["记忆模式"] ?? "",
+      )
+        .trim()
+        .toLowerCase();
+      const compressionMode: CompressionMode =
+        modeRaw === "sync" || modeRaw === "同步" ? "sync" : "async";
       // input / expected_output 允许直接写一句话（不当 JSON 校验）——
       // 条目的输入本来就是「用户会说的话」，逼人写成 JSON 只会让人写错。
       // metadata 仍然是结构化字段，非法 JSON 会拦下来。
@@ -358,6 +445,7 @@ export default function DatasetsPanel() {
         input: inputValue,
         expectedOutput: expectedValue === "" ? undefined : expectedValue,
         metadata: metaCell.value,
+        compressionMode,
       });
     });
 
@@ -518,6 +606,27 @@ export default function DatasetsPanel() {
                 </div>
               </div>
 
+              {/* 批量操作条：只在勾选了条目时出现，避免长期占位 */}
+              {checkedIds.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2">
+                  <span className="text-xs text-foreground-secondary">
+                    已选 {checkedIds.length} 条，批量设为
+                  </span>
+                  <Button size="sm" disabled={modeBusy} onClick={() => void setMode(checkedIds, "async")}>
+                    异步
+                  </Button>
+                  <Button size="sm" disabled={modeBusy} onClick={() => void setMode(checkedIds, "sync")}>
+                    同步
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => setCheckedIds([])}>
+                    取消选择
+                  </Button>
+                  <span className="ml-auto text-[11px] text-muted-foreground">
+                    模式决定这条用例怎么跑：同步在上下文越过阈值时会阻塞当前轮做全文压缩
+                  </span>
+                </div>
+              ) : null}
+
               {itemsLoading ? (
                 <Spinner />
               ) : items.length === 0 ? (
@@ -532,11 +641,21 @@ export default function DatasetsPanel() {
                 <Table>
                   <thead>
                     <tr>
+                      <Th className="w-8">
+                        <input
+                          type="checkbox"
+                          checked={allChecked}
+                          onChange={toggleAll}
+                          title={allChecked ? "取消全选" : "全选"}
+                          aria-label="全选"
+                        />
+                      </Th>
                       <Th className="w-10">#</Th>
                       <Th>输入（第一轮）</Th>
                       <Th className="w-20" align="right">
                         轮数
                       </Th>
+                      <Th className="w-28">记忆模式</Th>
                       <Th>期望输出</Th>
                       <Th className="w-24">状态</Th>
                       <Th className="w-40">创建时间</Th>
@@ -548,6 +667,14 @@ export default function DatasetsPanel() {
                       const turns = itemInputTurns(it.input);
                       return (
                         <Tr key={it.id}>
+                          <Td>
+                            <input
+                              type="checkbox"
+                              checked={checkedIds.includes(it.id)}
+                              onChange={() => toggleChecked(it.id)}
+                              aria-label={`选择第 ${idx + 1} 条`}
+                            />
+                          </Td>
                           <Td className="text-foreground-tertiary">{idx + 1}</Td>
                           <Td>
                             <div className="line-clamp-2 text-[11px] text-foreground-secondary" title={turns.join("\n---\n")}>
@@ -556,6 +683,21 @@ export default function DatasetsPanel() {
                           </Td>
                           <Td align="right" className="tabular-nums text-[11px] text-muted-foreground">
                             {turns.length}
+                          </Td>
+                          <Td>
+                            {/* 就地改模式：跑会话集之前在这一列逐个/批量设定 */}
+                            <Select
+                              className="h-7 w-[96px] text-[11px]"
+                              value={it.compression_mode ?? "async"}
+                              title={COMPRESSION_MODE_HINT[it.compression_mode ?? "async"]}
+                              disabled={modeBusy}
+                              onChange={(e) =>
+                                void setMode([it.id], e.target.value as CompressionMode)
+                              }
+                            >
+                              <option value="async">异步</option>
+                              <option value="sync">同步</option>
+                            </Select>
                           </Td>
                           <Td>
                             <div className="line-clamp-2 text-[11px] text-muted-foreground" title={unwrapText(it.expected_output)}>
@@ -680,6 +822,18 @@ export default function DatasetsPanel() {
             onChange={(e) => setDraft({ ...draft, expectedOutput: e.target.value })}
             placeholder="留空表示这次会话没有标准答案"
           />
+        </Field>
+
+        <Field label="记忆模式" hint={COMPRESSION_MODE_HINT[draft.compressionMode]}>
+          <Select
+            value={draft.compressionMode}
+            onChange={(e) =>
+              setDraft({ ...draft, compressionMode: e.target.value as CompressionMode })
+            }
+          >
+            <option value="async">异步（分层注入 + 后台压缩，不阻塞当前轮）</option>
+            <option value="sync">同步（全量原文 + 阻塞式全文压缩，本轮立即生效）</option>
+          </Select>
         </Field>
 
         <Field label="状态">

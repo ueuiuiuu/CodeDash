@@ -11,6 +11,7 @@
 
 import type {
   AutoContinueOptions,
+  CompressionMode,
   CreateFromDatasetResult,
   Dataset,
   DatasetItem,
@@ -98,18 +99,42 @@ export const lfApi = {
       expectedOutput?: unknown;
       metadata?: unknown;
       status?: string;
+      /** 记忆模式；不传按异步（与 agent-core 默认一致） */
+      compressionMode?: CompressionMode;
       sourceSessionId?: string | null;
       sourceTurnId?: string | null;
     }): Promise<DatasetItem> => bridge().langfuseDatasetItemsCreate(input),
     createMany: (
       datasetId: string,
-      items: Array<{ input?: unknown; expectedOutput?: unknown; metadata?: unknown }>,
+      items: Array<{
+        input?: unknown;
+        expectedOutput?: unknown;
+        metadata?: unknown;
+        compressionMode?: CompressionMode;
+      }>,
     ): Promise<DatasetItem[]> => bridge().langfuseDatasetItemsCreateMany(datasetId, items),
     update: (
       id: string,
-      patch: { input?: unknown; expectedOutput?: unknown; metadata?: unknown; status?: string },
+      patch: {
+        input?: unknown;
+        expectedOutput?: unknown;
+        metadata?: unknown;
+        status?: string;
+        compressionMode?: CompressionMode;
+      },
     ): Promise<DatasetItem | null> => bridge().langfuseDatasetItemsUpdate(id, patch),
     remove: (id: string): Promise<boolean> => bridge().langfuseDatasetItemsDelete(id),
+    /**
+     * 批量设置记忆模式（同步 / 异步）。
+     *
+     * 单行下拉传一个 id，批量操作传选中的多个 id —— 两种用法共用同一个 IPC，
+     * 因为它落到库里就是一条等价的 UPDATE。
+     */
+    setCompressionMode: (
+      ids: string[],
+      mode: CompressionMode,
+    ): Promise<{ updated: number }> =>
+      bridge().langfuseDatasetItemsSetCompressionMode(ids, mode),
   },
 
   evaluators: {

@@ -22,6 +22,7 @@ import type {
   RankedMemory,
   Task,
   Session,
+  SessionOrigin,
   ToolResult,
   ContentPart,
   SubAgentTrace,
@@ -30,7 +31,7 @@ import type {
 import { contentToStr } from "../types.js";
 import { config, isEmbeddingEnabled } from "../config.js";
 import { SessionManager } from "../session/session.js";
-import { SessionStore } from "../session/session-store.js";
+import { SessionStore, normalizeSessionOrigin } from "../session/session-store.js";
 import { LlmClient } from "../llm/client.js";
 import { ToolRegistry } from "../tools/registry.js";
 import { langfuseTools, LANGFUSE_TOOL_NAMES } from "../tools/builtins/langfuse-tools.js";
@@ -166,10 +167,18 @@ function truncateForTrace(value: string): string {
  *
  * 为什么不原样存：一轮对话的上下文常常有几百 KB（含工具定义与历史），
  * 每次模型调用都存全量会让追踪库迅速膨胀；而追踪的用途是"看清发生了什么"，
- * 不是"完整归档"。所以保留最近若干条、每条截断，并记下总数与总字符数。
+ * 不是"完整归档"。所以每条消息截断，非 system 的只保留最近若干条。
+ *
+ * 但 **system 消息必须全留**：分层记忆注入的冷/热摘要、召回结果、时间线
+ * 全部在 system 里，而且都排在数组最前面。如果只保留"最后 N 条"，
+ * 这些注入内容会被整段丢掉——追踪里就只剩"这轮花了多少 token"，
+ * 既看不出上下文长什么样，也回答不了"第 12 轮注入的摘要原文是什么"。
  */
 function compactMessages(messages: Message[]): unknown {
-  const kept = messages.slice(-TRACE_MESSAGE_LIMIT).map((m) => ({
+  const systems = messages.filter((m) => m.role === "system");
+  const nonSystem = messages.filter((m) => m.role !== "system");
+  const tail = nonSystem.slice(-TRACE_MESSAGE_LIMIT);
+  const kept = [...systems, ...tail].map((m) => ({
     role: m.role,
     content: typeof m.content === "string" ? truncateForTrace(m.content) : "[多模态内容]",
     tool_calls: m.tool_calls?.map((tc) => ({
@@ -180,11 +189,14 @@ function compactMessages(messages: Message[]): unknown {
   }));
   return {
     messageCount: messages.length,
+    /** 注入的 system 消息条数：热窗口/暖层/冷层摘要、召回结果、时间线都在这些里 */
+    systemCount: systems.length,
+    /** 非 system 消息里没有留存的条数（太老的对话轮次） */
+    omittedNonSystem: Math.max(0, nonSystem.length - tail.length),
     totalChars: messages.reduce(
       (sum, m) => sum + (typeof m.content === "string" ? m.content.length : 0),
       0,
     ),
-    keptFromIndex: Math.max(0, messages.length - kept.length),
     messages: kept,
   };
 }
@@ -1072,9 +1084,13 @@ export class MainAgent {
   // 会话管理
   // ==========================================================
 
-  createNewSession(workspaceRoot?: string, compressionMode?: "async" | "sync" | "manual"): Session {
+  createNewSession(
+    workspaceRoot?: string,
+    compressionMode?: "async" | "sync" | "manual",
+    origin?: SessionOrigin,
+  ): Session {
     const mode = compressionMode ?? "async";
-    const session = this.#store.create(workspaceRoot, mode);
+    const session = this.#store.create(workspaceRoot, mode, origin);
     const sm = new SessionManager(session);
     const tLayer = new TaskLayer();
     const tlLayer = new TurnLayer();
@@ -1247,6 +1263,8 @@ export class MainAgent {
     workspaceRoot?: string;
     title?: string;
     compressionMode?: string;
+    /** 会话来源：chat=用户对话，eval=评测跑批。老会话文件没有该字段，按 chat 处理 */
+    origin: SessionOrigin;
     createdAt: number;
     turnCount: number;
   }> {
@@ -1261,6 +1279,7 @@ export class MainAgent {
               workspaceRoot: s.workspaceRoot,
               title: s.title,
               compressionMode: s.compressionMode,
+              origin: normalizeSessionOrigin(s.origin),
               createdAt: s.createdAt,
               turnCount: Array.isArray(s.turns) ? s.turns.length : 0,
             }
@@ -1272,6 +1291,7 @@ export class MainAgent {
       workspaceRoot?: string;
       title?: string;
       compressionMode?: string;
+      origin: SessionOrigin;
       createdAt: number;
       turnCount: number;
     }>;

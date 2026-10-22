@@ -6683,6 +6683,7 @@ CREATE TABLE IF NOT EXISTS dataset_items (
   id TEXT PRIMARY KEY,
   dataset_id TEXT REFERENCES datasets(id) ON DELETE SET NULL,
   status TEXT NOT NULL DEFAULT 'ACTIVE',
+  compression_mode TEXT NOT NULL DEFAULT 'async',
   input TEXT,
   expected_output TEXT,
   metadata TEXT,
@@ -6917,6 +6918,9 @@ const EXPECTED_COLUMNS = {
   session_sets: { dataset_id: "TEXT" },
   scores: { dataset_item_id: "TEXT" },
   traces: { workspace_root: "TEXT" },
+  // 记忆模式（同步 / 异步压缩）挂在条目上：老库补列后统一落到默认的异步模式，
+  // 与 agent-core 不带 compressionMode 时的默认行为一致，行为不会悄悄改变。
+  dataset_items: { compression_mode: "TEXT DEFAULT 'async'" },
   // 早期版本没有 mode 列（只能自定义模型）。默认 inherit 之后，
   // 老库升级上来会变成"跟随 UDASH 对话模型"，而它原来的自定义配置仍在表里，
   // 用户想要旧行为只需在设置里切回 custom。
@@ -7064,12 +7068,13 @@ function createDatasetItem(db, input) {
   const id = genId();
   db.prepare(
     `INSERT INTO dataset_items
-       (id, dataset_id, status, input, expected_output, metadata, source_session_id, source_turn_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (id, dataset_id, status, compression_mode, input, expected_output, metadata, source_session_id, source_turn_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.datasetId,
     input.status ?? "ACTIVE",
+    normalizeCompressionMode(input.compressionMode),
     toJson(input.input),
     toJson(input.expectedOutput),
     toJson(input.metadata),
@@ -7126,6 +7131,10 @@ function updateDatasetItem(db, id, patch) {
     sets.push("status = ?");
     args.push(patch.status);
   }
+  if (patch.compressionMode !== void 0) {
+    sets.push("compression_mode = ?");
+    args.push(normalizeCompressionMode(patch.compressionMode));
+  }
   if (sets.length === 0) return getDatasetItem(db, id);
   sets.push("updated_at = ?");
   args.push(nowMs());
@@ -7135,6 +7144,27 @@ function updateDatasetItem(db, id, patch) {
 }
 function deleteDatasetItem(db, id) {
   return db.prepare(`DELETE FROM dataset_items WHERE id = ?`).run(id).changes > 0;
+}
+function normalizeCompressionMode(value) {
+  const v = String(value ?? "").trim().toLowerCase();
+  if (v === "sync" || v === "同步") return "sync";
+  if (v === "manual" || v === "手动") return "manual";
+  return "async";
+}
+function setDatasetItemsCompressionMode(db, ids, mode) {
+  const list = (Array.isArray(ids) ? ids : []).map((id) => String(id ?? "").trim()).filter(Boolean);
+  if (list.length === 0) return 0;
+  const target = normalizeCompressionMode(mode);
+  const stmt = db.prepare(
+    `UPDATE dataset_items SET compression_mode = ?, updated_at = ? WHERE id = ?`
+  );
+  const ts = nowMs();
+  const tx = db.transaction(() => {
+    let changed = 0;
+    for (const id of list) changed += stmt.run(target, ts, id).changes;
+    return changed;
+  });
+  return tx();
 }
 function createEvaluator(db, input) {
   const ts = nowMs();
@@ -7955,6 +7985,9 @@ function getTrace(db, id) {
 }
 function listObservations(db, traceId) {
   return db.prepare(`SELECT * FROM observations WHERE trace_id = ? ORDER BY start_time, id`).all(traceId);
+}
+function getObservation(db, id) {
+  return db.prepare(`SELECT * FROM observations WHERE id = ?`).get(id) ?? null;
 }
 function listTraceSessions(db, opts = {}) {
   return db.prepare(
@@ -11024,6 +11057,9 @@ function registerLangfuseIpc() {
     (db, id, patch) => updateDatasetItem(db, id, patch)
   );
   handle("langfuse:datasetItems:delete", (db, id) => deleteDatasetItem(db, id));
+  handle("langfuse:datasetItems:setCompressionMode", (db, ids, mode) => ({
+    updated: setDatasetItemsCompressionMode(db, ids, mode)
+  }));
   handle("langfuse:evaluators:list", (db) => listEvaluatorsWithLatest(db));
   handle("langfuse:evaluators:get", (db, id) => getEvaluator(db, id));
   handle(
@@ -11464,6 +11500,7 @@ ${historyText || "（还没有任何轮次）"}`
     const workspaceRoot = run.workspace_root || getLangfuseRoot();
     const auto = options.autoContinue;
     const runConfig = json.parse(run.config_json, {}) ?? {};
+    const compressionMode = normalizeCompressionMode(runConfig.compressionMode);
     const presetTurns = Array.isArray(runConfig.presetTurns) ? runConfig.presetTurns.map((t2) => String(t2 ?? "")).filter((t2) => t2.trim()) : [];
     const effectivePresets = presetTurns.length > 0 ? presetTurns : [run.prompt];
     const goalText = effectivePresets.length > 1 ? effectivePresets.map((t2, i2) => `第 ${i2 + 1} 轮：${t2}`).join("\n") : run.prompt;
@@ -11477,6 +11514,9 @@ ${historyText || "（还没有任何轮次）"}`
       // 记下这次的执行参数，便于事后解释"为什么跑了这么多轮"
       config: {
         ...runConfig,
+        // 显式写回实际生效的记忆模式：老记录没有这个字段时，这里会补上默认值，
+        // 事后翻这条记录就能看到它到底是按同步还是异步跑的。
+        compressionMode,
         progress: [],
         presetTurns: effectivePresets,
         // 记下这次跑的时候生效的"渠道"参数，便于事后解释"为什么它的表现和别组不一样"
@@ -11493,7 +11533,15 @@ ${historyText || "（还没有任何轮次）"}`
     let sessionId = null;
     const iterations = [];
     try {
-      const created = await bridge.request("session/create", { workspaceRoot });
+      const created = await bridge.request("session/create", {
+        workspaceRoot,
+        // 记忆模式是会话级属性，只能在建会话时定：同步模式走阻塞式全文压缩，
+        // 异步模式走分层注入 + 后台压缩，两者的消息装配方式不同。
+        compressionMode,
+        // 标记为评测跑批产生的会话：它不会出现在用户自己的会话列表里，
+        // 只属于这次跑批，应该在 Langfuse 控制台的追踪 / 会话集里看。
+        origin: "eval"
+      });
       sessionId = (created == null ? void 0 : created.sessionId) ?? null;
       if (sessionId) updateRun(db, runId, { sessionId });
       notifyRunChanged(runId);
@@ -11753,6 +11801,24 @@ ${historyText || "（还没有任何轮次）"}`
     const s = typeof v === "string" ? v : JSON.stringify(v);
     return s.length <= max ? s : s.slice(0, max) + "…";
   };
+  const renderModelInput = (obs, perMessage = 400) => {
+    const parsed = json.parse(obs.input, null);
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.messages)) {
+      return [`模型输入（observation=${obs.id}）：${jsonBrief(obs.input, 600)}`];
+    }
+    const out = [
+      `模型实际收到的消息（observation=${obs.id}）：共 ${parsed.messageCount ?? parsed.messages.length} 条，其中 system ${parsed.systemCount ?? "?"} 条` + (parsed.omittedNonSystem ? `；追踪未留存的较早非 system 消息 ${parsed.omittedNonSystem} 条` : "") + `，下面按顺序列出留存的 ${parsed.messages.length} 条`
+    ];
+    parsed.messages.forEach((m, i2) => {
+      const content = typeof m.content === "string" ? m.content : JSON.stringify(m.content);
+      const body = content.length <= perMessage ? content : content.slice(0, perMessage) + "…";
+      const calls = Array.isArray(m.tool_calls) && m.tool_calls.length > 0 ? `（tool_calls: ${m.tool_calls.map((c2) => c2 == null ? void 0 : c2.name).filter(Boolean).join(", ")}）` : "";
+      out.push(`  [${i2 + 1}] role=${m.role}${calls}
+    ${body.replace(/\n/g, "\n    ")}`);
+    });
+    out.push(`（完整原文用 langfuse_get_observation，observationId=${obs.id}）`);
+    return out;
+  };
   const agentOps = {
     overview: (db) => {
       const datasets = listDatasets(db);
@@ -11804,7 +11870,40 @@ ${historyText || "（还没有任何轮次）"}`
       });
       const created = createManyDatasetItems(db, String(p2.datasetId), items);
       const ds = getDataset(db, String(p2.datasetId));
-      return `已往「${(ds == null ? void 0 : ds.name) ?? p2.datasetId}」添加 ${created.length} 条条目，现在共 ${((_a2 = listDatasets(db).find((d) => d.id === p2.datasetId)) == null ? void 0 : _a2.item_count) ?? "?"} 条。这些条目会被跑成会话（一条 = 一次会话，input 里的多轮会按顺序发给 Agent）。`;
+      const syncCount = created.filter((it) => it.compression_mode === "sync").length;
+      const modeNote = syncCount > 0 ? `其中 ${syncCount} 条用同步记忆模式（阻塞式全文压缩），其余 ${created.length - syncCount} 条用异步。` : `全部使用异步记忆模式（分层注入 + 后台压缩）。`;
+      return `已往「${(ds == null ? void 0 : ds.name) ?? p2.datasetId}」添加 ${created.length} 条条目，现在共 ${((_a2 = listDatasets(db).find((d) => d.id === p2.datasetId)) == null ? void 0 : _a2.item_count) ?? "?"} 条。${modeNote}这些条目会被跑成会话（一条 = 一次会话，input 里的多轮会按顺序发给 Agent）。`;
+    },
+    list_dataset_items: (db, p2) => {
+      const wantedId = String(p2.datasetId ?? "").trim();
+      const wantedName = String(p2.datasetName ?? "").trim();
+      const ds = wantedId ? getDataset(db, wantedId) : listDatasets(db).find((d) => d.name.includes(wantedName));
+      if (!ds) throw new Error(`找不到数据集：${wantedId || wantedName || "（未指定）"}`);
+      const limit = Math.min(Math.max(Number(p2.limit) || 50, 1), 200);
+      const items = listDatasetItems(db, { datasetId: ds.id, limit });
+      if (items.length === 0) return `数据集「${ds.name}」里还没有条目。`;
+      const modeName = (m) => m === "sync" ? "同步" : m === "manual" ? "手动" : "异步";
+      return [
+        `数据集「${ds.name}」的条目（最多列 ${limit} 条，共 ${items.length} 条）：`,
+        ...items.map((it, i2) => {
+          const turns = itemInputTurns(it.input);
+          const first2 = (turns[0] ?? "").replace(/\s+/g, " ").slice(0, 80);
+          return `- #${i2 + 1} id=${it.id} [${it.status}] 记忆模式=${modeName(it.compression_mode)} 轮数=${turns.length}
+    第一轮：${first2 || "（空）"}`;
+        })
+      ].join("\n");
+    },
+    set_item_mode: (db, p2) => {
+      const mode = normalizeCompressionMode(p2.mode);
+      const explicitIds = Array.isArray(p2.itemIds) ? p2.itemIds.map(String).filter(Boolean) : [];
+      const datasetId = String(p2.datasetId ?? "").trim();
+      const targetIds = explicitIds.length > 0 ? explicitIds : datasetId ? listDatasetItems(db, { datasetId, limit: 5e3 }).map((it) => it.id) : [];
+      if (targetIds.length === 0) {
+        throw new Error("要么给 itemIds（指定条目），要么给 datasetId（整个数据集）");
+      }
+      const changed = setDatasetItemsCompressionMode(db, targetIds, mode);
+      const label = mode === "sync" ? "同步" : mode === "manual" ? "手动" : "异步";
+      return `已把 ${changed} 条条目的记忆模式设为「${label}」。注意：这只影响**下一次**从数据集建会话集时新建的会话；已经跑过的会话不会因此改变。`;
     },
     list_evaluators: (db) => {
       const rows = listEvaluatorsWithLatest(db);
@@ -11931,6 +12030,7 @@ ${historyText || "（还没有任何轮次）"}`
       const sessionId = String(p2.sessionId);
       const maxTurns = Number(p2.maxTurns ?? 5);
       const includeIO = p2.includeIO !== false;
+      const includeModelInput = p2.includeModelInput === true;
       const traces = listTraces(db, { sessionId, limit: 200 });
       if (traces.length === 0) {
         return `会话 ${sessionId} 没有追踪数据。可以用 backfill_session 从会话记录重建。`;
@@ -11975,11 +12075,64 @@ ${historyText || "（还没有任何轮次）"}`
             `工具调用：${tools.slice(0, 10).map((o2) => `${o2.name ?? "?"}${o2.status_message ? "(失败)" : ""}`).join("，")}`
           );
         }
+        lines.push("观测清单：");
+        for (const o2 of obs) {
+          const dur = o2.end_time ? `${((o2.end_time - o2.start_time) / 1e3).toFixed(1)}s` : "进行中";
+          const usage = o2.total_usage ? ` tok=${o2.input_usage ?? 0}/${o2.output_usage ?? 0}` : "";
+          lines.push(
+            `  - [${o2.type}] ${o2.name ?? "（无名称）"} id=${o2.id} ${dur}${usage}${o2.level === "ERROR" ? " 失败" : ""}`
+          );
+        }
+        if (includeModelInput) {
+          const gens2 = obs.filter((o2) => o2.type === "GENERATION");
+          const lastGen = gens2[gens2.length - 1];
+          lines.push("");
+          if (lastGen) {
+            lines.push(...renderModelInput(lastGen));
+          } else {
+            lines.push("（本轮没有模型调用，没有可展开的 messages）");
+          }
+        }
         return lines.join("\n");
       });
       return clip(`会话 ${sessionId} 共 ${traces.length} 轮，以下是最近 ${picked.length} 轮：
 
 ${blocks.join("\n\n")}`);
+    },
+    /**
+     * 取单个观测的完整输入/输出 JSON。
+     *
+     * 这是「原文」入口：get_trace 为了省 token 只给摘要与结构，
+     * 这里才把 compactMessages 存下来的 messages 原样吐出来。
+     * 典型用法：看某一轮注入的 system 摘要到底写了什么。
+     */
+    get_observation: (db, p2) => {
+      const id = String(p2.observationId ?? "").trim();
+      if (!id) throw new Error("observationId 必填");
+      const o2 = getObservation(db, id);
+      if (!o2) throw new Error(`找不到观测 ${id}`);
+      const pretty = (raw, max) => {
+        const v = json.parse(raw, null);
+        if (v === null || v === void 0) return "（空）";
+        const s = typeof v === "string" ? v : JSON.stringify(v, null, 2);
+        return clip(s, max);
+      };
+      const head = [
+        `观测 ${o2.id}`,
+        `类型=${o2.type} 名称=${o2.name ?? "（无）"} 级别=${o2.level}`,
+        `耗时=${o2.end_time ? `${((o2.end_time - o2.start_time) / 1e3).toFixed(2)}s` : "进行中"}` + (o2.total_usage ? ` token=${o2.input_usage ?? 0}/${o2.output_usage ?? 0}（共 ${o2.total_usage}）` : "")
+      ];
+      if (o2.model) head.push(`模型=${o2.model}`);
+      if (o2.status_message) head.push(`状态信息：${o2.status_message}`);
+      return [
+        ...head,
+        "",
+        "--- 输入（完整） ---",
+        pretty(o2.input, 2e4),
+        "",
+        "--- 输出（完整） ---",
+        pretty(o2.output, 8e3)
+      ].join("\n");
     },
     backfill_session: async (db, p2) => {
       const sessionId = String(p2.sessionId);
@@ -12234,12 +12387,17 @@ ${blocks.join("\n\n")}`);
     const workspaceRoot = ((_a2 = payload == null ? void 0 : payload.workspaceRoot) == null ? void 0 : _a2.trim()) || getLangfuseRoot();
     const autoContinue = (payload == null ? void 0 : payload.autoContinue) ?? null;
     const allowedTools = Array.isArray(payload == null ? void 0 : payload.allowedTools) && payload.allowedTools.length > 0 ? payload.allowedTools.map(String) : null;
+    const compressionModes = wanted.reduce((acc, it) => {
+      const mode = normalizeCompressionMode(it.compression_mode);
+      acc[mode] = (acc[mode] ?? 0) + 1;
+      return acc;
+    }, {});
     const set = createSessionSet(db, {
       name,
       description: (payload == null ? void 0 : payload.description) ?? null,
       datasetId,
       workspaceRoot,
-      config: { autoContinue, itemCount: wanted.length, allowedTools }
+      config: { autoContinue, itemCount: wanted.length, allowedTools, compressionModes }
     });
     const skipped = [];
     let created = 0;
@@ -12259,7 +12417,15 @@ ${blocks.join("\n\n")}`);
         // 执行时按顺序发；这样"这次会话要发几轮"一眼能看到
         prompt: turns[0],
         status: "PENDING",
-        config: { autoContinue, fromDatasetItem: item.id, presetTurns: turns, allowedTools }
+        config: {
+          autoContinue,
+          fromDatasetItem: item.id,
+          presetTurns: turns,
+          allowedTools,
+          // 记忆模式跟着条目走：同一个数据集里可以混着跑同步与异步用例，
+          // 执行时 runCaseQueue 从这份 config 里取出来传给 session/create。
+          compressionMode: normalizeCompressionMode(item.compression_mode)
+        }
       });
       created++;
     }

@@ -25,6 +25,8 @@ export const LANGFUSE_TOOL_NAMES = [
   "langfuse_list_datasets",
   "langfuse_create_dataset",
   "langfuse_add_dataset_items",
+  "langfuse_list_dataset_items",
+  "langfuse_set_item_mode",
   "langfuse_list_evaluators",
   "langfuse_create_evaluator",
   "langfuse_list_tasks",
@@ -32,6 +34,7 @@ export const LANGFUSE_TOOL_NAMES = [
   "langfuse_run_task",
   "langfuse_list_sessions",
   "langfuse_get_trace",
+  "langfuse_get_observation",
   "langfuse_backfill_session",
   "langfuse_run_eval",
   "langfuse_score_summary",
@@ -139,7 +142,9 @@ export const langfuseGetTraceTool: ToolDef = {
   name: "langfuse_get_trace",
   description:
     "查看一个会话里每一轮（turn）的执行树：每一轮做成了什么、用了哪些工具、耗时与 token 用量、" +
-    "以及模型调用的输入输出摘要。这是'分析 tracing 结果'的主要入口。",
+    "以及**观测清单（每条都带 observationId）**。这是'分析 tracing 结果'的主要入口。\n" +
+    "要看某一轮模型**实际收到的 messages**（分层记忆注入的 system 摘要、召回结果、时间线都在里面），" +
+    "把 includeModelInput 设为 true；要完整原文则拿观测清单里的 id 调 langfuse_get_observation。",
   parameters: {
     type: "object",
     properties: {
@@ -149,18 +154,55 @@ export const langfuseGetTraceTool: ToolDef = {
         type: "boolean",
         description: "是否包含每步的输入输出摘要（默认 true；只要结构时设 false 更省 token）",
       },
+      includeModelInput: {
+        type: "boolean",
+        description:
+          "是否展开「模型实际收到的 messages」（默认 false）。打开后会按顺序列出本轮最后一次模型调用收到的每条消息，" +
+          "包括 role=system 的那些 —— 分层记忆注入的冷/热摘要、召回结果、时间线都在里面。" +
+          "这是回答「这轮到底给模型看了什么」最直接的依据。输出较长，只在需要时打开。",
+      },
     },
     required: ["sessionId"],
   },
   requiresApproval: false,
   execute: async (args) => {
-    const { sessionId, maxTurns, includeIO } = args as {
+    const { sessionId, maxTurns, includeIO, includeModelInput } = args as {
       sessionId?: string;
       maxTurns?: number;
       includeIO?: boolean;
+      includeModelInput?: boolean;
     };
     if (!sessionId) return { success: false, output: "", error: "sessionId 必填" };
-    return { success: true, output: await callOp("get_trace", { sessionId, maxTurns, includeIO }) };
+    return {
+      success: true,
+      output: await callOp("get_trace", { sessionId, maxTurns, includeIO, includeModelInput }),
+    };
+  },
+};
+
+export const langfuseGetObservationTool: ToolDef = {
+  name: "langfuse_get_observation",
+  description:
+    "取单个观测（observation）的**完整输入/输出 JSON**。\n" +
+    "用途：get_trace 为了省 token 只给结构与摘要，要看原文时用这个。典型场景是看某次模型调用" +
+    "实际收到的 messages —— 尤其是 role=system 的那几条，分层记忆注入的热窗口原文、暖/冷摘要、" +
+    "召回结果、时间线全在那里。\n" +
+    "observationId 来自 langfuse_get_trace 的「观测清单」（每行都带 id），类型为 GENERATION 的就是模型调用。",
+  parameters: {
+    type: "object",
+    properties: {
+      observationId: {
+        type: "string",
+        description: "观测 id（来自 langfuse_get_trace 输出的观测清单）",
+      },
+    },
+    required: ["observationId"],
+  },
+  requiresApproval: false,
+  execute: async (args) => {
+    const { observationId } = args as { observationId?: string };
+    if (!observationId) return { success: false, output: "", error: "observationId 必填" };
+    return { success: true, output: await callOp("get_observation", { observationId }) };
   },
 };
 
@@ -214,7 +256,8 @@ export const langfuseAddDatasetItemsTool: ToolDef = {
     "多轮输入用 turns 表达：turns: ['第一轮目标', '第二轮追问'] —— 会按顺序发给 Agent\n" +
     "（第一轮答完再发第二轮）。只有一句话就传 turns: ['...']。\n" +
     "也可以用 input 直接给（字符串或任意 JSON，按单轮处理）。\n" +
-    "expectedOutput 是可选的期望输出，评测器可以拿它当参照；多数对话输入没有标准答案，留空即可。",
+    "expectedOutput 是可选的期望输出，评测器可以拿它当参照；多数对话输入没有标准答案，留空即可。\n" +
+    "compressionMode 可选：这条用例用同步还是异步记忆模式（默认异步）；要事后整批改，用 langfuse_set_item_mode。",
   parameters: {
     type: "object",
     properties: {
@@ -233,6 +276,11 @@ export const langfuseAddDatasetItemsTool: ToolDef = {
             input: { description: "或者直接给输入（字符串 / 任意 JSON，按单轮处理）" },
             expectedOutput: { description: "期望输出，任意 JSON，可省略" },
             metadata: { description: "可选元数据，任意 JSON" },
+            compressionMode: {
+              type: "string",
+              description:
+                "可选：这条用例的记忆模式。sync（同步，阻塞式全文压缩）或 async（异步，默认）",
+            },
           },
           required: [],
         },
@@ -248,6 +296,69 @@ export const langfuseAddDatasetItemsTool: ToolDef = {
       return { success: false, output: "", error: "items 至少要有一条" };
     }
     return { success: true, output: await callOp("add_dataset_items", { datasetId, items }) };
+  },
+};
+
+export const langfuseListDatasetItemsTool: ToolDef = {
+  name: "langfuse_list_dataset_items",
+  description:
+    "列出一个数据集里的条目（含 id、状态、记忆模式、轮数、第一轮输入）。\n" +
+    "要批量改记忆模式、或核对某个数据集里到底有哪些用例时，先调它拿 itemId。\n" +
+    "数据集用 datasetId 或 datasetName（支持部分匹配）指定。",
+  parameters: {
+    type: "object",
+    properties: {
+      datasetId: { type: "string", description: "数据集 id（来自 langfuse_list_datasets）" },
+      datasetName: { type: "string", description: "或者用数据集名字（支持部分匹配）" },
+      limit: { type: "integer", description: "最多列多少条，默认 50，上限 200" },
+    },
+    required: [],
+  },
+  requiresApproval: false,
+  execute: async (args) => ({
+    success: true,
+    output: await callOp("list_dataset_items", args as Record<string, unknown>),
+  }),
+};
+
+export const langfuseSetItemModeTool: ToolDef = {
+  name: "langfuse_set_item_mode",
+  description:
+    "设置数据集条目的**记忆模式**（同步 / 异步）。它决定从数据集建会话集时，那些会话用什么上下文策略跑：\n" +
+    "  sync（同步）= 全部轮次原文 + 阻塞式全文压缩；越过上下文阈值时本轮立即变短，延迟更高\n" +
+    "  async（异步）= 分层注入（热窗口原文 + 冷/热摘要 + 召回）+ 后台压缩；不阻塞当前轮，效果延迟一轮生效\n" +
+    "**两种模式只有在长对话（接近上下文上限，约 10 万 token 以上）才有区别**；短用例跑出来会完全一样，" +
+    "别指望几条短用例能比出差异。\n" +
+    "改法二选一：给 itemIds 精确指定若干条，或给 datasetId 把整个数据集一起改（助手最常用的形态）。\n" +
+    "**只影响下一次从数据集建会话集**；已经跑过的会话不会因此改变，要按新模式重跑得重新建一个集。",
+  parameters: {
+    type: "object",
+    properties: {
+      mode: { type: "string", description: "sync（同步）或 async（异步）" },
+      itemIds: {
+        type: "array",
+        description: "要改的条目 id（来自 langfuse_list_dataset_items）",
+        items: { type: "string" },
+      },
+      datasetId: { type: "string", description: "或者：整个数据集的条目一起改" },
+    },
+    required: ["mode"],
+  },
+  requiresApproval: false,
+  execute: async (args) => {
+    const { mode, itemIds, datasetId } = args as {
+      mode?: string;
+      itemIds?: unknown;
+      datasetId?: string;
+    };
+    if (mode !== "sync" && mode !== "async") {
+      return { success: false, output: "", error: "mode 必须是 sync 或 async" };
+    }
+    const hasIds = Array.isArray(itemIds) && itemIds.length > 0;
+    if (!hasIds && !datasetId) {
+      return { success: false, output: "", error: "要么给 itemIds（指定条目），要么给 datasetId（整个数据集）" };
+    }
+    return { success: true, output: await callOp("set_item_mode", args as Record<string, unknown>) };
   },
 };
 
@@ -658,6 +769,9 @@ export const langfuseTools: ToolDef[] = [
   langfuseListDatasetsTool,
   langfuseCreateDatasetTool,
   langfuseAddDatasetItemsTool,
+  // 条目级的记忆模式（同步 / 异步）：列条目、批量改模式
+  langfuseListDatasetItemsTool,
+  langfuseSetItemModeTool,
   langfuseListEvaluatorsTool,
   langfuseCreateEvaluatorTool,
   langfuseListTasksTool,
@@ -665,6 +779,7 @@ export const langfuseTools: ToolDef[] = [
   langfuseRunTaskTool,
   langfuseListSessionsTool,
   langfuseGetTraceTool,
+  langfuseGetObservationTool,
   langfuseBackfillSessionTool,
   langfuseRunEvalTool,
   langfuseScoreSummaryTool,

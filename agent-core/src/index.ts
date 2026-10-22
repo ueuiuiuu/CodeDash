@@ -254,23 +254,40 @@ server.on("mcp/admin/enabled", async () => {
 
 // session/create — 创建新会话
 server.on("session/create", async (params) => {
-  const p = params as { workspaceRoot?: string; compressionMode?: "async" | "sync" | "manual" } | null;
-  const session = agent.createNewSession(p?.workspaceRoot, p?.compressionMode);
+  const p = params as {
+    workspaceRoot?: string;
+    compressionMode?: "async" | "sync" | "manual";
+    /** chat=用户对话（默认），eval=评测跑批创建的会话 */
+    origin?: "chat" | "eval";
+  } | null;
+  const session = agent.createNewSession(p?.workspaceRoot, p?.compressionMode, p?.origin);
   return {
     sessionId: session.id,
     state: session.state,
     workspaceRoot: session.workspaceRoot,
     compressionMode: session.compressionMode,
+    origin: session.origin,
     createdAt: session.createdAt,
   };
 });
 
 // session/list — 列出会话，可选按 workspaceRoot 过滤
 server.on("session/list", async (params) => {
-  const p = params as { workspaceRoot?: string } | null;
+  const p = params as { workspaceRoot?: string; includeEval?: boolean } | null;
   let sessions = agent.listSessions();
   if (p?.workspaceRoot) {
     sessions = sessions.filter((s) => s.workspaceRoot === p.workspaceRoot);
+  }
+  /**
+   * 默认只列用户自己的对话。
+   *
+   * 评测跑批创建的会话（origin=eval）是"某次跑批的产物"，不属于用户的会话历史；
+   * 和用户自己的对话混在同一个列表里，用户既分不清哪条是自己聊的，也没法对
+   * "我的会话"做整体操作。它们应当到 Langfuse 控制台的追踪 / 会话集里看。
+   * 确实需要全部时显式传 includeEval: true。
+   */
+  if (p?.includeEval !== true) {
+    sessions = sessions.filter((s) => s.origin !== "eval");
   }
   return { sessions };
 });

@@ -1857,6 +1857,16 @@ function registerLangfuseIpc(): void {
       langfuseRepo.updateDatasetItem(db, id, patch),
   );
   handle("langfuse:datasetItems:delete", (db, id: string) => langfuseRepo.deleteDatasetItem(db, id));
+  /**
+   * 批量设置条目的记忆模式（同步 / 异步）。
+   *
+   * 单行下拉和批量操作共用这一个入口：单行传一个 id，批量传选中的多个 id。
+   * 之所以放在"跑会话集之前"而不是之后：模式决定的是这条用例**怎么跑**，
+   * 已经跑出来的会话再改模式不会回滚重跑，只影响下一次从数据集建集。
+   */
+  handle("langfuse:datasetItems:setCompressionMode", (db, ids: string[], mode: string) => ({
+    updated: langfuseRepo.setDatasetItemsCompressionMode(db, ids, mode),
+  }));
 
   // --- 评测器 ---
   handle("langfuse:evaluators:list", (db) => langfuseRepo.listEvaluatorsWithLatest(db));
@@ -2532,6 +2542,8 @@ function registerLangfuseIpc(): void {
      * 没有预设轮次时退化成"单条提示词"，与以前的行为一致。
      */
     const runConfig = langfuseRepo.json.parse<Record<string, unknown>>(run.config_json, {}) ?? {};
+    /** 这条用例用哪种记忆模式跑。老记录里没有这个字段，按异步处理（与 agent-core 默认一致） */
+    const compressionMode = langfuseRepo.normalizeCompressionMode(runConfig.compressionMode);
     const presetTurns = Array.isArray(runConfig.presetTurns)
       ? (runConfig.presetTurns as unknown[]).map((t) => String(t ?? "")).filter((t) => t.trim())
       : [];
@@ -2553,6 +2565,9 @@ function registerLangfuseIpc(): void {
       // 记下这次的执行参数，便于事后解释"为什么跑了这么多轮"
       config: {
         ...runConfig,
+        // 显式写回实际生效的记忆模式：老记录没有这个字段时，这里会补上默认值，
+        // 事后翻这条记录就能看到它到底是按同步还是异步跑的。
+        compressionMode,
         progress: [],
         presetTurns: effectivePresets,
         // 记下这次跑的时候生效的"渠道"参数，便于事后解释"为什么它的表现和别组不一样"
@@ -2573,7 +2588,15 @@ function registerLangfuseIpc(): void {
     const iterations: Array<{ message: string; output: string }> = [];
 
     try {
-      const created = (await bridge.request("session/create", { workspaceRoot })) as { sessionId?: string };
+      const created = (await bridge.request("session/create", {
+        workspaceRoot,
+        // 记忆模式是会话级属性，只能在建会话时定：同步模式走阻塞式全文压缩，
+        // 异步模式走分层注入 + 后台压缩，两者的消息装配方式不同。
+        compressionMode,
+        // 标记为评测跑批产生的会话：它不会出现在用户自己的会话列表里，
+        // 只属于这次跑批，应该在 Langfuse 控制台的追踪 / 会话集里看。
+        origin: "eval",
+      })) as { sessionId?: string };
       sessionId = created?.sessionId ?? null;
       if (sessionId) langfuseRepo.updateRun(db, runId, { sessionId });
       notifyRunChanged(runId);
@@ -2949,6 +2972,42 @@ function registerLangfuseIpc(): void {
     return s.length <= max ? s : s.slice(0, max) + "…";
   };
 
+  /**
+   * 把一条 GENERATION 观测的 input 渲染成「模型这几条消息分别是什么」。
+   *
+   * input 的形状来自 agent-core 的 compactMessages：{ messages: [{role, content, ...}], ... }。
+   * 这是回答「分层记忆到底注入了什么」的唯一入口 —— 冷/热摘要、召回结果、
+   * 时间线都在 role=system 的那几条里。
+   */
+  const renderModelInput = (
+    obs: { id: string; input: string | null },
+    perMessage = 400,
+  ): string[] => {
+    const parsed = langfuseRepo.json.parse<any>(obs.input, null);
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.messages)) {
+      return [`模型输入（observation=${obs.id}）：${jsonBrief(obs.input, 600)}`];
+    }
+    const out: string[] = [
+      `模型实际收到的消息（observation=${obs.id}）：共 ${parsed.messageCount ?? parsed.messages.length} 条` +
+        `，其中 system ${parsed.systemCount ?? "?"} 条` +
+        (parsed.omittedNonSystem
+          ? `；追踪未留存的较早非 system 消息 ${parsed.omittedNonSystem} 条`
+          : "") +
+        `，下面按顺序列出留存的 ${parsed.messages.length} 条`,
+    ];
+    parsed.messages.forEach((m: any, i: number) => {
+      const content = typeof m.content === "string" ? m.content : JSON.stringify(m.content);
+      const body = content.length <= perMessage ? content : content.slice(0, perMessage) + "…";
+      const calls =
+        Array.isArray(m.tool_calls) && m.tool_calls.length > 0
+          ? `（tool_calls: ${m.tool_calls.map((c: any) => c?.name).filter(Boolean).join(", ")}）`
+          : "";
+      out.push(`  [${i + 1}] role=${m.role}${calls}\n    ${body.replace(/\n/g, "\n    ")}`);
+    });
+    out.push(`（完整原文用 langfuse_get_observation，observationId=${obs.id}）`);
+    return out;
+  };
+
   const agentOps: Record<string, (db: LangfuseDb, params: any) => Promise<string> | string> = {
     overview: (db) => {
       const datasets = langfuseRepo.listDatasets(db);
@@ -3005,9 +3064,66 @@ function registerLangfuseIpc(): void {
       });
       const created = langfuseRepo.createManyDatasetItems(db, String(p.datasetId), items);
       const ds = langfuseRepo.getDataset(db, String(p.datasetId));
+      // 顺手报一下模式分布：助手刚建的这批里如果有同步模式，
+      // 用户接下来问"为什么慢"时就有据可依。
+      const syncCount = created.filter((it) => it.compression_mode === "sync").length;
+      const modeNote =
+        syncCount > 0
+          ? `其中 ${syncCount} 条用同步记忆模式（阻塞式全文压缩），其余 ${created.length - syncCount} 条用异步。`
+          : `全部使用异步记忆模式（分层注入 + 后台压缩）。`;
       return `已往「${ds?.name ?? p.datasetId}」添加 ${created.length} 条条目，现在共 ${(
         langfuseRepo.listDatasets(db).find((d) => d.id === p.datasetId) as any
-      )?.item_count ?? "?"} 条。这些条目会被跑成会话（一条 = 一次会话，input 里的多轮会按顺序发给 Agent）。`;
+      )?.item_count ?? "?"} 条。${modeNote}这些条目会被跑成会话（一条 = 一次会话，input 里的多轮会按顺序发给 Agent）。`;
+    },
+
+    list_dataset_items: (db, p) => {
+      // 支持 id 或名字定位数据集，与 create_session_set 的用法保持一致
+      const wantedId = String(p.datasetId ?? "").trim();
+      const wantedName = String(p.datasetName ?? "").trim();
+      const ds = wantedId
+        ? langfuseRepo.getDataset(db, wantedId)
+        : langfuseRepo.listDatasets(db).find((d) => d.name.includes(wantedName));
+      if (!ds) throw new Error(`找不到数据集：${wantedId || wantedName || "（未指定）"}`);
+
+      const limit = Math.min(Math.max(Number(p.limit) || 50, 1), 200);
+      const items = langfuseRepo.listDatasetItems(db, { datasetId: ds.id, limit });
+      if (items.length === 0) return `数据集「${ds.name}」里还没有条目。`;
+
+      const modeName = (m: string) => (m === "sync" ? "同步" : m === "manual" ? "手动" : "异步");
+      return [
+        `数据集「${ds.name}」的条目（最多列 ${limit} 条，共 ${items.length} 条）：`,
+        ...items.map((it, i) => {
+          const turns = langfuseRepo.itemInputTurns(it.input);
+          const first = (turns[0] ?? "").replace(/\s+/g, " ").slice(0, 80);
+          return (
+            `- #${i + 1} id=${it.id} [${it.status}] 记忆模式=${modeName(it.compression_mode)} 轮数=${turns.length}` +
+            `\n    第一轮：${first || "（空）"}`
+          );
+        }),
+      ].join("\n");
+    },
+
+    set_item_mode: (db, p) => {
+      const mode = langfuseRepo.normalizeCompressionMode(p.mode);
+      const explicitIds = Array.isArray(p.itemIds) ? p.itemIds.map(String).filter(Boolean) : [];
+      // 两种改法：给 itemIds 精确改，或给 datasetId 整集改。
+      // 整集改是助手最常用的形态（"这批长会话都用同步跑"），省掉先列一遍 id。
+      const datasetId = String(p.datasetId ?? "").trim();
+      const targetIds =
+        explicitIds.length > 0
+          ? explicitIds
+          : datasetId
+            ? langfuseRepo.listDatasetItems(db, { datasetId, limit: 5000 }).map((it) => it.id)
+            : [];
+      if (targetIds.length === 0) {
+        throw new Error("要么给 itemIds（指定条目），要么给 datasetId（整个数据集）");
+      }
+      const changed = langfuseRepo.setDatasetItemsCompressionMode(db, targetIds, mode);
+      const label = mode === "sync" ? "同步" : mode === "manual" ? "手动" : "异步";
+      return (
+        `已把 ${changed} 条条目的记忆模式设为「${label}」。` +
+        `注意：这只影响**下一次**从数据集建会话集时新建的会话；已经跑过的会话不会因此改变。`
+      );
     },
 
     list_evaluators: (db) => {
@@ -3165,6 +3281,12 @@ function registerLangfuseIpc(): void {
       const sessionId = String(p.sessionId);
       const maxTurns = Number(p.maxTurns ?? 5);
       const includeIO = p.includeIO !== false;
+      /**
+       * 是否内联「模型实际收到的 messages」。默认关：
+       * 一轮里可能有多次模型调用、几十条消息，全展开会淹没结论。
+       * 打开时只展开本轮**最后一次**调用（上下文是递进的，最后一次最完整）。
+       */
+      const includeModelInput = p.includeModelInput === true;
       const traces = langfuseRepo.listTraces(db, { sessionId, limit: 200 });
       if (traces.length === 0) {
         return `会话 ${sessionId} 没有追踪数据。可以用 backfill_session 从会话记录重建。`;
@@ -3219,9 +3341,77 @@ function registerLangfuseIpc(): void {
               .join("，")}`,
           );
         }
+        // 观测清单（带 id）：助手要下钻「某次模型调用到底看到了什么」，
+        // 得先拿到 observationId。以前这里只报 "GENERATION×3" 这种计数，
+        // 助手根本无从引用具体的那一条。
+        lines.push("观测清单：");
+        for (const o of obs) {
+          const dur = o.end_time ? `${((o.end_time - o.start_time) / 1000).toFixed(1)}s` : "进行中";
+          const usage = o.total_usage ? ` tok=${o.input_usage ?? 0}/${o.output_usage ?? 0}` : "";
+          lines.push(
+            `  - [${o.type}] ${o.name ?? "（无名称）"} id=${o.id} ${dur}${usage}` +
+              `${o.level === "ERROR" ? " 失败" : ""}`,
+          );
+        }
+
+        // 内联模型输入：只取最后一次调用 —— 同一轮里前几次的上下文是它的子集，
+        // 全部展开只会让输出翻几倍而信息不增加。
+        if (includeModelInput) {
+          const gens = obs.filter((o) => o.type === "GENERATION");
+          const lastGen = gens[gens.length - 1];
+          lines.push("");
+          if (lastGen) {
+            lines.push(...renderModelInput(lastGen));
+          } else {
+            lines.push("（本轮没有模型调用，没有可展开的 messages）");
+          }
+        }
+
         return lines.join("\n");
       });
       return clip(`会话 ${sessionId} 共 ${traces.length} 轮，以下是最近 ${picked.length} 轮：\n\n${blocks.join("\n\n")}`);
+    },
+
+    /**
+     * 取单个观测的完整输入/输出 JSON。
+     *
+     * 这是「原文」入口：get_trace 为了省 token 只给摘要与结构，
+     * 这里才把 compactMessages 存下来的 messages 原样吐出来。
+     * 典型用法：看某一轮注入的 system 摘要到底写了什么。
+     */
+    get_observation: (db, p) => {
+      const id = String(p.observationId ?? "").trim();
+      if (!id) throw new Error("observationId 必填");
+      const o = langfuseRepo.getObservation(db, id);
+      if (!o) throw new Error(`找不到观测 ${id}`);
+
+      const pretty = (raw: string | null, max: number): string => {
+        const v = langfuseRepo.json.parse<unknown>(raw, null);
+        if (v === null || v === undefined) return "（空）";
+        const s = typeof v === "string" ? v : JSON.stringify(v, null, 2);
+        return clip(s, max);
+      };
+
+      const head = [
+        `观测 ${o.id}`,
+        `类型=${o.type} 名称=${o.name ?? "（无）"} 级别=${o.level}`,
+        `耗时=${o.end_time ? `${((o.end_time - o.start_time) / 1000).toFixed(2)}s` : "进行中"}` +
+          (o.total_usage
+            ? ` token=${o.input_usage ?? 0}/${o.output_usage ?? 0}（共 ${o.total_usage}）`
+            : ""),
+      ];
+      if (o.model) head.push(`模型=${o.model}`);
+      if (o.status_message) head.push(`状态信息：${o.status_message}`);
+
+      return [
+        ...head,
+        "",
+        "--- 输入（完整） ---",
+        pretty(o.input, 20000),
+        "",
+        "--- 输出（完整） ---",
+        pretty(o.output, 8000),
+      ].join("\n");
     },
 
     backfill_session: async (db, p) => {
@@ -3604,12 +3794,20 @@ function registerLangfuseIpc(): void {
         ? payload.allowedTools.map(String)
         : null;
 
+    // 记下这一集里同步 / 异步各占多少条：事后看结果时，"为什么这组延迟偏高"
+    // 第一眼就能从会话集配置里读出来，不必逐条翻用例。
+    const compressionModes = wanted.reduce<Record<string, number>>((acc, it) => {
+      const mode = langfuseRepo.normalizeCompressionMode(it.compression_mode);
+      acc[mode] = (acc[mode] ?? 0) + 1;
+      return acc;
+    }, {});
+
     const set = langfuseRepo.createSessionSet(db, {
       name,
       description: payload?.description ?? null,
       datasetId,
       workspaceRoot,
-      config: { autoContinue, itemCount: wanted.length, allowedTools },
+      config: { autoContinue, itemCount: wanted.length, allowedTools, compressionModes },
     });
 
     const skipped: Array<{ itemId: string; reason: string }> = [];
@@ -3631,7 +3829,15 @@ function registerLangfuseIpc(): void {
         // 执行时按顺序发；这样"这次会话要发几轮"一眼能看到
         prompt: turns[0],
         status: "PENDING",
-        config: { autoContinue, fromDatasetItem: item.id, presetTurns: turns, allowedTools },
+        config: {
+          autoContinue,
+          fromDatasetItem: item.id,
+          presetTurns: turns,
+          allowedTools,
+          // 记忆模式跟着条目走：同一个数据集里可以混着跑同步与异步用例，
+          // 执行时 runCaseQueue 从这份 config 里取出来传给 session/create。
+          compressionMode: langfuseRepo.normalizeCompressionMode(item.compression_mode),
+        },
       });
       created++;
     }

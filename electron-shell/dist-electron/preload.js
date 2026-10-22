@@ -186,6 +186,7 @@ const api = {
   langfuseDatasetItemsCreateMany: (datasetId, items) => electron.ipcRenderer.invoke("langfuse:datasetItems:createMany", datasetId, items),
   langfuseDatasetItemsUpdate: (id, patch) => electron.ipcRenderer.invoke("langfuse:datasetItems:update", id, patch),
   langfuseDatasetItemsDelete: (id) => electron.ipcRenderer.invoke("langfuse:datasetItems:delete", id),
+  langfuseDatasetItemsSetCompressionMode: (ids, mode) => electron.ipcRenderer.invoke("langfuse:datasetItems:setCompressionMode", ids, mode),
   // 评测器
   langfuseEvaluatorsList: () => electron.ipcRenderer.invoke("langfuse:evaluators:list"),
   langfuseEvaluatorsGet: (id) => electron.ipcRenderer.invoke("langfuse:evaluators:get", id),
