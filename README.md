@@ -192,7 +192,7 @@ xattr -dr com.apple.quarantine /Applications/CodeDash.app
 仓库是两个独立子项目，**没有根 `package.json`**，需要分别安装依赖。
 
 ```bash
-git clone git@github.com:ueuiuiuu/UDash.git
+git clone https://github.com/ueuiuiuu/CodeDash.git
 cd UDash
 
 # 1) 引擎依赖
@@ -394,7 +394,7 @@ v0.3.0 的能力（当前源码已具备、安装包待发布）：
 Apache-2.0 本身已经要求保留版权与许可声明，这是法律层面的署名义务。在此之外，也希望你在二次分发时（不强制，但很欢迎）在 README 保留一行：
 
 ```text
-Based on CodeDash (https://github.com/ueuiuiuu/UDash) by ueuiuiuu
+Based on CodeDash (https://github.com/ueuiuiuu/CodeDash) by ueuiuiuu
 ```
 
 ### 第三方组件
