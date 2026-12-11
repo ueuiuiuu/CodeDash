@@ -193,7 +193,7 @@ xattr -dr com.apple.quarantine /Applications/CodeDash.app
 
 ```bash
 git clone https://github.com/ueuiuiuu/CodeDash.git
-cd UDash
+cd CodeDash
 
 # 1) 引擎依赖
 cd agent-core && npm install && cd ..
@@ -282,7 +282,7 @@ npx tsx src/cli.ts --base-url https://api.deepseek.com/v1 --api-key sk-xxx --mod
 ## 目录结构
 
 ```text
-UDash/
+CodeDash/
 ├─ agent-core/                  # 引擎（无界面，可独立复用）
 │  ├─ src/
 │  │  ├─ orchestrator/          # main-agent · indexer-agent · recall · task-detector
