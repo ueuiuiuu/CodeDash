@@ -59,9 +59,10 @@ CodeDash（仓库代号 **UDash**）是一款运行在 Windows / macOS 上的 **
 
 只要一句话交代目标，它自己规划步骤、改文件、跑命令、自我校验，然后把结果交回来。
 
-- **前端**：Electron 32 + React 18 + TypeScript + Vite 5，内置 Monaco 编辑器与 Xterm 终端。
+- **桌面壳**：Electron 32 + React 18 + TypeScript + Vite 5，内置 Monaco 编辑器与 Xterm 终端。
+- **命令行宿主**：`agent-core/src/cli.ts`，readline 终端交互，同样驱动这台引擎，不需要 Electron。
 - **引擎**：`agent-core`，零 Agent 框架依赖的 TypeScript 实现，`think → act → stream` 主循环。
-- **通信**：JSON-RPC 2.0 over stdio，没有本地端口，不暴露网络面。
+- **通信**：桌面壳走 JSON-RPC 2.0 over stdio，没有本地端口，不暴露网络面。
 
 ## 核心特性
 
@@ -71,7 +72,7 @@ CodeDash（仓库代号 **UDash**）是一款运行在 Windows / macOS 上的 **
 | 🔍 **深度代码理解** | tree-sitter 解析 + `bge-small-zh` 语义嵌入，BM25 与向量双层召回，索引可完全离线；支持增量 diff 更新。 |
 | 🌐 **浏览器自动化** | 内置 Chromium 控制器，导航、点击、输入、滚动、截图、上传等 12 项操作，AI 像人一样用网页。 |
 | 🖱️ **计算机控制** | 基于 `@nut-tree/nut-js` 驱动鼠标、键盘与屏幕，桌面操作也归 Agent 管。 |
-| 🧱 **双进程架构** | Electron 前端与 Agent 后端隔离，一方崩溃不影响另一方；引擎可单独升级、单独调试、被别的客户端复用。 |
+| 🧱 **宿主可替换** | 引擎与界面分离，一方崩溃不影响另一方；已内置桌面壳与 CLI 两个宿主，共用同一套编排与工具。 |
 | 🧩 **三层记忆** | 任务摘要 + 轮次向量索引 + RRF 融合召回，长会话不丢上下文；上下文按热/温/冷分层压缩。 |
 | ⏰ **自动化调度** | 一次性、每日、每周、自定义间隔四种触发，定时执行 AI 任务。 |
 | 🎙️ **离线语音** | 集成 Vosk 引擎，语音转文字在本机完成，不上传云端。 |
@@ -82,19 +83,20 @@ CodeDash（仓库代号 **UDash**）是一款运行在 Windows / macOS 上的 **
 
 ## 双进程架构
 
-界面是界面，引擎是引擎。两者只通过一条 JSON-RPC 2.0 管道说话。
+界面是界面，引擎是引擎。桌面壳只通过一条 JSON-RPC 2.0 管道说话；命令行版是同一台引擎的另一个宿主，连管道都省了。
 
 ```mermaid
 flowchart LR
-    subgraph UI["Electron Shell (前端进程)"]
-        A["React + Vite<br/>Monaco / Xterm / 浏览器面板"]
+    subgraph HOSTS["宿主层（可替换 · 已内置两个）"]
+        A["Electron Shell（桌面）<br/>React 18 · Vite 5<br/>Monaco / Xterm / 浏览器面板"]
+        G["CLI Agent（终端）<br/>readline 交互<br/>cli.ts + cli/local-host.ts"]
     end
 
-    subgraph PIPE["JSON-RPC 2.0 over stdio"]
-        B["请求 / 流式事件<br/>无本地端口 · 无网络面"]
+    subgraph PIPE["桌面壳的传输层"]
+        B["JSON-RPC 2.0 over stdio<br/>请求 / 流式事件<br/>无本地端口 · 无网络面"]
     end
 
-    subgraph CORE["agent-core (引擎进程)"]
+    subgraph CORE["agent-core（引擎进程）"]
         C["think → act → stream 主循环"]
         D["工具层<br/>文件 / Shell / 浏览器 / 计算机 / 联网 / 子 Agent"]
         E["上下文与记忆<br/>摘要 + 向量索引 + RRF 召回"]
@@ -103,24 +105,29 @@ flowchart LR
 
     A <--> B
     B <--> C
+    G -->|"进程内宿主，不经 stdio"| C
     C --> D
     C --> E
     C --> F
 ```
 
 ```text
-┌──────────────────────────────┐   JSON-RPC 2.0   ┌──────────────────────────────┐
-│  Electron Shell（前端进程）   │◄──── over ────►│  agent-core（引擎进程）       │
-│  React 18 · Vite 5 · Monaco  │      stdio      │  tools · memory · workflow    │
-│  Xterm · 浏览器面板 · 学习模式 │                 │  plan · chain · langfuse      │
-└──────────────────────────────┘                 └──────────────────────────────┘
+  Electron Shell  --JSON-RPC 2.0 over stdio-->  agent-core
+  CLI Agent       --readline / in-process---->  agent-core
+
+  agent-core = tools · memory · context · plan · chain · workflow · langfuse
 ```
+
+两者是同一台引擎的两个宿主：
+
+- **Electron Shell** 把界面进程与引擎进程拆开，靠 JSON-RPC 2.0 over stdio 通信。
+- **CLI Agent** 只替换了两处 —— 传输层换成 `readline` 终端，宿主层换成 `cli/local-host.ts` 里的 Node 实现；编排、工具、记忆、上下文压缩全部复用。
 
 好处很直接：
 
-- **崩溃隔离**：引擎挂了界面还能报错，界面崩了引擎的会话不丢。
-- **可替换前端**：同一套 `agent-core` 已经带了一个命令行版（`agent-core/src/cli.ts`）。
-- **无端口**：不监听 TCP，天然少一层被扫的风险。
+- **崩溃隔离**：引擎挂了桌面界面还能报错，界面崩了引擎的会话不丢。
+- **宿主可替换**：同一套 `agent-core` 已带两个宿主（Electron 与 CLI），引擎可单独升级、单独调试，也能接别的客户端。
+- **无端口**：桌面壳不监听 TCP，天然少一层被扫的风险；CLI 连管道都不用。
 
 ## 三种工作模式
 
@@ -285,8 +292,9 @@ UDash/
 │  │  ├─ automation/            # 定时任务调度
 │  │  ├─ langfuse/              # 追踪 / 数据集 / 评测
 │  │  ├─ llm/  deepseek/        # 模型客户端与厂商适配
-│  │  ├─ index.ts               # stdio 引擎入口
-│  │  └─ cli.ts                 # 命令行版入口
+│  │  ├─ index.ts               # stdio 引擎入口（桌面壳用）
+│  │  ├─ cli.ts                 # 命令行版入口
+│  │  └─ cli/local-host.ts      # CLI 宿主实现（替代 Electron 主进程）
 │  ├─ mcp/demo-server.cjs       # 随包 MCP 示例
 │  └─ test/                     # node:test 单测
 ├─ electron-shell/              # 桌面壳（Electron + React）
