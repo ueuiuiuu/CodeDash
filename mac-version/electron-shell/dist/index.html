@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CodeDash</title>
+    <link rel="icon" type="image/svg+xml" href="./icon-codedash.svg" />
+    <script>
+      // 在 CSS 加载前同步设置 data-theme，避免 FOUC
+      (function() {
+        var theme = localStorage.getItem("udash_theme") || "dark";
+        document.documentElement.setAttribute("data-theme", theme);
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/index-Cjp4iVsN.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-9KUloC4W.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>

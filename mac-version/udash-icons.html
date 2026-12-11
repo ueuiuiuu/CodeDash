@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UDash 图标方案</title>
+<style>
+  body { background: #1a1a2e; color: #eee; font-family: system-ui; display: flex; flex-direction: column; align-items: center; padding: 40px; }
+  h1 { margin-bottom: 10px; font-size: 20px; color: #888; }
+  p { margin-bottom: 30px; color: #666; font-size: 14px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 40px; justify-content: center; max-width: 1000px; }
+  .card { background: #16213e; border-radius: 16px; padding: 24px; text-align: center; width: 180px; }
+  .card svg { display: block; margin: 0 auto 12px; }
+  .card .name { font-size: 13px; color: #aaa; margin-bottom: 4px; }
+  .card .desc { font-size: 11px; color: #666; }
+  .card.selected { outline: 2px solid #4fc3f7; }
+</style>
+</head>
+<body>
+<h1>UDash &mdash; 图标设计</h1>
+<p>终端风格图标，上白条 + 下黑底 + &quot;cd&quot; 字样</p>
+<div class="grid">
+
+<div class="card">
+  <svg width="128" height="128" viewBox="0 0 128 128">
+    <rect x="0" y="0" width="128" height="24" rx="4" fill="#e0e0e0"/>
+    <circle cx="14" cy="12" r="4" fill="#ff5f57"/>
+    <circle cx="28" cy="12" r="4" fill="#ffbd2e"/>
+    <circle cx="42" cy="12" r="4" fill="#28c840"/>
+    <rect x="0" y="24" width="128" height="104" fill="#0d1117"/>
+    <text x="64" y="80" font-family="'Courier New',monospace" font-size="42" font-weight="bold" fill="#4fc3f7" text-anchor="middle">cd</text>
+    <text x="64" y="105" font-family="'Courier New',monospace" font-size="12" fill="#8b949e" text-anchor="middle">CodeDash</text>
+  </svg>
+  <div class="name">方案 A &mdash; 经典终端</div>
+  <div class="desc">macOS 红绿灯 + 蓝绿色 cd</div>
+</div>
+
+<div class="card">
+  <svg width="128" height="128" viewBox="0 0 128 128">
+    <rect x="0" y="0" width="128" height="22" fill="#f0f0f0"/>
+    <rect x="0" y="22" width="128" height="106" fill="#0d1117"/>
+    <text x="64" y="78" font-family="'Consolas',monospace" font-size="44" font-weight="bold" fill="#00ff88" text-anchor="middle">cd</text>
+    <rect x="38" y="94" width="52" height="3" rx="1" fill="#00ff88" opacity="0.6"/>
+  </svg>
+  <div class="name">方案 B &mdash; 极简终端</div>
+  <div class="desc">绿色 cd + 下划线光标</div>
+</div>
+
+<div class="card selected">
+  <svg width="128" height="128" viewBox="0 0 128 128">
+    <clipPath id="roundClip">
+      <rect x="0" y="0" width="128" height="128" rx="16"/>
+    </clipPath>
+    <rect x="0" y="0" width="128" height="128" rx="16" fill="#0d1117"/>
+    <g clip-path="url(#roundClip)">
+      <rect x="0" y="0" width="48" height="28" fill="#f0f0f0"/>
+      <rect x="48" y="0" width="40" height="28" fill="#c0c0c0"/>
+      <rect x="88" y="0" width="40" height="28" fill="#808080"/>
+      <!-- 连接白条与黑体的斜角遮罩 -->
+      <rect x="0" y="20" width="128" height="8" fill="#0d1117"/>
+    </g>
+    <text x="64" y="82" font-family="'Courier New',monospace" font-size="44" font-weight="bold" fill="#e6edf3" text-anchor="middle">cd</text>
+    <rect x="38" y="102" width="52" height="4" rx="2" fill="#8b949e"/>
+  </svg>
+  <div class="name">方案 C &mdash; 渐变圆角终端</div>
+  <div class="desc">圆角 + 顶部白灰三分块 + 白色 cd + 长光标</div>
+</div>
+
+<div class="card">
+  <svg width="128" height="128" viewBox="0 0 128 128">
+    <rect x="0" y="0" width="128" height="128" rx="12" fill="#0d1117"/>
+    <rect x="0" y="0" width="128" height="20" rx="12" fill="#e0e0e0"/>
+    <rect x="0" y="10" width="128" height="10" fill="#e0e0e0"/>
+    <text x="64" y="80" font-family="'Menlo',monospace" font-size="48" font-weight="bold" fill="#58a6ff" text-anchor="middle">cd</text>
+  </svg>
+  <div class="name">方案 D &mdash; 扁平简约</div>
+  <div class="desc">蓝色 cd + 极简轮廓</div>
+</div>
+
+<div class="card">
+  <svg width="128" height="128" viewBox="0 0 128 128">
+    <rect x="0" y="0" width="128" height="24" rx="6" fill="#e0e0e0"/>
+    <circle cx="14" cy="12" r="4" fill="#ff5f57"/>
+    <circle cx="28" cy="12" r="4" fill="#ffbd2e"/>
+    <circle cx="42" cy="12" r="4" fill="#28c840"/>
+    <rect x="0" y="24" width="128" height="104" fill="#0d1117"/>
+    <text x="64" y="70" font-family="'Courier New',monospace" font-size="16" fill="#8b949e" text-anchor="middle">~/projects</text>
+    <text x="64" y="92" font-family="'Courier New',monospace" font-size="40" font-weight="bold" fill="#ff7b72" text-anchor="middle">cd</text>
+    <text x="64" y="110" font-family="'Courier New',monospace" font-size="12" fill="#8b949e" text-anchor="middle">CodeDash</text>
+  </svg>
+  <div class="name">方案 E &mdash; 彩色终端</div>
+  <div class="desc">路径 + 红色 cd + CodeDash</div>
+</div>
+
+<div class="card">
+  <svg width="128" height="128" viewBox="0 0 128 128">
+    <rect x="0" y="0" width="128" height="20" fill="#f0f0f0"/>
+    <rect x="0" y="20" width="128" height="108" fill="#0d1117"/>
+    <text x="18" y="58" font-family="'Consolas',monospace" font-size="14" fill="#8b949e">$ </text>
+    <text x="34" y="58" font-family="'Consolas',monospace" font-size="14" fill="#ff7b72">cd</text>
+    <text x="62" y="58" font-family="'Consolas',monospace" font-size="14" fill="#58a6ff">CodeDash</text>
+    <text x="18" y="80" font-family="'Consolas',monospace" font-size="14" fill="#8b949e">$ _</text>
+  </svg>
+  <div class="name">方案 F &mdash; 真实命令</div>
+  <div class="desc">$ cd CodeDash + 闪烁光标</div>
+</div>
+
+</div>
+<p style="margin-top:30px;font-size:12px;color:#555;">当前选中方案 C（渐变圆角终端），双击此 HTML 在浏览器打开查看</p>
+</body>
+</html>

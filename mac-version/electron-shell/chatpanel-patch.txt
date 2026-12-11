@@ -1,0 +1,36 @@
+﻿*** Begin Patch
+*** Update File: <project>\electron-shell\src\components\ChatPanel.tsx
+@@
+@@
+                      {planData && item.userIdx === planMsgIndexRef.current && (
+                        <div className="plan-bar plan-bar--minimal">
+                          <div className="plan-bar-left" onClick={handleOpenPlanFile} title="点击在编辑器中打开计划文件">
+                            <span className={`plan-bar-dot ${planData.status}`} />
+                            <span className="plan-bar-title">📋 {planData.title}</span>
+                            <span className={`plan-bar-status ${planData.status}`}>
+                              {planData.status === "draft" && "Draft"}
+                              {planData.status === "executing" && "Executing..."}
+                              {planData.status === "completed" && "✓ Done"}
+                              {planData.status === "failed" && "✗ Failed"}
+                            </span>
+                          </div>
+                          {planData.status === "draft" && !executingPlan && (
+                            <div className="plan-bar-right">
+                              <button
+                                className="plan-execute-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleExecutePlan();
+                                }}
+                                disabled={executingPlan}
+                              >
+                                <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" style={{marginRight: 4, verticalAlign: 'middle'}}>
+                                  <polygon points="5,3 19,12 5,21" />
+                                </svg>
+                                Start
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+*** End Patch
