@@ -9,7 +9,7 @@
 [![市场主页](https://img.shields.io/badge/%E5%B8%82%E5%9C%BA%E4%B8%BB%E9%A1%B5-ueuiuiuu.github.io-2563eb?style=flat-square)](https://ueuiuiuu.github.io/ueui/market/codedash/)
 [![文档](https://img.shields.io/badge/%E6%96%87%E6%A1%A3-docs-0ea5e9?style=flat-square)](https://ueuiuiuu.github.io/ueui/market/codedash/docs.html)
 [![更新日志](https://img.shields.io/badge/%E6%9B%B4%E6%96%B0%E6%97%A5%E5%BF%97-log-64748b?style=flat-square)](https://ueuiuiuu.github.io/ueui/market/codedash/log.html)
-[![Releases](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Releases-16a34a?style=flat-square)](https://github.com/ueuiuiuu/ueui/releases)
+[![Releases](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Releases-16a34a?style=flat-square)](https://github.com/ueuiuiuu/CodeDash/releases)
 [![平台](https://img.shields.io/badge/Windows%20%7C%20macOS-10%20%2F%2011%20%C2%B7%20Apple%20Silicon%20%2F%20Intel-111827?style=flat-square)](#下载安装)
 [![版本](https://img.shields.io/badge/%E4%BB%93%E5%BA%93%E7%89%88%E6%9C%AC-0.3.0-f59e0b?style=flat-square)](#版本与发布)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square)](LICENSE)
@@ -25,7 +25,7 @@
 > | 🏠 **市场主页 / 产品介绍 / 演示视频 / 下载入口** | **<https://ueuiuiuu.github.io/ueui/market/codedash/>** |
 > | 📘 功能与使用文档 | <https://ueuiuiuu.github.io/ueui/market/codedash/docs.html> |
 > | 🧾 更新日志 | <https://ueuiuiuu.github.io/ueui/market/codedash/log.html> |
-> | 📦 安装包 / 全部版本 | <https://github.com/ueuiuiuu/ueui/releases> |
+> | 📦 安装包 / 全部版本 | <https://github.com/ueuiuiuu/CodeDash/releases> |
 > | 🧩 集市 · 工具与扩展 | <https://ueuiuiuu.github.io/ueui/market/tools/> |
 > | 💬 演示视频（B 站） | [产品演示](https://www.bilibili.com/video/BV1tjJp6bEvZ) · [浏览器与桌面自动化](https://www.bilibili.com/video/BV1CP3m6NEM9) · [学习模式](https://www.bilibili.com/video/BV1NuH762E9k) |
 >
@@ -159,7 +159,7 @@ flowchart LR
 
 ## 下载安装
 
-> 安装包统一经 GitHub Releases 分发，市场主页的「下载」区块指向同一批文件。
+> 安装包经 GitHub Releases 分发：Windows 版在本仓库 Releases，macOS 版仍在旧仓库 Releases。
 
 **macOS**（Apple Silicon / Intel，**v0.2.1**）
 
@@ -174,10 +174,10 @@ flowchart LR
 xattr -dr com.apple.quarantine /Applications/CodeDash.app
 ```
 
-**Windows**（Windows 10 / 11，**v0.2.0**）
+**Windows**（Windows 10 / 11，**v0.3.0**）
 
-- [安装程序 .exe](https://github.com/ueuiuiuu/ueui/releases/download/v0.2.0/CodeDash.Setup.0.2.0.exe)
-- [全部版本与更新日志](https://github.com/ueuiuiuu/ueui/releases)
+- [安装程序 .exe](https://github.com/ueuiuiuu/CodeDash/releases/download/v0.3.0/CodeDash.Setup.0.3.0.exe)
+- [全部版本与更新日志](https://github.com/ueuiuiuu/CodeDash/releases)
 
 安装包未做代码签名，首次运行可能被 SmartScreen 拦截，选择「仍要运行」即可。安装过程可选安装目录。
 
@@ -367,11 +367,10 @@ macOS（尤其 Apple Silicon）上 Vosk 依赖的 `ffi-napi` 无预编译产物�
 | | 版本 | 说明 |
 | --- | --- | --- |
 | 仓库源码 | `0.3.0`（package.json） | `agent-core` 与 `electron-shell` 同步版本号 |
-| 待发布 | `0.3.0` | Langfuse 评测工作区 · 联网工具 · 思考强度 · 图片输入 · 命令行版 Agent |
+| Windows 发布版 | `0.3.0` | NSIS 安装程序，Langfuse 评测工作区 · 联网工具 · 思考强度 · 图片输入 · 命令行版 Agent |
 | macOS 发布版 | `0.2.1` | 修复版，Apple Silicon / Intel |
-| Windows 发布版 | `0.2.0` | NSIS 安装程序 |
 
-v0.3.0 的能力（当前源码已具备、安装包待发布）：
+v0.3.0 的能力（源码与 Windows 安装包均已发布）：
 
 - **Langfuse 评测工作区**：第五种项目类型，数据集 / 评测器 / 评测规则 / 任务队列 / 分数 / 追踪与观测全部落在本机一个 SQLite 文件，运行时不需要 Docker；含规则型与 LLM 型评测、提示词版本管理、用例级记忆模式。
 - **联网工具**：`web_search` 与 `web_read_page`，复用同一个 API Key，设置里有总开关。
@@ -407,7 +406,7 @@ Based on CodeDash (https://github.com/ueuiuiuu/CodeDash) by ueuiuiuu
 
 <div align="center">
 
-**[← 回到市场主页](https://ueuiuiuu.github.io/ueui/market/codedash/)** · **[下载 CodeDash](https://github.com/ueuiuiuu/ueui/releases)** · **[查看文档](https://ueuiuiuu.github.io/ueui/market/codedash/docs.html)**
+**[← 回到市场主页](https://ueuiuiuu.github.io/ueui/market/codedash/)** · **[下载 CodeDash](https://github.com/ueuiuiuu/CodeDash/releases)** · **[查看文档](https://ueuiuiuu.github.io/ueui/market/codedash/docs.html)**
 
 <sub>CodeDash — 把下一个需求，交给它跑一遍。</sub>
 
