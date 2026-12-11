@@ -11,7 +11,8 @@
 [![更新日志](https://img.shields.io/badge/%E6%9B%B4%E6%96%B0%E6%97%A5%E5%BF%97-log-64748b?style=flat-square)](https://ueuiuiuu.github.io/ueui/market/codedash/log.html)
 [![Releases](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD-Releases-16a34a?style=flat-square)](https://github.com/ueuiuiuu/ueui/releases)
 [![平台](https://img.shields.io/badge/Windows%20%7C%20macOS-10%20%2F%2011%20%C2%B7%20Apple%20Silicon%20%2F%20Intel-111827?style=flat-square)](#下载安装)
-[![版本](https://img.shields.io/badge/%E4%BB%93%E5%BA%93%E7%89%88%E6%9C%AC-0.2.0-f59e0b?style=flat-square)](#版本与发布)
+[![版本](https://img.shields.io/badge/%E4%BB%93%E5%BA%93%E7%89%88%E6%9C%AC-0.3.0-f59e0b?style=flat-square)](#版本与发布)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square)](LICENSE)
 
 </div>
 
@@ -47,7 +48,7 @@
 - [文档索引](#文档索引)
 - [常见问题](#常见问题)
 - [版本与发布](#版本与发布)
-- [致谢与许可](#致谢与许可)
+- [许可与署名](#许可与署名)
 
 ---
 
@@ -137,20 +138,24 @@ flowchart LR
 | **Agent** | 全权 | 方案已定，只等落地 | 改文件、跑命令、控浏览器，实时流式输出 |
 | **Chain** | 全权 + 队列 | 一次交代一串活儿 | Plan → Agent → Plan → Agent 自动循环直到队列清空 |
 
+> 这三种是**交互模式**，决定权限与一轮任务的推进方式。另有一组「工作流执行模式」（并行 / 串行 / Pipeline / Loop），那是 `workflow` 工具内部的编排方式，与这里不是同一层概念。
+
 ## 内置工具一览
 
 `agent-core/src/tools/builtins/` 下约 40 个工具，按域分组：
 
 | 分组 | 工具 |
 | --- | --- |
-| **文件与编辑** | `read_file` `write_file` `edit_file` `edit_line` `glob` `grep` |
-| **执行与检索** | `bash` `code_search`（tree-sitter + BM25/向量双层召回）`todo_write` `ask_user` |
+| **文件与编辑** | `ReadFile` `CreateFile` `EditFile` `EditLine` `Glob` `Grep` |
+| **执行与检索** | `Bash` `code_search`（tree-sitter + BM25/向量双层召回）`todo_write` `ask_user` |
 | **浏览器（12）** | `browser_navigate` `browser_click` `browser_click_text` `browser_type` `browser_press_key` `browser_scroll` `browser_hover` `browser_snapshot` `browser_screenshot` `browser_upload` `browser_wait` `browser_hide` |
 | **计算机（10）** | `computer_mouse_move` `computer_mouse_click` `computer_mouse_double_click` `computer_mouse_drag` `computer_mouse_scroll` `computer_keyboard_type` `computer_keyboard_press` `computer_get_screen_size` `computer_screenshot` `computer_wait` |
-| **联网** | `web_search` `web_fetch` `web_read_page` |
+| **联网** | `web_search` `web_read_page` `WebFetch` |
 | **协作与编排** | `subagent_explore`（子 Agent 探索）`workflow`（并行/串行/Pipeline/Loop） |
 | **记忆与观测** | `langfuse_*` `record_write` |
 | **学习模式** | `learn_artifact` `learn_bank_read` `learn_bank_write` |
+
+> 工具名与实现保持一致：文件 / 终端类为 PascalCase（`ReadFile`、`CreateFile`、`Bash`），检索、联网与业务类为 snake_case（`code_search`、`web_search`）。CLI 版只注册其中不依赖 Electron 的子集。
 
 ## 下载安装
 
@@ -361,8 +366,8 @@ macOS（尤其 Apple Silicon）上 Vosk 依赖的 `ffi-napi` 无预编译产物�
 
 | | 版本 | 说明 |
 | --- | --- | --- |
-| 仓库源码 | `0.2.0`（package.json） | `agent-core` 与 `electron-shell` 同步版本号；代码已包含 v0.3.0 内容 |
-| 开发版 | `0.3.0` · 未发布 | Langfuse 评测工作区 · 联网工具 · 思考强度 · 图片输入 · 命令行版 Agent |
+| 仓库源码 | `0.3.0`（package.json） | `agent-core` 与 `electron-shell` 同步版本号 |
+| 待发布 | `0.3.0` | Langfuse 评测工作区 · 联网工具 · 思考强度 · 图片输入 · 命令行版 Agent |
 | macOS 发布版 | `0.2.1` | 修复版，Apple Silicon / Intel |
 | Windows 发布版 | `0.2.0` | NSIS 安装程序 |
 
@@ -376,13 +381,27 @@ v0.3.0 的能力（当前源码已具备、安装包待发布）：
 
 完整变更（v0.1.0 → v0.3.0）见 [更新日志](https://ueuiuiuu.github.io/ueui/market/codedash/log.html)。
 
-## 致谢与许可
+## 许可与署名
+
+本项目以 **Apache License 2.0** 发布：全文见 [LICENSE](LICENSE)，第三方归属见 [NOTICE](NOTICE)。
+
+- **允许**：商用、修改、分发、私有化部署，也可以作为更大项目的一部分。
+- **要求**：保留 `LICENSE`、`NOTICE` 与源码中的版权声明；修改过的文件需标注「已修改」；分发时需一并保留 `NOTICE` 里的归属信息。
+- **不授予**：作者商标与项目名称的使用权（Apache-2.0 第 6 条），「合理且惯常地说明来源」除外。
+
+### 转载与 fork 署名
+
+Apache-2.0 本身已经要求保留版权与许可声明，这是法律层面的署名义务。在此之外，也希望你在二次分发时（不强制，但很欢迎）在 README 保留一行：
+
+```text
+Based on CodeDash (https://github.com/ueuiuiuu/UDash) by ueuiuiuu
+```
+
+### 第三方组件
 
 - 前端依赖 Electron、React、Vite、Monaco Editor、Xterm.js、Radix UI、Tailwind CSS 等开源项目。
 - 引擎依赖 tree-sitter、Xenova Transformers（`bge-small-zh`）、MiniSearch、node-pty、simple-git、nut.js、Vosk。
-- 感谢 [Langfuse](https://langfuse.com) 提供的可观测与评测能力参考实现。
-
-> 本仓库当前未附带 `LICENSE` 文件。开源免费使用；如需商用、分发或二次修改后对外发布，请先通过 [市场主页](https://ueuiuiuu.github.io/ueui/market/codedash/) 或邮箱 `ueuiuiuu@163.com` 与作者确认授权范围。
+- `electron-shell/src/langfuse/vendor/` 内的 Langfuse 前端代码来自 [langfuse/langfuse](https://github.com/langfuse/langfuse)，按 MIT Expat 使用（Copyright (c) 2023-2026 ClickHouse, Inc.）。上游 `ee/` 企业版目录**未包含**在本仓库，许可原文见 [vendor/LICENSE-Langfuse.txt](electron-shell/src/langfuse/vendor/LICENSE-Langfuse.txt)。
 
 ---
 

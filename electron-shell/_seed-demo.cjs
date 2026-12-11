@@ -179,7 +179,8 @@ dbm.upsertTraceWithObservations(
   {
     id: traceId,
     sessionId,
-    workspaceRoot: "<project>",
+    // 用当前目录而不是作者机器上的绝对路径：这是个可复现的示例脚本
+    workspaceRoot: process.cwd(),
     name: "抽取日期格式化公共模块",
     timestamp: t0,
     input: { text: "把 utils 里的日期格式化函数抽成公共模块" },
@@ -207,7 +208,7 @@ const existing = dbm.listRuns(db, { limit: 5 });
 if (!existing.some((r) => r.session_id === sessionId)) {
   const run = dbm.createRun(db, {
     kind: "SESSION",
-    workspaceRoot: "<project>",
+    workspaceRoot: process.cwd(),
     prompt: "把 utils 里的日期格式化函数抽成公共模块",
   });
   dbm.updateRun(db, run.id, { status: "COMPLETED", sessionId, startedAt: t0, endedAt: t0 + 9000 });

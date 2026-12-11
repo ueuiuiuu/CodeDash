@@ -1,7 +1,7 @@
 {
   "name": "udash-electron-shell",
-  "version": "0.2.0",
-  "description": "CodeDash Electron Shell — desktop IDE with Agent chat",
+  "version": "0.3.0",
+  "description": "CodeDash Electron Shell 鈥?desktop IDE with Agent chat",
   "private": true,
   "main": "dist-electron/main.js",
   "scripts": {

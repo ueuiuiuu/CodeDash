@@ -1111,7 +1111,7 @@ export default function SettingsPanel({ onClose, projectType }: { onClose: () =>
             <label className="settings-field">
               <span>{t("context.debugOutputDir")}</span>
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <input type="text" value={debugOutputDir} onChange={(e) => setDebugOutputDir(e.target.value)} placeholder="C:\Users\..." style={{ flex: 1 }} />
+                <input type="text" value={debugOutputDir} onChange={(e) => setDebugOutputDir(e.target.value)} placeholder="C:\path\to\output" style={{ flex: 1 }} />
                 <button type="button" onClick={async () => {
                   const result = await window.udash.openFolder?.();
                   if (result) setDebugOutputDir(result);

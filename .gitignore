@@ -11774,3 +11774,10 @@
 # Cloned reference repositories (nested git repos, each tracked by its own .git)
 /langfuse-js/
 /langfuse/
+
+# 本地运行产物 / 个人数据（不要提交）
+/agent-core/data.db
+/agent-core/test-sessions/
+*.log
+# 渲染层构建产物（由 vite build 生成；dist-electron 是运行时入口，仍然跟踪）
+/electron-shell/dist/
