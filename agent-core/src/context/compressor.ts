@@ -95,17 +95,37 @@ export function buildWarmCondensePrompt(task: Task, ratio: number): string {
   ].join("\n");
 }
 
-/** 构建全文压缩提示词（异步模式级联第 4 级 / 同步模式阻塞压缩） */
+/**
+ * 构建全文压缩提示词（异步模式级联第 4 级 / 同步模式阻塞压缩）
+ *
+ * previousSummary 是同步模式第二轮之后才会用到的：那时更早的历史已经被上一段摘要
+ * 覆盖、不再以原文出现在上下文里，所以要把旧摘要一并交给模型合并，否则新摘要会把
+ * 更早的信息整段丢掉。传了它，压缩的输入就只包含"旧摘要 + 上一段摘要之后的新对话"，
+ * 输入规模不会随会话长度无限增长。
+ */
 export function buildFullCondensePrompt(
   turns: Turn[],
   ratio: number,
   preserveLast: number,
+  previousSummary?: string,
 ): string {
   const toCompress = turns.slice(0, -preserveLast);
   const text = turnsToText(toCompress);
-  const targetLen = Math.max(200, Math.floor(text.length * ratio));
+  const targetLen = Math.max(
+    200,
+    Math.floor((text.length + (previousSummary?.length ?? 0)) * ratio),
+  );
   return [
     "你是一个对话上下文压缩器。请将以下 AI 编程助手的多轮对话历史压缩为高度凝练的摘要。",
+    ...(previousSummary
+      ? [
+          "",
+          "**已有的旧摘要**（覆盖比下面更早的对话）：",
+          previousSummary,
+          "",
+          "注意：旧摘要里的信息必须合并进新摘要，不要因为它在「更早」就丢掉。",
+        ]
+      : []),
     "",
     "压缩规则：",
     `1. 目标长度约 ${targetLen} 字符（原文约 ${text.length} 字符，压缩到 ${Math.round(ratio * 100)}%）。`,

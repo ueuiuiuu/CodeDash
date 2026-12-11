@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Fragment } from "react";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, Fragment, type ClipboardEvent } from "react";
 import { flushSync } from "react-dom";
 import {
   agent,
@@ -14,7 +14,7 @@ import {
   getModels,
   getActiveModel,
   setActiveModel,
-  applyModelConfig,
+  syncActiveModelConfig,
   type ModelConfig,
   type AgentMode,
   subscribeAsks,
@@ -52,6 +52,30 @@ type ChatMessage = {
    * 改成按 id 定位后，数组怎么裁剪都不会认错槽位。
    */
   turnId?: string;
+  /**
+   * 用户消息附带的图片（仅用于展示）。
+   *
+   * 发送时带 dataUrl 显示缩略图；从历史恢复时只能拿到 file_id，
+   * 没有 dataUrl 就退化成文件名芯片（Files API 不提供原图下载）。
+   */
+  images?: Array<{ name: string; dataUrl?: string; previewUrl?: string }>;
+};
+
+/** 待发送的图片附件：先占位（uploading），上传成功后补上 fileId */
+type ImageAttachment = {
+  /** 本地唯一 id，用于删除与回填结果 */
+  id: string;
+  path: string;
+  name: string;
+  size: number;
+  /** 主进程生成的 96px 缩略图 */
+  dataUrl: string;
+  /** 960px 预览图，点开灯箱时用 */
+  previewUrl: string;
+  /** Files API 返回的引用；上传成功前为空 */
+  fileId?: string;
+  uploading: boolean;
+  error?: string;
 };
 
 /** 生成一轮对话的唯一 id */
@@ -74,10 +98,17 @@ type Props = {
   onClearAutoSend?: () => void;
   browserFollow?: boolean;
   /**
-   * 初始对话模式。learn 项目传 "study"；其它项目不传，默认 "agent"。
-   * 只作为初始值，用户仍可在底部模式菜单里切换。
+   * 初始对话模式。learn 项目传 "study"；Langfuse 控制台助手传 "langfuse"；
+   * 其它项目不传，默认 "agent"。只作为初始值，用户仍可在底部模式菜单里切换
+   * （modeLock 为 true 时不可切换）。
    */
   defaultMode?: AgentMode;
+  /**
+   * 锁死模式：底部只显示当前模式，不给切菜单。
+   * 给 Langfuse 控制台的助手用 —— 它有专用的工具面与 system prompt，
+   * 切到 agent/plan 会让它变成另一个东西（详情见 store/agent.ts 的 AgentMode 注释）。
+   */
+  modeLock?: boolean;
 };
 
 // ---- 工具名称 → 标签 ----
@@ -90,11 +121,43 @@ const TOOL_LABEL_KEYS: Record<string, string> = {
   Glob: "chat.tool.Glob",
   Grep: "chat.tool.Grep",
   WebFetch: "chat.tool.WebFetch",
+  web_search: "chat.tool.web_search",
+  web_read_page: "chat.tool.web_read_page",
 };
 
 function toolLabel(name: string, t: ReturnType<typeof useT>): string {
   const key = TOOL_LABEL_KEYS[name];
   return key ? t(key) : name;
+}
+
+// ---- 思考强度（DeepSeek 思考模式）----
+
+type ThinkingEffort = "off" | "low" | "high" | "max";
+
+/** 下拉里的顺序：关闭 → 低 → 高 → 最高。官方 minimal/medium/xhigh 会映射到这三档，不重复列出 */
+const THINKING_EFFORTS: ThinkingEffort[] = ["off", "low", "high", "max"];
+
+/** 用户上次选择的档位；agent-core 重启后会回到默认值，靠这个把选择重新推过去 */
+const THINKING_STORAGE_KEY = "udash_thinking_effort";
+
+function loadThinkingEffort(): ThinkingEffort {
+  try {
+    const raw = localStorage.getItem(THINKING_STORAGE_KEY);
+    if (raw === "off" || raw === "low" || raw === "high" || raw === "max") return raw;
+  } catch {
+    /* localStorage 不可用时退回默认值 */
+  }
+  // 默认 high：与 DeepSeek 服务端默认值一致，升级后行为不变
+  return "high";
+}
+
+/** 读取一个 "1"/"0" 形式的 localStorage 开关；读不到或异常时按关闭处理 */
+function readBoolSetting(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
 }
 
 // ---- 模式元信息（下拉菜单与切换按钮共用） ----
@@ -104,7 +167,14 @@ const MODE_META: Record<AgentMode, { icon: string; label: string; desc: string }
   plan: { icon: "🧠", label: "Plan", desc: "Read-only planning" },
   chain: { icon: "🔗", label: "Chain", desc: "Sequential tasks" },
   study: { icon: "📚", label: "Study", desc: "Learn bank tutor" },
+  langfuse: { icon: "✦", label: "Console", desc: "Langfuse console assistant" },
 };
+/**
+ * 常规聊天能切换的模式。
+ *
+ * langfuse 刻意不在这个列表里：它只在 Langfuse 控制台的助手窗口使用，且被那个窗口锁死
+ * （见 modeLock）。放进菜单等于给用户一个「把 Agent 变成什么都干不了」的开关。
+ */
 const MODE_ORDER: AgentMode[] = ["agent", "plan", "chain", "study"];
 
 /** 从 tool arguments 中提取一句话描述 */
@@ -457,7 +527,7 @@ function trimMessages(msgs: ChatMessage[], maxMessagesMemory: number): ChatMessa
   return msgs.slice(msgs.length - maxMessagesMemory);
 }
 
-export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow, defaultMode }: Props) {
+export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSession, onRefreshTree, onOpenDiff, onBrowserNavigate, pendingInput, onClearPending, pendingFullMessage, onClearFullMessage, pendingAutoSend, onClearAutoSend, browserFollow, defaultMode, modeLock }: Props) {
   const t = useT();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   /**
@@ -662,6 +732,22 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const [models, setModels] = useState<ModelConfig[]>([]);
   const [activeModel, setActiveModelState] = useState<string>("");
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  /** 思考强度：DeepSeek 思考模式。默认 high，与官方默认一致 */
+  const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort>(loadThinkingEffort);
+  const [thinkingMenuOpen, setThinkingMenuOpen] = useState(false);
+  /** 待发送的图片附件（上传中 / 已上传 / 失败） */
+  const [attachments, setAttachments] = useState<ImageAttachment[]>([]);
+  const attachmentsRef = useRef<ImageAttachment[]>([]);
+  /** 点击图片后打开的灯箱内容（dataURL） */
+  const [previewImage, setPreviewImage] = useState<string | null>(null);
+  /** 外观：模式选择器只显示图标（简洁） */
+  const [compactModeSelect, setCompactModeSelect] = useState(
+    () => readBoolSetting("udash_chat_compact_mode"),
+  );
+  /** 外观：左右分栏气泡布局（用户靠右、助手靠左） */
+  const [bubbleLayout, setBubbleLayout] = useState(
+    () => readBoolSetting("udash_chat_bubble_layout"),
+  );
   const [ctxUsage, setCtxUsage] = useState<{ currentTokens: number; maxTokens: number } | null>(null);
   const todoAnchorIdx = useRef<number>(-1);
   const planMsgIndexRef = useRef<number>(-1);
@@ -678,6 +764,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   const jumpGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bottomModeRef = useRef<HTMLDivElement>(null);
   const modelDropdownRef = useRef<HTMLDivElement>(null);
+  const thinkingDropdownRef = useRef<HTMLDivElement>(null);
   const onRefreshTreeRef = useRef(onRefreshTree);
   const maxMessagesMemoryRef = useRef(maxMessagesMemory);
   const agentModeRef = useRef(agentMode);
@@ -709,14 +796,191 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     const m = getModels();
     setModels(m);
     const active = getActiveModel();
-    const selectedModel = active
-      ? m.find((mc) => mc.name === active)
-      : m.length > 0 ? m[0] : null;
+    // active 指向已改名/删除的模型时回退到第一个：
+    // 否则界面上没有模型、配置也永远推不上去（表现为"配了 key 却报未配置"）
+    const selectedModel = (active ? m.find((mc) => mc.name === active) : undefined) ?? m[0] ?? null;
     if (selectedModel) {
       setActiveModelState(selectedModel.name);
       if (active !== selectedModel.name) setActiveModel(selectedModel.name);
       // 启动时立即推送模型配置到后端，确保 agent-core 使用正确的 API 地址和 Key
-      applyModelConfig(selectedModel).catch(() => {});
+      syncActiveModelConfig().catch(() => {});
+    }
+  }, []);
+
+  // 启动时把上次选择的思考强度推给后端：agent-core 重启后会回到默认值，
+  // 这里补一次，保证界面上显示的档位和实际发出去的请求一致。
+  useEffect(() => {
+    agent.request("config/set", { reasoningEffort: thinkingEffort }).catch(() => {});
+    // 只在挂载时同步一次；之后的变更走 applyThinkingEffort
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /**
+   * 切换思考强度。
+   *
+   * 落三层：本组件状态（UI 立即响应）、localStorage（下次启动恢复）、
+   * agent-core 的 config（真正影响请求体）。后两层失败不影响聊天，
+   * 所以只吞掉错误不弹提示 —— 最常见的失败原因是 agent-core 尚未就绪。
+   */
+  const applyThinkingEffort = useCallback(async (level: ThinkingEffort) => {
+    setThinkingEffort(level);
+    setThinkingMenuOpen(false);
+    try {
+      localStorage.setItem(THINKING_STORAGE_KEY, level);
+    } catch {
+      /* 忽略：不影响本次会话 */
+    }
+    try {
+      await agent.request("config/set", { reasoningEffort: level });
+    } catch {
+      /* agent-core 未就绪时静默失败 */
+    }
+  }, []);
+
+  // 附件状态与 ref 同步：handleSend 是 useCallback，直接读 state 会拿到闭包里的旧值
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
+
+  // 外观开关：设置页改完立刻生效（与 toolOutputExpanded 同一套事件约定）
+  useEffect(() => {
+    const reread = () => {
+      setCompactModeSelect(readBoolSetting("udash_chat_compact_mode"));
+      setBubbleLayout(readBoolSetting("udash_chat_bubble_layout"));
+    };
+    window.addEventListener("udash-setting-change", reread);
+    return () => window.removeEventListener("udash-setting-change", reread);
+  }, []);
+
+  /**
+   * 选择图片并上传到 Files API。
+   *
+   * 分两步呈现：先插入"上传中"的占位项（带本地缩略图，用户立刻有反馈），
+   * 上传完成后再回填 file_id。失败的项保留在列表里并标红，而不是静默消失——
+   * 否则用户会以为图已经加上了。
+   */
+  /**
+   * 把一批"已经落到本地"的图片加入待发送列表并上传。
+   *
+   * 选图和粘贴走同一条路：两者最终都拿到本地路径，后续的上传 / 失败标记 / 删除
+   * 逻辑完全一致，没必要写两份。
+   */
+  const addImageFiles = useCallback(
+    async (
+      picked: Array<{ path: string; name: string; size: number; dataUrl: string; previewUrl: string }>,
+    ) => {
+      if (picked.length === 0) return;
+
+      const placeholders: ImageAttachment[] = picked.map((p) => ({
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        path: p.path,
+        name: p.name,
+        size: p.size,
+        dataUrl: p.dataUrl,
+        previewUrl: p.previewUrl,
+        uploading: true,
+      }));
+      setAttachments((prev) => [...prev, ...placeholders]);
+
+      try {
+        const res = (await agent.request("files/upload", {
+          paths: placeholders.map((p) => p.path),
+        })) as {
+          results?: Array<{ path: string; file?: { id: string }; error?: string }>;
+          error?: string;
+        };
+
+        // 服务端按入参顺序逐张回报，用下标对齐占位项（同名文件也不会串）
+        const byIndex = new Map<number, { id?: string; error?: string }>();
+        (res.results ?? []).forEach((r, i) => byIndex.set(i, { id: r.file?.id, error: r.error }));
+
+        setAttachments((prev) =>
+          prev.map((a) => {
+            const idx = placeholders.findIndex((p) => p.id === a.id);
+            if (idx < 0) return a;
+            const r = byIndex.get(idx);
+            const fileId = r?.id;
+            return {
+              ...a,
+              uploading: false,
+              fileId,
+              error: fileId ? undefined : (r?.error ?? res.error ?? "上传失败"),
+            };
+          }),
+        );
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const ids = new Set(placeholders.map((p) => p.id));
+        setAttachments((prev) =>
+          prev.map((a) => (ids.has(a.id) ? { ...a, uploading: false, error: msg } : a)),
+        );
+      }
+    },
+    [],
+  );
+
+  const handlePickImages = useCallback(async () => {
+    const picked = await window.udash?.pickImages?.();
+    if (picked && picked.length > 0) await addImageFiles(picked);
+  }, [addImageFiles]);
+
+  /**
+   * 粘贴图片（Ctrl+V）。
+   *
+   * 只有剪贴板里确实有图片时才接管默认行为——纯文本粘贴必须留给 textarea，
+   * 否则用户在输入框里粘文字会失效。
+   *
+   * 剪贴板图片没有本地路径，先由主进程落成临时文件，再复用选图那条上传链路。
+   */
+  const handlePaste = useCallback(
+    async (e: ClipboardEvent<HTMLTextAreaElement>) => {
+      const items = Array.from(e.clipboardData?.items ?? []);
+      // 从浏览器/截图工具复制时 type 是 image/*；
+      // 从资源管理器直接复制文件时 type 可能为空，退回按扩展名判断。
+      const imageFiles = items
+        .filter((it) => it.kind === "file")
+        .map((it) => it.getAsFile())
+        .filter(
+          (f): f is File =>
+            !!f && (f.type.startsWith("image/") || /\.(png|jpe?g|gif|webp)$/i.test(f.name)),
+        );
+      if (imageFiles.length === 0) return;
+      e.preventDefault();
+
+      const saved: Array<{
+        path: string;
+        name: string;
+        size: number;
+        dataUrl: string;
+        previewUrl: string;
+      }> = [];
+      for (const file of imageFiles) {
+        try {
+          const buffer = await file.arrayBuffer();
+          // file.type 为空时按文件名推一次，否则主进程会把 PNG 存成 .jpg
+          const ext = /\.(png|jpe?g|gif|webp)$/i.exec(file.name)?.[1]?.toLowerCase();
+          const mime =
+            file.type ||
+            (ext === "png" ? "image/png"
+              : ext === "gif" ? "image/gif"
+              : ext === "webp" ? "image/webp"
+              : "image/jpeg");
+          saved.push(await window.udash.saveClipboardImage(new Uint8Array(buffer), mime));
+        } catch {
+          /* 单张失败不影响其它图 */
+        }
+      }
+      await addImageFiles(saved);
+    },
+    [addImageFiles],
+  );
+
+  /** 移除附件；已上传但还没发送的顺手删掉远端文件，避免留下孤儿 */
+  const handleRemoveAttachment = useCallback((id: string) => {
+    const target = attachmentsRef.current.find((a) => a.id === id);
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    if (target?.fileId) {
+      agent.request("files/delete", { fileId: target.fileId }).catch(() => {});
     }
   }, []);
 
@@ -1020,7 +1284,25 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       const msgs: ChatMessage[] = [];
       for (const item of history) {
         if (item.role === "user") {
-          msgs.push({ role: "user", blocks: [{ type: "text", content: item.content }] });
+          // 历史里的用户消息可能是多模态数组；这里还原文字 + 图片数量。
+          // Files API 不提供原图下载，所以历史里拿不回缩略图，只能显示占位芯片。
+          const raw = item.content as unknown as string | Array<{ type: string; text?: string }>;
+          const text =
+            typeof raw === "string"
+              ? raw
+              : raw.filter((p) => p.type === "text").map((p) => p.text ?? "").join("\n");
+          const imageCount = Array.isArray(raw)
+            ? raw.filter((p) => p.type === "file" || p.type === "image_url").length
+            : 0;
+          msgs.push({
+            role: "user",
+            blocks: [{ type: "text", content: text }],
+            ...(imageCount > 0
+              ? {
+                  images: Array.from({ length: imageCount }, (_, i) => ({ name: `图片 ${i + 1}` })),
+                }
+              : {}),
+          });
         } else if (item.role === "assistant") {
           const blocks: StreamBlock[] = [];
           if (item.content) {
@@ -1572,8 +1854,11 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
       fullMessageRef.current = null;
       onClearFullMessage?.();
     }
+    // 只取"已上传成功"的附件；上传中/失败的项不参与发送（发送按钮也已拦住）
+    const readyAttachments = attachmentsRef.current.filter((a) => a.fileId && !a.error);
     const userMsg = actualMsg.trim();
-    if (!userMsg) return;
+    // 允许只发图片不写字：图片本身就是这一轮的全部输入
+    if (!userMsg && readyAttachments.length === 0) return;
     if (stopping) return;
 
     // 显示内容与实际发送内容分离（learn「问AI」：会话里显示题目摘要，实际发送结构化 payload）
@@ -1601,12 +1886,28 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     // 首次提问标记（在添加消息前记录）
     const wasFirstMsg = baseLen === 0;
 
-    const userMessage: ChatMessage = { role: "user", turnId, blocks: [{ type: "text", content: userMsg }] };
+    const userMessage: ChatMessage = {
+      role: "user",
+      turnId,
+      blocks: [{ type: "text", content: userMsg }],
+      // 缩略图只用于展示；真正传给模型的是 file_id
+      ...(readyAttachments.length > 0
+        ? {
+            images: readyAttachments.map((a) => ({
+              name: a.name,
+              dataUrl: a.dataUrl,
+              previewUrl: a.previewUrl,
+            })),
+          }
+        : {}),
+    };
     const assistantPlaceholder: ChatMessage = { role: "assistant", turnId, blocks: [] };
     setMessages((prev) => [...prev, userMessage]);
     setMessages((prev) => [...prev, assistantPlaceholder]);
     // 同步快照，让同一帧内的下一次发送看到正确的条数
     messagesRef.current = [...messagesRef.current, userMessage, assistantPlaceholder];
+    // 已提交发送：清空输入区的附件（失败重试时用户需要重新选择，换取"不会静默丢图"）
+    if (readyAttachments.length > 0) setAttachments([]);
 
     try {
       await agent.chat(
@@ -1663,6 +1964,8 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         sendMode === "agent"
           ? rbacStore.getRole(currentRoleRef.current)?.toolNames
           : undefined,
+        // 图片引用（Files API file_id）：只有上传成功的才会进到这里
+        readyAttachments.map((a) => ({ fileId: a.fileId as string, filename: a.name })),
       );
 
       // 首次提问后直接用提问内容作为会话标题（截断）
@@ -2108,6 +2411,18 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     return () => document.removeEventListener("mousedown", handler);
   }, [modelMenuOpen]);
 
+  // 点击外部关闭思考强度下拉
+  useEffect(() => {
+    if (!thinkingMenuOpen) return;
+    const handler = (e: MouseEvent) => {
+      if (thinkingDropdownRef.current && !thinkingDropdownRef.current.contains(e.target as Node)) {
+        setThinkingMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, [thinkingMenuOpen]);
+
   // 点击外部关闭 copy popup
   useEffect(() => {
     if (copyMenuAsstIdx == null) return;
@@ -2336,7 +2651,11 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
   }, [renderItems, messages, overviewItems]);
   overviewToRenderIdxRef.current = overviewIdxToRenderIdx; // 同步快照
 
-  const canSend = input.trim().length > 0 && !stopping;
+  // 附件还在上传时不允许发送：否则那几张图会被静默丢掉
+  const uploadingAttachments = attachments.some((a) => a.uploading);
+  const readyAttachmentCount = attachments.filter((a) => a.fileId).length;
+  const canSend =
+    (input.trim().length > 0 || readyAttachmentCount > 0) && !stopping && !uploadingAttachments;
 
   return (
     <div
@@ -2384,7 +2703,10 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
     ) : (
     <>
       <div className="chat-messages-wrapper">
-      <div className={`chat-messages${pageTransitioning ? ' page-transitioning' : ''}`} ref={chatMessagesRef}>
+      <div
+        className={`chat-messages${pageTransitioning ? ' page-transitioning' : ''}${bubbleLayout ? ' bubble-layout' : ''}`}
+        ref={chatMessagesRef}
+      >
         {(() => {
           // 分页：计算当前页的切片区间（page 0 = 最新）
           const totalPages = Math.max(1, Math.ceil(renderItems.length / chatRenderWindowSize));
@@ -2468,14 +2790,35 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                     >
                       <div className="chat-msg user">
                         <div
-                          className={`msg-bubble user-msg-collapsible${isExpanded && !beingPushed ? ' expanded' : ''}`}
-                          style={isExpanded && !beingPushed && clipBottom != null ? { maxHeight: clipBottom, overflow: "hidden" } : undefined}
-                          onClick={(e) => handleToggleExpand(item.userIdx, e)}
+                          className={`msg-bubble user-msg-collapsible${isExpanded && !beingPushed && !bubbleLayout ? ' expanded' : ''}`}
+                          style={isExpanded && !beingPushed && clipBottom != null && !bubbleLayout ? { maxHeight: clipBottom, overflow: "hidden" } : undefined}
+                          // 气泡布局下不做点击展开：文本本身不截断，再折叠只会让人困惑
+                          onClick={(e) => { if (!bubbleLayout) handleToggleExpand(item.userIdx, e); }}
                           title={
+                            bubbleLayout ? undefined :
                             beingPushed ? "已被新消息顶走" :
                             isExpanded ? "点击收折" : "点击展开"
                           }
                         >
+                          {userMsg.images && userMsg.images.length > 0 && (
+                            <div className="chat-msg-images">
+                              {userMsg.images.map((img, i) =>
+                                img.dataUrl ? (
+                                  <img
+                                    key={i}
+                                    src={img.dataUrl}
+                                    alt={img.name}
+                                    title="点击预览大图"
+                                    onClick={() => setPreviewImage(img.previewUrl || img.dataUrl!)}
+                                  />
+                                ) : (
+                                  <span key={i} className="chat-msg-image-chip" title={img.name}>
+                                    🖼 {img.name}
+                                  </span>
+                                ),
+                              )}
+                            </div>
+                          )}
                           <span className="user-msg-text">
                             {userText}
                           </span>
@@ -2547,6 +2890,18 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                           return b.call.name === "subagent_explore"
                             ? <ExploreCard key={j} tc={b.call} />
                             : <ToolCallLine key={j} tc={b.call} />;
+                        }
+
+                        if (b.type === "mcp") {
+                          return (
+                            <div key={j} className="mcp-started-note">
+                              <span className="mcp-started-icon">🔌</span>
+                              <span>
+                                MCP 插件 <strong>{b.plugin}</strong> 已启动
+                                {b.tools.length > 0 ? `，${b.tools.length} 个工具可用：${b.tools.join("、")}` : "，未注册任何工具"}
+                              </span>
+                            </div>
+                          );
                         }
 
                         if (b.type === "text" && b.content) {
@@ -2814,20 +3169,73 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           value={input}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
+          onPaste={(e) => void handlePaste(e)}
           placeholder={currentSessionActive ? t("chat.steerPlaceholder") : t("chat.inputPlaceholder")}
           rows={3}
         />
+        {/* 待发送的图片：上传中/失败都在这里可见，失败项标红而不是静默消失 */}
+        {attachments.length > 0 && (
+          <div className="chat-attachments">
+            {attachments.map((a) => (
+              <div
+                key={a.id}
+                className={`chat-attachment${a.error ? " failed" : ""}`}
+                title={a.error ?? `${a.name}（${Math.max(1, Math.round(a.size / 1024))} KB）`}
+              >
+                {a.dataUrl ? (
+                  <img
+                    src={a.dataUrl}
+                    alt={a.name}
+                    className="chat-attachment-thumb"
+                    onClick={() => setPreviewImage(a.previewUrl || a.dataUrl)}
+                    title="点击预览大图"
+                  />
+                ) : (
+                  <span className="chat-attachment-name">{a.name}</span>
+                )}
+                {(a.uploading || a.error) && (
+                  <span className="chat-attachment-status">{a.uploading ? "…" : "!"}</span>
+                )}
+                <button
+                  className="chat-attachment-remove"
+                  onClick={() => handleRemoveAttachment(a.id)}
+                  title="移除这张图片"
+                >
+                  ×
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       )}
       <div className="chat-input-footer">
+        {modeLock ? (
+          /* 锁死的模式：只显示当前是什么模式，没有箭头也没有菜单 */
+          <div
+            className={`mode-select-toggle mode-${agentMode} mode-locked${compactModeSelect ? " compact" : ""}`}
+            title={MODE_META[agentMode].desc}
+          >
+            <span className="mode-select-icon">{MODE_META[agentMode].icon}</span>
+            {/* 简洁模式：只留图标，把横向空间让给输入框 */}
+            {!compactModeSelect && (
+              <span className="mode-select-label">{MODE_META[agentMode].label}</span>
+            )}
+          </div>
+        ) : (
         <div className="mode-select" ref={bottomModeRef}>
             <button
-              className={`mode-select-toggle mode-${agentMode}`}
+              className={`mode-select-toggle mode-${agentMode}${compactModeSelect ? " compact" : ""}`}
               onClick={() => setModeMenuOpen(!modeMenuOpen)}
+              title={compactModeSelect ? `${MODE_META[agentMode].label} — ${MODE_META[agentMode].desc}` : undefined}
             >
               <span className="mode-select-icon">{MODE_META[agentMode].icon}</span>
-              <span className="mode-select-label">{MODE_META[agentMode].label}</span>
-              <span className={`mode-select-arrow ${modeMenuOpen ? "open" : ""}`}>▼</span>
+              {!compactModeSelect && (
+                <>
+                  <span className="mode-select-label">{MODE_META[agentMode].label}</span>
+                  <span className={`mode-select-arrow ${modeMenuOpen ? "open" : ""}`}>▼</span>
+                </>
+              )}
             </button>
             {modeMenuOpen && (
               <div className="mode-select-menu">
@@ -2847,6 +3255,7 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
               </div>
             )}
           </div>
+        )}
 
           {/* RBAC 角色选择 — Agent 模式 */}
           {agentMode === "agent" && (
@@ -2904,7 +3313,8 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
                       setActiveModelState(m.name);
                       setActiveModel(m.name);
                       setModelMenuOpen(false);
-                      try { await applyModelConfig(m); } catch {}
+                      // 强制重推：切模型必须立刻把新的 baseUrl/key 送到 agent-core
+                      try { await syncActiveModelConfig(true); } catch {}
                     }}
                   >
                     {m.name}
@@ -2915,6 +3325,31 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
             {modelMenuOpen && models.length === 0 && (
               <div className="model-dropdown-menu">
                 <span className="model-dropdown-empty">{t("chat.emptyModels")}</span>
+              </div>
+            )}
+          </div>
+
+          {/* 思考强度 — DeepSeek 思考模式（thinking + reasoning_effort） */}
+          <div className="thinking-dropdown" ref={thinkingDropdownRef}>
+            <button
+              className="model-dropdown-toggle"
+              onClick={() => setThinkingMenuOpen(!thinkingMenuOpen)}
+              title={t("chat.thinking.hint")}
+            >
+              <span className="model-dropdown-label">{t(`chat.thinking.${thinkingEffort}`)}</span>
+              <span className="mode-dropdown-arrow">▼</span>
+            </button>
+            {thinkingMenuOpen && (
+              <div className="model-dropdown-menu">
+                {THINKING_EFFORTS.map((level) => (
+                  <button
+                    key={level}
+                    className={`model-dropdown-item ${level === thinkingEffort ? "active" : ""}`}
+                    onClick={() => void applyThinkingEffort(level)}
+                  >
+                    {t(`chat.thinking.${level}`)}
+                  </button>
+                ))}
               </div>
             )}
           </div>
@@ -2941,6 +3376,19 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
           </div>
 
           <div className="chat-input-actions">
+            {/* 添加图片：走 DeepSeek Files API，上传成功后以 file_id 随消息发送 */}
+            <button
+              className="chat-send compact icon-btn"
+              onClick={() => void handlePickImages()}
+              disabled={uploadingAttachments}
+              title="添加图片（JPEG / PNG / GIF / WebP，单张 ≤64 MB）"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="3" y="3" width="18" height="18" rx="2" />
+                <circle cx="8.5" cy="8.5" r="1.5" />
+                <polyline points="21 15 16 10 5 21" />
+              </svg>
+            </button>
             {chooseMode ? (
               <>
                 <button className="chat-send compact icon-btn" onClick={handleQueue} title="排队">
@@ -2986,6 +3434,20 @@ export default function ChatPanel({ currentSessionId, workspaceRoot, onSelectSes
         </div>
       </div>
       </>
+      )}
+
+      {/* 图片灯箱：固定定位覆盖全屏，点任意处关闭 */}
+      {previewImage && (
+        <div className="image-lightbox" onClick={() => setPreviewImage(null)}>
+          <img src={previewImage} alt="图片预览" onClick={(e) => e.stopPropagation()} />
+          <button
+            className="image-lightbox-close"
+            onClick={() => setPreviewImage(null)}
+            title="关闭"
+          >
+            ×
+          </button>
+        </div>
       )}
     </div>
   );

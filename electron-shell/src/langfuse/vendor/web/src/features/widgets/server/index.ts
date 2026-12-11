@@ -1,0 +1,9 @@
+// @ts-nocheck
+// The widgets feature's server surface (RFC rule 9, amended).
+export {
+  createPublicDashboardWidget,
+  deletePublicDashboardWidget,
+  getPublicDashboardWidget,
+  listPublicDashboardWidgets,
+  updatePublicDashboardWidget,
+} from "@/src/features/widgets/server/public-dashboard-widget-service";

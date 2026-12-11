@@ -1,0 +1,28 @@
+CodeDash (UDash)
+Copyright 2026 ueuiuiuu
+
+This product includes software developed by third parties. The following
+attributions are provided in accordance with the Apache License, Version 2.0,
+Section 4(d).
+
+--------------------------------------------------------------------------------
+Langfuse — https://github.com/langfuse/langfuse
+Copyright (c) 2023-2026 ClickHouse, Inc.
+Licensed under the MIT Expat license.
+
+Portions of the Langfuse web UI and shared packages are vendored under
+electron-shell/src/langfuse/vendor/ to power the in-app observability console.
+Upstream enterprise files ("ee/", "web/src/ee/", "worker/src/ee/") are NOT
+included in this repository. The upstream license text is reproduced verbatim
+at electron-shell/src/langfuse/vendor/LICENSE-Langfuse.txt.
+--------------------------------------------------------------------------------
+
+Other third-party components are consumed as package dependencies and carry
+their own license files under node_modules/. Notable ones include Electron,
+React, Vite, Monaco Editor, Xterm.js, Radix UI, Tailwind CSS, tree-sitter,
+@xenova/transformers, MiniSearch, node-pty, simple-git, @nut-tree/nut-js and
+Vosk.
+
+"CodeDash", "UDash" and the project logo are marks of the original author.
+The Apache License does not grant permission to use them except for reasonable
+and customary use in describing the origin of the work (see Section 6).

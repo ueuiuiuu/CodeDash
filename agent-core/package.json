@@ -1,11 +1,12 @@
 {
   "name": "udash-agent-core",
-  "version": "0.1.0",
-  "description": "UDash Agent Core — headless AI agent engine with non-blocking memory indexing",
+  "version": "0.3.0",
+  "description": "UDash Agent Core 鈥?headless AI agent engine with non-blocking memory indexing",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "tsx --watch src/index.ts",
+    "cli": "tsx src/cli.ts",
     "start": "tsx src/index.ts",
     "test": "tsx --test test/*.test.ts",
     "build": "tsc --outDir dist"

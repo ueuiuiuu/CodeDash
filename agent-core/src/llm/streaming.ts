@@ -19,9 +19,23 @@ export class SseParser {
   #toolCalls = new Map<number, ToolCallAccum>();
   #finishedChunks = new Set<string>();
   #done = false;
+  /**
+   * 流里的 token 用量。
+   *
+   * 只有在请求体显式带 `stream_options: { include_usage: true }` 时服务端才会发，
+   * 且通常是**最后一个 chunk**，形态是 `{ choices: [], usage: {...} }` ——
+   * 注意 choices 是空数组，所以必须在取 choices[0] 之前的代码路径里处理，
+   * 否则会被 `if (!choice) return` 直接丢掉。
+   */
+  #usage: { promptTokens: number; completionTokens: number; totalTokens: number } | null = null;
 
   constructor(onEvent: StreamCallback) {
     this.#onEvent = onEvent;
+  }
+
+  /** 本次流拿到的用量；服务端未返回时为 null */
+  get usage() {
+    return this.#usage;
   }
 
   /** 接收原始 SSE chunks，逐行解析 */
@@ -59,6 +73,15 @@ export class SseParser {
   // --- private ---
 
   #processDelta(parsed: any): void {
+    // 用量可能出现在 choices 为空的收尾 chunk 上，所以要在取 choices[0] 之前处理
+    if (parsed?.usage) {
+      this.#usage = {
+        promptTokens: Number(parsed.usage.prompt_tokens ?? 0),
+        completionTokens: Number(parsed.usage.completion_tokens ?? 0),
+        totalTokens: Number(parsed.usage.total_tokens ?? 0),
+      };
+    }
+
     const choice = parsed.choices?.[0];
     if (!choice) return;
 

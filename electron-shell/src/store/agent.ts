@@ -16,7 +16,19 @@ import type { ProjectType } from "./projects";
  *   chain  — 顺序任务队列
  *   study  — Learn 知识库的学伴模式（题库工具，独立 system prompt）
  */
-export type AgentMode = "agent" | "plan" | "chain" | "study";
+/**
+ * 对话模式。
+ *   agent    — 全量工具，直接执行
+ *   plan     — 只读工具，先产出计划
+ *   chain    — 顺序任务队列
+ *   study    — Learn 知识库的学伴模式（题库工具，独立 system prompt）
+ *   langfuse — Langfuse 控制台的助手（只暴露控制台工具，独立 system prompt）
+ *
+ * langfuse 虽然也在 AgentMode 里，但**不在 MODE_ORDER 里**（见 ChatPanel）：它是控制台
+ * 助手窗口专用的模式，由该窗口锁死，常规聊天切不进去 —— 换到它等于把文件读写工具全部
+ * 收走，用户会莫名其妙发现 Agent 什么都干不了。
+ */
+export type AgentMode = "agent" | "plan" | "chain" | "study" | "langfuse";
 
 /** 与 agent-core 对齐的 diff 结构 */
 export type ToolDiff = {
@@ -63,7 +75,9 @@ export type ToolCallState = {
 export type StreamBlock =
   | { type: "thinking"; content: string }
   | { type: "text"; content: string }
-  | { type: "tool"; call: ToolCallState };
+  | { type: "tool"; call: ToolCallState }
+  /** MCP 插件启动提示：@插件 之后让用户看到「确实起来了、带几个工具」 */
+  | { type: "mcp"; plugin: string; tools: string[] };
 
 export type StreamState = {
   status: "recalling" | "thinking" | "executing" | "planning" | "awaiting_approval" | "done" | "error";
@@ -91,6 +105,9 @@ type StreamEvent = {
   index?: number;
   total?: number;
   allCompleted?: boolean;
+  /** mcp_started：启动的插件名与其注册的工具名 */
+  plugin?: string;
+  tools?: string[];
 };
 
 export type ChainTask = {
@@ -388,6 +405,13 @@ function ensureGlobalListener() {
   });
 }
 
+/** 随消息发送的图片（已上传到 DeepSeek Files API） */
+export type ChatImageInput = {
+  fileId: string;
+  /** 仅用于追踪与展示，不会发给模型 */
+  filename?: string;
+};
+
 function _randomId(): string {
   return Math.random().toString(36).slice(2, 10);
 }
@@ -400,8 +424,13 @@ async function _chatInternal(
   sessionId?: string,
   mode?: AgentMode,
   allowedTools?: string[],
+  images?: ChatImageInput[],
 ): Promise<void> {
   const id = _randomId();
+
+  // 发送前确保 LLM 配置已到达 agent-core。失败不阻断：
+  // 真正的失败原因由随后的 agent/chat 报出来，比在这里静默吞掉更清楚。
+  await syncActiveModelConfig();
 
   // 记录到本地队列追踪（用于 UI 展示）
   _queuedItems.push({ id, message });
@@ -538,6 +567,16 @@ async function _chatInternal(
         needNewTextBlock = true;
         break;
 
+      case "mcp_started": {
+        // @插件 触发的插件启动提示 —— 不带这条，用户在界面上分不出
+        // 「插件真的起来了」和「插件名打错了所以什么都没发生」
+        const plugin = event.plugin ?? "";
+        if (plugin) {
+          state.blocks.push({ type: "mcp", plugin, tools: event.tools ?? [] });
+        }
+        break;
+      }
+
       case "approval_needed":
         state.status = "awaiting_approval";
         state.pendingApproval = {
@@ -641,9 +680,14 @@ async function _chatInternal(
       workspaceRoot: _workspaceRoot || undefined,
       mode: mode ?? "agent",
       allowedTools: allowedTools ?? undefined,
+      // 只有真正上传成功的附件才会进这里；UI 侧的占位项由调用方先过滤掉
+      images: images && images.length > 0 ? images : undefined,
     })) as { error?: string };
 
     if (result && typeof result.error === "string" && !state.done) {
+      // 配置在 agent-core 侧丢了（进程重启等）：清掉同步标记，
+      // 下一次发送会自动重新推送，不用让用户去点设置。
+      if (result.error.includes("未配置 LLM API Key")) _syncedModelName = null;
       state.error = result.error;
       state.done = true;
       { const cbsR = _sessionCallbacks.get(cbKey); if (cbsR) { const i = cbsR.indexOf(cb); if (i >= 0) cbsR.splice(i, 1); } }
@@ -703,8 +747,9 @@ export const agent = {
     sessionId?: string,
     mode?: AgentMode,
     allowedTools?: string[],
+    images?: ChatImageInput[],
   ): Promise<void> {
-    await _chatInternal(message, onEvent, sessionId, mode, allowedTools);
+    await _chatInternal(message, onEvent, sessionId, mode, allowedTools, images);
   },
 
   /**
@@ -884,10 +929,16 @@ export const agent = {
     return this.request("session/delete", { sessionId }) as Promise<any>;
   },
 
-  /** 获取会话历史消息 */
-  async getSessionHistory(sessionId: string): Promise<{ history: any[]; ctxTokens?: number }> {
+  /** 获取会话历史消息。turns 是原始轮次（一轮含多条消息），用于按轮展示对话 */
+  async getSessionHistory(
+    sessionId: string,
+  ): Promise<{ history: any[]; turns: any[]; ctxTokens?: number }> {
     const result = (await this.request("session/history", { sessionId })) as any;
-    return { history: result.history ?? [], ctxTokens: result.ctxTokens };
+    return {
+      history: result.history ?? [],
+      turns: result.turns ?? [],
+      ctxTokens: result.ctxTokens,
+    };
   },
 
   /** Fork 会话：复制截止到指定 turn 的历史到新会话 */
@@ -1095,9 +1146,13 @@ export function getModels(): ModelConfig[] {
   }
 }
 
-/** 保存模型列表 */
+/** 将当前激活模型的配置推给 agent-core；成功后记住已同步的模型名 */
+let _syncedModelName: string | null = null;
+
+/** 保存模型列表：配置可能被改过，让下一次发送重新推一遍 */
 export function saveModels(models: ModelConfig[]): void {
   localStorage.setItem(MODELS_KEY, JSON.stringify(models));
+  _syncedModelName = null;
 }
 
 /** 获取当前激活的模型名 */
@@ -1117,4 +1172,39 @@ export async function applyModelConfig(model: ModelConfig): Promise<void> {
     apiKey: model.apiKey,
     model: model.name,
   });
+}
+
+/**
+ * 确保当前激活模型的 baseUrl/apiKey/model 已经推给 agent-core。
+ *
+ * 为什么不能只在界面挂载时推一次：
+ *   - agent-core 是独立进程，挂载那一刻它可能还没开始读 stdin（推送被吞）
+ *   - 进程重启后内存配置回到默认值（默认 baseUrl + 空 key）
+ *   - localStorage 里的 active model 名可能与列表不同步（改名/删除过），
+ *     于是"找得到就推"的分支直接跳过，配置永远上不去
+ * 这些情况表现完全一样：明明配了 key，聊天却报"未配置"、URL 还是 api.openai.com。
+ *
+ * 所以改成发送前确认一次：名字与上次成功同步的一致就跳过，几乎零成本。
+ */
+export async function syncActiveModelConfig(force = false): Promise<boolean> {
+  const models = getModels();
+  if (models.length === 0) return false;
+
+  const active = getActiveModel();
+  // active 指向已不存在（改名/删除）的模型时回退到第一个，而不是直接放弃
+  const model = (active ? models.find((m) => m.name === active) : undefined) ?? models[0];
+  if (!model) return false;
+
+  if (!force && _syncedModelName === model.name) return true;
+
+  try {
+    await applyModelConfig(model);
+    // 顺手纠正 active model 名，避免下次又走错分支
+    if (active !== model.name) setActiveModel(model.name);
+    _syncedModelName = model.name;
+    return true;
+  } catch {
+    // 保持未同步状态：下一次发送会再试
+    return false;
+  }
 }

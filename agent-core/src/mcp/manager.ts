@@ -12,6 +12,9 @@ import { createAdminTools } from "./admin-tools.js";
 /** 默认超时：15 分钟无调用自动停止 */
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 
+/** MCP 工具统一前缀：注册为 `mcp_{插件名}_{工具名}` */
+export const MCP_TOOL_PREFIX = "mcp_";
+
 export class McpManager {
   private clients = new Map<string, McpClient>();
   private registry: ToolRegistry;
@@ -32,6 +35,15 @@ export class McpManager {
   private builtinToolCount = new Map<string, number>();
   /** 内置插件的工具名列表 */
   private builtinToolNames = new Map<string, string[]>();
+
+  /**
+   * 每个插件实际注册进 ToolRegistry 的工具名（权威记录，注销时以它为准）。
+   *
+   * 为什么不按前缀拼接去注销：内置插件 mcp-admin 的工具名是 `mcp_admin_*`，
+   * 而按插件名拼出的前缀是 `mcp_mcp-admin_`，一个都匹配不上 —— 结果是工具永远
+   * 留在注册表里，再次启动时 registerAll 直接抛 "Tool already registered"。
+   */
+  private registeredTools = new Map<string, string[]>();
 
   /** 空闲超时毫秒数，0 = 永不过期 */
   private _timeoutMs = DEFAULT_TIMEOUT_MS;
@@ -85,6 +97,24 @@ export class McpManager {
       clearTimeout(timer);
       this.timeoutTimers.delete(name);
     }
+  }
+
+  /**
+   * 记录某个插件刚注册的工具名。
+   *
+   * 调用方必须先 recordRegistration 再 registerAll：万一 registerAll 中途抛错，
+   * 记录里仍然包含全部名字，停止时逐个 unregister 是幂等的，不会留下残骸。
+   */
+  private recordRegistration(name: string, toolNames: string[]): void {
+    this.registeredTools.set(name, [...toolNames]);
+  }
+
+  /** 注销某个插件此前注册的全部工具（幂等） */
+  private unregisterRecorded(name: string): void {
+    const recorded = this.registeredTools.get(name);
+    if (!recorded) return;
+    for (const toolName of recorded) this.registry.unregister(toolName);
+    this.registeredTools.delete(name);
   }
 
   /** 加载配置 */
@@ -164,6 +194,8 @@ export class McpManager {
     if (!cfg.command) {
       if (name === "mcp-admin") {
         const tools = createAdminTools(this);
+        // 先登记再注册：即便注册中途失败，停止时也能按记录清干净
+        this.recordRegistration(name, tools.map((t) => t.name));
         this.registry.registerAll(tools);
         this.builtinRunning.add(name);
         this.builtinToolCount.set(name, tools.length);
@@ -181,6 +213,11 @@ export class McpManager {
       throw new Error(`Plugin "${name}" has no command and is not a known builtin`);
     }
 
+    // 走到这里说明没有正在运行的实例（上面两处 early return 已经拦住了）。
+    // 先清掉可能残留的旧注册 —— 旧进程崩溃退出时 clients 里还留着条目、
+    // 它的工具也还挂在注册表上，不清掉 registerAll 会抛 "Tool already registered"。
+    this.unregisterRecorded(name);
+
     const client = new McpClient(cfg);
     await client.start();
     const tools = await client.listTools();
@@ -189,7 +226,7 @@ export class McpManager {
     // 为每个 MCP 工具创建 ToolDef 包装器并注册
     const manager = this; // capture for closure
     const toolDefs: ToolDef[] = tools.map((tool) => ({
-      name: `mcp_${name}_${tool.name}`,
+      name: `${MCP_TOOL_PREFIX}${name}_${tool.name}`,
       description: `[MCP ${name}] ${tool.description || tool.name}`,
       parameters: (tool.inputSchema as any) || { type: "object", properties: {} },
       execute: async (args, _options) => {
@@ -209,6 +246,7 @@ export class McpManager {
       requiresApproval: false,
     }));
 
+    this.recordRegistration(name, toolDefs.map((t) => t.name));
     this.registry.registerAll(toolDefs);
 
     // 初始化活动时间并启动超时
@@ -219,13 +257,16 @@ export class McpManager {
     }
 
     return {
-      tools: tools.map((t) => `mcp_${name}_${t.name}`),
+      tools: toolDefs.map((t) => t.name),
       systemPrompt: cfg.systemPrompt,
     };
   }
 
   /** 停止指定插件并注销其工具 */
   async stopPlugin(name: string): Promise<void> {
+    // 注销工具（内置与外部插件共用同一套记录）
+    this.unregisterRecorded(name);
+
     // 内置插件
     if (this.builtinRunning.has(name)) {
       this.cancelTimeout(name);
@@ -233,7 +274,6 @@ export class McpManager {
       this.builtinRunning.delete(name);
       this.builtinToolCount.delete(name);
       this.builtinToolNames.delete(name);
-      this.registry.unregisterByPrefix(`mcp_${name}_`);
       return;
     }
 
@@ -243,11 +283,26 @@ export class McpManager {
     this.cancelTimeout(name);
     this.lastActivity.delete(name);
 
-    // 注销该插件注册的所有工具
-    this.registry.unregisterByPrefix(`mcp_${name}_`);
-
     await client.stop();
     this.clients.delete(name);
+  }
+
+  /**
+   * 同步停止所有插件。
+   *
+   * 只能在 `process.on("exit")` 这类无法 await 的钩子里用 —— 那里异步的
+   * stopAll() 根本来不及跑完，MCP 子进程会变成孤儿。
+   */
+  stopAllSync(): void {
+    for (const timer of this.timeoutTimers.values()) clearTimeout(timer);
+    this.timeoutTimers.clear();
+    for (const [, client] of this.clients) client.killSync();
+    this.clients.clear();
+    this.builtinRunning.clear();
+    this.builtinToolCount.clear();
+    this.builtinToolNames.clear();
+    this.registeredTools.clear();
+    this.lastActivity.clear();
   }
 
   /** 停止所有插件 */

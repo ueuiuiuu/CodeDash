@@ -28,7 +28,9 @@ export interface RBACState {
 /** 所有已注册工具名称的分类枚举 */
 export const ALL_TOOL_NAMES = {
   file: ["ReadFile", "EditFile", "EditLine", "WriteFile", "CreateFile", "Grep", "Glob"] as const,
-  system: ["Bash", "WebFetch"] as const,
+  // 联网类工具放 system：与 Bash / WebFetch 同组，网格语义一致，
+  // 而且四个内置角色（standard/browser/computer/all）都会包含 system 类别。
+  system: ["Bash", "WebFetch", "web_search", "web_read_page"] as const,
   browser: [
     "BrowserNavigate", "BrowserSnapshot", "BrowserClick", "BrowserType",
     "BrowserScroll", "BrowserHide", "BrowserWait", "BrowserPressKey",
@@ -110,6 +112,36 @@ const BUILTIN_ROLES: ToolRole[] = [
 const STORAGE_KEY_ROLES = "udash_rbac_roles";
 const STORAGE_KEY_DEFAULT = "udash_rbac_default_role";
 
+/**
+ * 新工具上线后补进已持久化的内置角色。
+ *
+ * 为什么要迁移：内置角色的工具清单会随用户设置整份存进 localStorage，
+ * 升级后新增的工具不会自动出现在旧存档里 —— 表现就是「工具明明注册了，
+ * 主界面却调不到」。只做一次：之后用户手动关掉它们，不该每次加载又被打开。
+ */
+const NEW_TOOL_MIGRATION_KEY = "udash_rbac_new_tools_v1";
+/** 这一版新加入工具目录的名字。以后再加工具时往这里追加并改 key 的版本号 */
+const NEWLY_ADDED_TOOLS: readonly string[] = ["web_search", "web_read_page"];
+
+function migrateBuiltinRoles(roles: ToolRole[]): { roles: ToolRole[]; changed: boolean } {
+  try {
+    if (localStorage.getItem(NEW_TOOL_MIGRATION_KEY)) return { roles, changed: false };
+    let changed = false;
+    const next = roles.map((r) => {
+      if (!r.isBuiltin) return r;
+      const missing = NEWLY_ADDED_TOOLS.filter((n) => !r.toolNames.includes(n));
+      if (missing.length === 0) return r;
+      changed = true;
+      return { ...r, toolNames: [...r.toolNames, ...missing] };
+    });
+    localStorage.setItem(NEW_TOOL_MIGRATION_KEY, "1");
+    return { roles: next, changed };
+  } catch {
+    // localStorage 不可用（隐私模式等）时跳过迁移，不影响其余逻辑
+    return { roles, changed: false };
+  }
+}
+
 function loadRoles(): ToolRole[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_ROLES);
@@ -122,7 +154,10 @@ function loadRoles(): ToolRole[] {
       if (existing && r.isBuiltin && !existing.isBuiltin) continue; // 优先保留存储版本
       map.set(r.id, r);
     }
-    return Array.from(map.values());
+    // 工具目录升级：把新增工具补进内置角色，并立刻写回，避免每次启动都算一遍
+    const { roles, changed } = migrateBuiltinRoles(Array.from(map.values()));
+    if (changed) saveRoles(roles);
+    return roles;
   } catch {
     return [...BUILTIN_ROLES];
   }

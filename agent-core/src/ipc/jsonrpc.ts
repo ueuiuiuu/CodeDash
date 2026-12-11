@@ -87,7 +87,7 @@ export class JsonRpcServer {
   /** 启动监听 */
   start(): void {
     // 通知主进程已就绪
-    this.notify("agent/ready", { version: "0.1.0" });
+    this.notify("agent/ready", { version: "0.2.0" });
 
     this.#rl.on("line", (line: string) => {
       const trimmed = line.trim();

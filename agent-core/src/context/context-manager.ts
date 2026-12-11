@@ -35,7 +35,14 @@ export type CtxBuildResult = {
 export type CompressionTask =
   | { type: "cold"; tasks: Task[]; ratio: number }
   | { type: "warm"; tasks: Task[]; ratio: number }
-  | { type: "full"; turns: Turn[]; ratio: number; preserveLast: number };
+  | {
+      type: "full";
+      turns: Turn[];
+      ratio: number;
+      preserveLast: number;
+      /** 同步模式：上一段摘要（合并进新摘要，避免丢掉更早的历史） */
+      previousSummary?: string;
+    };
 
 /** 压缩执行回调（由 MainAgent 注入） */
 export type CompressionExecutor = {
@@ -44,8 +51,16 @@ export type CompressionExecutor = {
   /** 压缩 Warm 摘要到给定比例 */
   compressWarm: (tasks: Task[], ratio: number) => Promise<Map<string, string>>;
   /** 全文压缩，保留最后 N 个 turn，返回摘要文本 */
-  compressFull: (turns: Turn[], ratio: number, preserveLast: number) => Promise<string>;
+  compressFull: (
+    turns: Turn[],
+    ratio: number,
+    preserveLast: number,
+    previousSummary?: string,
+  ) => Promise<string>;
 };
+
+/** 同步模式的压缩摘要：覆盖 turns 前 coveredTurns 轮 */
+export type CtxSummary = { text: string; coveredTurns: number };
 
 // ============================================================
 
@@ -79,18 +94,34 @@ export class ContextManager {
    * @param allTurns 全部 turn (用于温/冷窗口)
    * @param recallResults 从 MemoryIndex 召回的片段 (可选)
    * @param systemPrompt 系统提示词
+   * @param ctxSummary 同步模式的压缩摘要：用它替代 turns 里前面 coveredTurns 轮的原文
    */
   buildMessages(
     recentTurns: Turn[],
     allTurns: Turn[],
     recallResults: RankedMemory[],
     systemPrompt?: string,
+    ctxSummary?: CtxSummary,
   ): CtxBuildResult {
     const messages: Message[] = [];
 
     // 1. System prompt
     if (systemPrompt) {
       messages.push({ role: "system", content: systemPrompt });
+    }
+
+    // 1.5 同步模式的压缩摘要。
+    // 放在 system prompt 之后、轮次之前，是为了让 [system][摘要][未被压缩的轮次]
+    // 成为一个稳定前缀：压缩之后就一路命中缓存，直到下一次越过阈值把摘要换掉为止。
+    const covered = ctxSummary?.coveredTurns ?? 0;
+    if (ctxSummary && covered > 0) {
+      messages.push({
+        role: "system",
+        content:
+          `[上下文压缩摘要] 以下是对更早对话的压缩总结（覆盖前 ${covered} 轮）：\n` +
+          `${ctxSummary.text}\n\n` +
+          `（更早的原文已不在上下文中。如果这段摘要不足以回答用户，请直接说明需要补充什么，不要凭印象编造。）`,
+      });
     }
 
     let totalTokens = estimateMessageTokens(messages);
@@ -102,13 +133,13 @@ export class ContextManager {
     // 放到对话之后，使缓存前缀最大化。
     //
     // async 模式: [system] [turns(稳定)] [variable context]
-    // sync  模式: [system] [turns(稳定)]              (无 variable context)
+    // sync  模式: [system] [摘要] [未被压缩的 turns]   (无 variable context)
     // manual 模式: [system] [turns(截断)]             (无 variable context)
 
     // 2. 消息注入 (稳定部分 — 前置以利用缓存)
-    const turnsToInject = this.#compressionMode === "async"
-      ? recentTurns
-      : allTurns;
+    const turnsToInject = (
+      this.#compressionMode === "async" ? recentTurns : allTurns
+    ).slice(covered);
     const skipTrim = this.#compressionMode === "sync";
 
     for (const turn of turnsToInject) {
@@ -210,17 +241,15 @@ export class ContextManager {
     // sync 模式：没有分层上下文，所有 turn 直接全量注入
     // manual 窗口模式：没有分层上下文，只用热窗口 + token 截断
 
-    // 4. 级联压缩检测 (异步模式)
+    // 4. 级联压缩检测（手动模式不做任何压缩）
     let compressionTask: CompressionTask | undefined;
-    if (this.#compressionMode === "async" && !this.#compressing) {
+    if (this.#compressionMode !== "manual" && !this.#compressing) {
       compressionTask = this.#detectCascade(
         totalTokens,
         recentTurns,
         allTurns,
       );
     }
-
-    // 窗口模式 / 同步模式：无压缩任务
 
     return {
       // sync 模式不截断，保持附加式前缀以命中 DeepSeek 缓存
@@ -243,6 +272,35 @@ export class ContextManager {
     const recentIds = new Set(recentTurns.map((t) => t.id));
     const pct = totalTokens / maxTokens;
     const cmp = config.compression;
+
+    // 同步模式：只做全文压缩。
+    //
+    // 为什么跳过 cold / warm 两级：那两级改的是 TaskLayer 里的任务摘要，而同步模式
+    // 根本不注入任务摘要（见 buildMessages 步骤 2.5 与 3 都只对 async 生效），
+    // 压了也不会让消息变短 —— 唯一能真正减小上下文的，是把轮次原文换成一段摘要。
+    //
+    // 阈值用 syncHotThreshold 而不是级联的 cascadeWarn：后者是给"分层注入"调的
+    // （摘要本来就已经很省），同步模式是原文全量拼接，压一次的成本和收益都更大，
+    // 所以留了更高的触发线。
+    if (this.#compressionMode === "sync") {
+      if (allTurns.length <= cmp.preserveLastTurns) return undefined;
+      // 保留的那几轮自己就顶到阈值了（比如一轮里塞了几十万字符的工具输出）：
+      // 这时候再怎么压前面的历史也没用 —— 摘要在保留轮次之外，仍然会超。
+      // 直接放弃本次压缩，免得每一轮都白跑一次 LLM。
+      const tailTokens = allTurns
+        .slice(-cmp.preserveLastTurns)
+        .reduce((n, t) => n + estimateMessageTokens(t.messages), 0);
+      if (tailTokens >= maxTokens * cmp.syncHotThreshold) return undefined;
+
+      return pct >= cmp.syncHotThreshold
+        ? {
+            type: "full",
+            turns: allTurns,
+            ratio: cmp.fullFallbackRatio,
+            preserveLast: cmp.preserveLastTurns,
+          }
+        : undefined;
+    }
 
     // 收集 Cold 和 Warm 任务
     const coldTasks: Task[] = [];
@@ -457,7 +515,12 @@ export class ContextManager {
         }
         return null;
       } else {
-        return this.#executor.compressFull(task.turns, task.ratio, task.preserveLast);
+        return this.#executor.compressFull(
+          task.turns,
+          task.ratio,
+          task.preserveLast,
+          task.previousSummary,
+        );
       }
     } finally {
       this.#compressing = false;

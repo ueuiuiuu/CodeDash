@@ -22,17 +22,23 @@ import type {
   RankedMemory,
   Task,
   Session,
+  SessionOrigin,
   ToolResult,
   ContentPart,
+  ChatImageRef,
   SubAgentTrace,
   ProjectType,
 } from "../types.js";
 import { contentToStr } from "../types.js";
 import { config, isEmbeddingEnabled } from "../config.js";
 import { SessionManager } from "../session/session.js";
-import { SessionStore } from "../session/session-store.js";
+import { SessionStore, normalizeSessionOrigin } from "../session/session-store.js";
 import { LlmClient } from "../llm/client.js";
 import { ToolRegistry } from "../tools/registry.js";
+import { langfuseTools, LANGFUSE_TOOL_NAMES } from "../tools/builtins/langfuse-tools.js";
+import { WEB_TOOL_NAMES, isWebToolName } from "../tools/builtins/web-tools.js";
+import { buildLangfuseSystemPrompt } from "../langfuse/langfuse-prompt.js";
+import { addSpan, beginTurn, endSpan, endTurn, isCollecting, rootSpanId } from "../trace/tracer.js";
 import { ToolExecutor, parallelWithLimit } from "../tools/executor.js";
 import { PermissionManager } from "../tools/permission.js";
 import { ContextManager, type CompressionExecutor, type CompressionTask } from "../context/context-manager.js";
@@ -58,7 +64,11 @@ import { scanProject } from "../init/project-scanner.js";
 import { saveAutoMemory, loadAutoMemories, cleanAutoMemory } from "../memory/auto-memory.js";
 
 // Plan 模式允许的只读工具集
-const PLAN_READONLY_TOOLS = new Set(["ReadFile", "Grep", "Glob", "WebFetch", "expand_turn", "todo_write", "code_search", "ask_user"]);
+const PLAN_READONLY_TOOLS = new Set([
+  "ReadFile", "Grep", "Glob", "WebFetch", "expand_turn", "todo_write", "code_search", "ask_user",
+  // 联网检索是纯读操作，规划阶段查资料正好用得上
+  "web_search", "web_read_page",
+]);
 
 /**
  * study 模式专属工具（题库读写 + 提取产物）。
@@ -83,11 +93,36 @@ const STUDY_ONLY_TOOLS = new Set([
 ]);
 
 /**
+ * Langfuse 助手专属工具（控制台操作）。
+ *
+ * 与 study 模式同理必须做隔离：这些工具的名字与语义都只对 Langfuse 控制台成立
+ * （数据集、评测器、任务、追踪），混进普通项目的工具面会浪费 token 并诱导误用。
+ * 反过来，langfuse 模式下只暴露这一组 —— 助手不需要读写用户的代码文件。
+ *
+ * 名字集中放在 tools/builtins/langfuse-tools.ts，这里引用而不是再抄一遍，
+ * 避免"加了工具但忘了加进白名单"这种漏配。
+ */
+const LANGFUSE_TOOLS = new Set<string>([
+  ...LANGFUSE_TOOL_NAMES,
+  // 控制台助手同样需要联网：查 Langfuse 用法、核实评测指标口径都要它。
+  // 联网工具不属于 langfuse 专属，但在 langfuse 模式下必须显式放行。
+  ...WEB_TOOL_NAMES,
+  "ask_user",
+]);
+
+/**
+ * Langfuse 控制台**专属**工具：只该在 langfuse 模式出现。
+ *
+ * 普通模式要排除的是这一组，而不是 LANGFUSE_TOOLS —— 后者还包含联网这类
+ * 所有模式通用的工具，拿它来排除会把联网工具一起从普通模式里剔掉。
+ */
+const LANGFUSE_ONLY_TOOLS = new Set<string>([...LANGFUSE_TOOL_NAMES]);
+
+/**
  * study 模式允许的全部工具：题库工具 + 通用读写/检索工具。
  * 刻意不含 Bash、浏览器与桌面控制类工具 —— 学习场景用不到，且风险高。
  */
-const STUDY_TOOLS = new Set([
-  ...STUDY_ONLY_TOOLS,
+const STUDY_TOOLS = new Set([  ...STUDY_ONLY_TOOLS,
   "ReadFile",
   "WriteFile",
   "CreateFile",
@@ -99,6 +134,9 @@ const STUDY_TOOLS = new Set([
   "code_search",
   "todo_write",
   "expand_turn",
+  // 联网工具：学习场景查资料很有价值，且是纯读操作
+  "web_search",
+  "web_read_page",
   // 出题前用来确认题型组合 / 题量 / 抽取要求的选择卡片
   "ask_user",
 ]);
@@ -108,27 +146,158 @@ const SUBAGENT_READONLY_TOOLS = new Set([
   "ReadFile", "Grep", "Glob", "WebFetch",
   "code_search", "expand_turn",
   "browser_navigate", "browser_snapshot",
+  // 探索型子 Agent 常要查外部资料，联网检索与抓取都是纯读
+  "web_search", "web_read_page",
 ]);
 
 /** Workflow 子 Agent 工具访问级别 */
 const WORKFLOW_TOOL_SETS: Record<string, Set<string>> = {
   "read": new Set([
-    "ReadFile", "Grep", "Glob", "WebFetch", "code_search", "expand_turn",
+    "ReadFile", "Grep", "Glob", "WebFetch", "web_search", "web_read_page",
+    "code_search", "expand_turn",
     "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
     "browser_scroll", "browser_wait", "browser_screenshot",
   ]),
   "write": new Set([
-    "ReadFile", "Grep", "Glob", "WebFetch", "code_search", "expand_turn",
+    "ReadFile", "Grep", "Glob", "WebFetch", "web_search", "web_read_page",
+    "code_search", "expand_turn",
     "browser_navigate", "browser_snapshot", "browser_click", "browser_type",
     "browser_scroll", "browser_wait", "browser_screenshot",
     "EditFile", "WriteFile", "CreateFile",
   ]),
   "bash": new Set([
-    "ReadFile", "Grep", "Glob", "WebFetch", "code_search", "expand_turn",
+    "ReadFile", "Grep", "Glob", "WebFetch", "web_search", "web_read_page",
+    "code_search", "expand_turn",
     "EditFile", "WriteFile", "CreateFile",
     "Bash",
   ]),
 };
+
+/** MCP 插件工具的统一前缀：McpManager 以 `mcp_{插件名}_{工具名}` 注册 */
+const MCP_TOOL_PREFIX = "mcp_";
+
+// ============================================================
+// 追踪埋点辅助
+// ============================================================
+
+/** 单个字段在追踪里的最大留存长度，防止把整份上下文塞进 SQLite */
+const TRACE_FIELD_LIMIT = 8000;
+/** 最多留存多少条消息（保留最近的） */
+const TRACE_MESSAGE_LIMIT = 20;
+
+function truncateForTrace(value: string): string {
+  if (value.length <= TRACE_FIELD_LIMIT) return value;
+  return value.slice(0, TRACE_FIELD_LIMIT) + `\n…（已截断，原长 ${value.length} 字符）`;
+}
+
+/**
+ * 把多模态 content 压成可读文本：保留文字部分，图片用占位标注。
+ *
+ * 之前统一输出 "[多模态内容]"，带图的用户消息在追踪里连文字都看不到 ——
+ * 排查"模型到底看到了什么"时等于两眼一抹黑。
+ */
+function traceContentOf(content: string | ContentPart[]): string {
+  if (typeof content === "string") return truncateForTrace(content);
+  return content
+    .map((part) => {
+      if (part.type === "text") return truncateForTrace(part.text);
+      if (part.type === "file") return `[图片 ${part.file_id}]`;
+      return "[图片]";
+    })
+    .filter((s) => s.length > 0)
+    .join("\n");
+}
+
+/**
+ * 把发给模型的 messages 压成一个适合落库的形状。
+ *
+ * 为什么不原样存：一轮对话的上下文常常有几百 KB（含工具定义与历史），
+ * 每次模型调用都存全量会让追踪库迅速膨胀；而追踪的用途是"看清发生了什么"，
+ * 不是"完整归档"。所以每条消息截断，非 system 的只保留最近若干条。
+ *
+ * 但 **system 消息必须全留**：分层记忆注入的冷/热摘要、召回结果、时间线
+ * 全部在 system 里，而且都排在数组最前面。如果只保留"最后 N 条"，
+ * 这些注入内容会被整段丢掉——追踪里就只剩"这轮花了多少 token"，
+ * 既看不出上下文长什么样，也回答不了"第 12 轮注入的摘要原文是什么"。
+ */
+function compactMessages(messages: Message[]): unknown {
+  const systems = messages.filter((m) => m.role === "system");
+  const nonSystem = messages.filter((m) => m.role !== "system");
+  const tail = nonSystem.slice(-TRACE_MESSAGE_LIMIT);
+  const kept = [...systems, ...tail].map((m) => ({
+    role: m.role,
+    content: traceContentOf(m.content),
+    tool_calls: m.tool_calls?.map((tc) => ({
+      name: tc.function.name,
+      arguments: truncateForTrace(tc.function.arguments),
+    })),
+    tool_call_id: m.tool_call_id,
+  }));
+  return {
+    messageCount: messages.length,
+    /** 注入的 system 消息条数：热窗口/暖层/冷层摘要、召回结果、时间线都在这些里 */
+    systemCount: systems.length,
+    /** 非 system 消息里没有留存的条数（太老的对话轮次） */
+    omittedNonSystem: Math.max(0, nonSystem.length - tail.length),
+    totalChars: messages.reduce(
+      (sum, m) => sum + (typeof m.content === "string" ? m.content.length : 0),
+      0,
+    ),
+    messages: kept,
+  };
+}
+
+/** 解析工具参数；失败时原样返回字符串，便于排查 */
+function safeJsonParse(raw: string | undefined): unknown {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return truncateForTrace(raw);
+  }
+}
+
+/** 是否为 MCP 插件注册的工具 */
+function isMcpTool(name: string): boolean {
+  return name.startsWith(MCP_TOOL_PREFIX);
+}
+
+/**
+ * 按当前模式挑选暴露给模型的工具面。
+ *
+ * 过滤关口有三处（Plan 白名单 / Study 白名单 / RBAC 白名单），必须保持一致，
+ * 否则同一个工具会在 system prompt 里出现、在 function calling 里却被剔除。
+ * MCP 插件工具（mcp_ 前缀）在三种模式下都直接放行 —— 它们只在该插件正在运行时
+ * 才存在于注册表里，所以「能不能用」由插件自身的启停决定，而不是 RBAC 名单。
+ *
+ * 注意 RBAC 过滤在 Plan 模式下不生效（Plan 的只读语义只由 PLAN_READONLY_TOOLS 控制）。
+ */
+function selectToolFace<T>(
+  all: T[],
+  nameOf: (t: T) => string,
+  opts: { isPlanMode?: boolean; isStudyMode?: boolean; isLangfuseMode?: boolean; allowedTools?: string[] },
+): T[] {
+  const { isPlanMode, isStudyMode, isLangfuseMode, allowedTools } = opts;
+  let tools = all.filter((t) => {
+    const n = nameOf(t);
+    if (isMcpTool(n)) return true;
+    // 联网开关关闭时整体下架：模型看不到工具，也就不会去调
+    if (!config.web.enabled && isWebToolName(n)) return false;
+    if (isPlanMode) return PLAN_READONLY_TOOLS.has(n);
+    if (isStudyMode) return STUDY_TOOLS.has(n);
+    // langfuse 助手只干控制台的事，给它读写文件的工具没有意义，还会让它分心
+    if (isLangfuseMode) return LANGFUSE_TOOLS.has(n);
+    return !STUDY_ONLY_TOOLS.has(n) && !LANGFUSE_ONLY_TOOLS.has(n);
+  });
+  if (!isPlanMode && allowedTools && allowedTools.length > 0) {
+    const allowedSet = new Set(allowedTools);
+    tools = tools.filter((t) => {
+      const n = nameOf(t);
+      return allowedSet.has(n) || isMcpTool(n);
+    });
+  }
+  return tools;
+}
 
 /** 获取用户自定义的提示词覆盖值。返回 null 表示使用默认值 */
 function getPromptOverride(key: string): string | null {
@@ -136,11 +305,32 @@ function getPromptOverride(key: string): string | null {
   return ov?.customValue ?? null;
 }
 
+/**
+ * 解析"这一轮该用哪段提示词"，按优先级：
+ *   1. 调用方传进来的覆盖（Langfuse 控制台激活的版本）
+ *   2. 全局 config.promptOverrides（UDash 设置页里配的）
+ *   3. 都没有 → null，调用方回退到内置默认值
+ *
+ * 之所以要第 1 层：控制台激活一个提示词版本不该改掉主界面聊天的提示词，
+ * 所以它只能影响这一次调用，不能写全局配置。
+ */
+function makeOverrideResolver(
+  callOverrides?: Record<string, string>,
+): (key: string) => string | null {
+  return (key: string) => {
+    const fromCall = callOverrides?.[key];
+    if (typeof fromCall === "string" && fromCall.trim()) return fromCall;
+    return getPromptOverride(key);
+  };
+}
+
 /** 对工具列表应用描述覆盖 */
-function applyToolOverrides(tools: import("../types.js").ToolDef[]): import("../types.js").ToolDef[] {
+function applyToolOverrides(
+  tools: import("../types.js").ToolDef[],
+  overrideOf: (key: string) => string | null = getPromptOverride,
+): import("../types.js").ToolDef[] {
   return tools.map((t) => {
-    const overrideKey = `tool.${t.name}`;
-    const desc = getPromptOverride(overrideKey);
+    const desc = overrideOf(`tool.${t.name}`);
     if (desc) {
       return { ...t, description: desc };
     }
@@ -198,8 +388,17 @@ export type QueuedOperation = {
   sessionId?: string;
   workspaceRoot?: string;
   systemPrompt?: string;
-  mode?: "agent" | "plan" | "study";
+  mode?: "agent" | "plan" | "study" | "langfuse";
   allowedTools?: string[];
+  /**
+   * 这一次调用专用的提示词覆盖（含系统提示词与 `tool.<名字>` 的工具描述）。
+   * 与全局 config.promptOverrides 的区别：只影响这一轮，不改全局设置 ——
+   * Langfuse 控制台里的"在控制台激活某版提示词"就是靠它实现的，
+   * 否则激活一个版本会把主界面聊天的提示词也一起改掉。
+   */
+  promptOverrides?: Record<string, string>;
+  /** 随本轮一起发送的图片（Files API 引用） */
+  images?: ChatImageRef[];
   resolve: (turn: Turn) => void;
   reject: (err: Error) => void;
   send: StreamSender;
@@ -761,8 +960,10 @@ export class MainAgent {
     sessionId?: string,
     workspaceRoot?: string,
     systemPrompt?: string,
-    mode?: "agent" | "plan" | "study",
+    mode?: "agent" | "plan" | "study" | "langfuse",
     allowedTools?: string[],
+    promptOverrides?: Record<string, string>,
+    images?: ChatImageRef[],
   ): Promise<Turn> {
     return new Promise<Turn>((resolve, reject) => {
       const sid = sessionId ?? this.#activeSessionId ?? "default";
@@ -775,6 +976,8 @@ export class MainAgent {
         systemPrompt,
         mode,
         allowedTools,
+        promptOverrides,
+        images,
         resolve,
         reject,
         send,
@@ -905,7 +1108,8 @@ export class MainAgent {
             try {
                 const turn = await this.runTurn(
                     op.message, op.send, op.workspaceRoot, op.systemPrompt,
-                    op.sessionId, op.mode, op.allowedTools, w,
+                    op.sessionId, op.mode, op.allowedTools, w, op.promptOverrides,
+                    op.images,
                 );
                 op.resolve(turn);
             } catch (e) {
@@ -933,9 +1137,13 @@ export class MainAgent {
   // 会话管理
   // ==========================================================
 
-  createNewSession(workspaceRoot?: string, compressionMode?: "async" | "sync" | "manual"): Session {
+  createNewSession(
+    workspaceRoot?: string,
+    compressionMode?: "async" | "sync" | "manual",
+    origin?: SessionOrigin,
+  ): Session {
     const mode = compressionMode ?? "async";
-    const session = this.#store.create(workspaceRoot, mode);
+    const session = this.#store.create(workspaceRoot, mode, origin);
     const sm = new SessionManager(session);
     const tLayer = new TaskLayer();
     const tlLayer = new TurnLayer();
@@ -1064,9 +1272,9 @@ export class MainAgent {
         }
         return result;
       },
-      compressFull: async (turns, ratio, preserveLast) => {
+      compressFull: async (turns, ratio, preserveLast, previousSummary) => {
         try {
-          const prompt = buildFullCondensePrompt(turns, ratio, preserveLast);
+          const prompt = buildFullCondensePrompt(turns, ratio, preserveLast, previousSummary);
           const resp = await this.#llm.chat([{ role: "user", content: prompt }]);
           return contentToStr(resp.content ?? "");
         } catch {
@@ -1101,17 +1309,45 @@ export class MainAgent {
     }
   }
 
-  /** 列出所有会话摘要 */
-  listSessions(): Array<{ id: string; state: string; workspaceRoot?: string; title?: string; compressionMode?: string; createdAt: number }> {
+  /** 列出所有会话摘要。turnCount 供"导入会话"的列表直接显示轮数，省掉逐个拉历史 */
+  listSessions(): Array<{
+    id: string;
+    state: string;
+    workspaceRoot?: string;
+    title?: string;
+    compressionMode?: string;
+    /** 会话来源：chat=用户对话，eval=评测跑批。老会话文件没有该字段，按 chat 处理 */
+    origin: SessionOrigin;
+    createdAt: number;
+    turnCount: number;
+  }> {
     const ids = this.#store.listIds();
     return ids
       .map((id) => {
         const s = this.#store.load(id);
         return s
-          ? { id: s.id, state: s.state, workspaceRoot: s.workspaceRoot, title: s.title, compressionMode: s.compressionMode, createdAt: s.createdAt }
+          ? {
+              id: s.id,
+              state: s.state,
+              workspaceRoot: s.workspaceRoot,
+              title: s.title,
+              compressionMode: s.compressionMode,
+              origin: normalizeSessionOrigin(s.origin),
+              createdAt: s.createdAt,
+              turnCount: Array.isArray(s.turns) ? s.turns.length : 0,
+            }
           : null;
       })
-      .filter(Boolean) as Array<{ id: string; state: string; workspaceRoot?: string; title?: string; compressionMode?: string; createdAt: number }>;
+      .filter(Boolean) as Array<{
+      id: string;
+      state: string;
+      workspaceRoot?: string;
+      title?: string;
+      compressionMode?: string;
+      origin: SessionOrigin;
+      createdAt: number;
+      turnCount: number;
+    }>;
   }
 
   /** 删除会话（同时取消正在运行的 worker 并清理队列） */
@@ -1183,11 +1419,22 @@ export class MainAgent {
     this.#store.save(session);
   }
 
-  /** 获取会话历史消息 */
-  getSessionHistory(sessionId: string): { history: any[]; ctxTokens: number | undefined } {
+  /**
+   * 获取会话历史消息。
+   *
+   * 同时返回原始的 turns：history 是**扁平**消息（渲染层按顺序回放用），
+   * 拿它推不出轮边界；而追踪重建要的正是"轮"这个粒度（一轮一条 trace）。
+   * 两个粒度各有用途，所以一起给，调用方按需取。
+   */
+  getSessionHistory(sessionId: string): {
+    history: any[];
+    ctxTokens: number | undefined;
+    turns: Turn[];
+  } {
     const session = this.#store.load(sessionId);
-    if (!session) return { history: [], ctxTokens: undefined };
+    if (!session) return { history: [], ctxTokens: undefined, turns: [] };
     return {
+      turns: session.turns,
       history: session.turns.flatMap((turn) =>
         turn.messages
           .filter((m) => m.role === "user" || m.role === "assistant")
@@ -1282,9 +1529,13 @@ export class MainAgent {
     workspaceRoot?: string,
     systemPrompt?: string,
     sessionId?: string,
-    mode?: "agent" | "plan" | "study",
+    mode?: "agent" | "plan" | "study" | "langfuse",
     allowedTools?: string[],
     worker?: WorkerState,
+    /** 这一轮专用的提示词覆盖（系统提示词 + tool.<名字> 的工具描述），来自调用方 */
+    callPromptOverrides?: Record<string, string>,
+    /** 随本轮发送的图片（Files API 引用） */
+    images?: ChatImageRef[],
   ): Promise<Turn> {
     const sess = worker?.session ?? this.#session;
     sess.transition("thinking");
@@ -1299,7 +1550,39 @@ export class MainAgent {
     };
 
     // 1. 添加用户消息
-    turn.messages.push({ role: "user", content: userMessage });
+    /**
+     * 用户消息的两种形态：
+     *   纯文本 → 直接字符串，保持历史行为（token 计数、索引、日志都不受影响）
+     *   带图片 → OpenAI 兼容的 content 数组：[{type:"text"}, {type:"file", file_id}...]
+     *
+     * 图片只能出现在 user 消息里：放进 system / assistant 会被服务端判 400。
+     */
+    const userContent: string | ContentPart[] =
+      images && images.length > 0
+        ? [
+            // 只发图片时不塞空文本块：某些服务端会拒绝空的 text 部分
+            ...(userMessage.trim() ? [{ type: "text" as const, text: userMessage }] : []),
+            ...images.map((img) => ({ type: "file" as const, file_id: img.fileId })),
+          ]
+        : userMessage;
+    turn.messages.push({ role: "user", content: userContent });
+
+    // 追踪：开始采集本轮。开关判定在主进程（这里问一次并缓存），
+    // 关掉的项目连树都不会构造。失败不影响对话。
+    const tracingOn = await beginTurn({
+      sessionId: sessionId ?? sess.session.id,
+      workspaceRoot: workspaceRoot ?? null,
+      turnId: turn.id,
+      name: userMessage.slice(0, 80),
+      input: images && images.length > 0 ? { text: userMessage, images: images.length } : { text: userMessage },
+    });
+    // 追踪：本轮采集期间的异常记在这里，由 finally 负责在异常路径上也提交观测树。
+    // 为什么不直接在 catch 里提交：runTurn 里有多个 return 分支（Plan 模式、提前返回等），
+    // 用 finally 才能保证"只要开始了采集，就一定会提交"，不会因为某条退出路径漏掉。
+    let turnTraceError: string | null = null;
+    try {
+    /** 本轮工具调用 span 的 id，按 tool call id 索引，供结果回填 */
+    const toolSpanIds = new Map<string, string>();
 
     // 提前计算模式，后续多处用到
     const allTurns = sess.session.turns;
@@ -1389,6 +1672,11 @@ export class MainAgent {
     // 3. System prompt (含工具定义, Plan / Study 模式下分别只暴露对应工具面)
     const isPlanMode = mode === "plan";
     const isStudyMode = mode === "study";
+    // langfuse 助手模式：工具面与提示词都换成控制台那一套
+    const isLangfuseMode = mode === "langfuse";
+    // 这一轮该用哪段提示词：调用方传进来的覆盖优先（Langfuse 控制台激活的版本），
+    // 其次才是全局设置里配的。整轮里所有取提示词的地方都走它。
+    const overrideOf = makeOverrideResolver(callPromptOverrides);
     let fullSystemPrompt: string;
     try {
       fullSystemPrompt = this.#buildSystemPrompt(
@@ -1398,35 +1686,56 @@ export class MainAgent {
         this.#session.session.id,
         allowedTools,
         isStudyMode,
+        isLangfuseMode,
+        overrideOf,
       );
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : String(e);
       console.error("[MainAgent] buildSystemPrompt failed:", errMsg);
       send({ type: "error", message: `System prompt error: ${errMsg}` });
+      // 追踪的提交交给下面的 finally（它覆盖所有退出路径），这里不再单独调用
+      turnTraceError = `System prompt error: ${errMsg}`;
       return turn;
     }
 
     // 4. LLM stream loop
-    const buildResult = (worker?.ctx ?? this.#ctx).buildMessages(
-      recentTurns,
-      allTurns,
-      recallResults,
-      fullSystemPrompt,
-    );
+    //
+    // 消息组装抽成可重复调用的两步：同步模式的阻塞压缩跑完后要用新摘要再装一次，
+    // 让本轮立刻用上压缩后的上下文（否则要等到下一轮才生效）。
+    //
+    // sessSummary 是可变的：压缩成功后会被新的摘要替换。
+    let sessSummary =
+      sess.session.ctxSummary && (sess.session.ctxSummaryTurns ?? 0) > 0
+        ? { text: sess.session.ctxSummary, coveredTurns: sess.session.ctxSummaryTurns ?? 0 }
+        : undefined;
+    const buildCtx = () =>
+      (worker?.ctx ?? this.#ctx).buildMessages(
+        recentTurns,
+        allTurns,
+        recallResults,
+        fullSystemPrompt,
+        sessSummary,
+      );
+    /** buildMessages 之后的收尾注入：轮次以外的会话级/首轮级内容由 runTurn 负责 */
+    const appendTail = (msgs: Message[]) => {
+      // 注入项目扫描结果（首次访问此工作目录时）
+      if (projectScanText) {
+        msgs.push({ role: "system", content: projectScanText });
+      }
+      // 注入项目记忆（手动模式，首次 turn）
+      if (memoryText) {
+        msgs.push({ role: "system", content: memoryText });
+      }
+      // 注入 Auto Memory（所有模式，首次 turn）
+      if (autoMemoryText) {
+        msgs.push({ role: "system", content: autoMemoryText });
+      }
+      msgs.push({ role: "user", content: userContent });
+    };
+
+    const buildResult = buildCtx();
     const messages = buildResult.messages;
-    // 注入项目扫描结果（首次访问此工作目录时）
-    if (projectScanText) {
-      messages.push({ role: "system", content: projectScanText });
-    }
-    // 注入项目记忆（手动模式，首次 turn）
-    if (memoryText) {
-      messages.push({ role: "system", content: memoryText });
-    }
-    // 注入 Auto Memory（所有模式，首次 turn）
-    if (autoMemoryText) {
-      messages.push({ role: "system", content: autoMemoryText });
-    }
-    messages.push({ role: "user", content: userMessage });
+    appendTail(messages);
 
     // 发送 token 占比到前端
     send({
@@ -1435,35 +1744,49 @@ export class MainAgent {
       maxTokens: config.context.maxTokens,
     } as any);
 
-    // 5. 压缩任务处理（窗口模式跳过所有压缩）
+    // 5. 压缩任务处理（手动模式全程不压缩）
     if (isManualMode) {
       // 窗口模式：无压缩，纯滑动窗口
-    } else if (sess.session.compressionMode === "sync") {
-      // 同步模式：无压缩，保持附加式前缀以命中 DeepSeek 缓存
+    } else if (
+      sess.session.compressionMode === "sync" &&
+      buildResult.compressionTask?.type === "full"
+    ) {
+      // 同步模式：阻塞压缩。本轮等它跑完，然后把摘要写回会话并重新装消息 ——
+      // 不写回的话下一轮 buildMessages 又拿到同一份全量轮次，每轮都要重压一次，
+      // 而且消息数组的形状每轮都变，前缀缓存彻底失效（详见 Session.ctxSummary 的注释）。
+      // 只认真全文（full）这一级：cold/warm 改的是任务摘要，而同步模式不注入任务摘要。
+      const task = buildResult.compressionTask;
+      const compressible = allTurns.slice(sessSummary?.coveredTurns ?? 0);
+      const summary = await (worker?.ctx ?? this.#ctx).runBlockingCompression({
+        ...task,
+        turns: compressible,
+        // 旧摘要交给模型合并，否则新摘要会把更早的历史整段丢掉
+        ...(sessSummary ? { previousSummary: sessSummary.text } : {}),
+      });
+      if (summary) {
+        const coveredTurns = Math.max(0, allTurns.length - config.compression.preserveLastTurns);
+        const session = sess.session as Session;
+        session.ctxSummary = summary;
+        session.ctxSummaryTurns = coveredTurns;
+        sessSummary = { text: summary, coveredTurns };
+
+        // 用新摘要重新装一次消息，让本轮就用上压缩后的上下文
+        const rebuilt = buildCtx();
+        messages.length = 0;
+        messages.push(...rebuilt.messages);
+        buildResult.totalTokens = rebuilt.totalTokens;
+        appendTail(messages);
+
+        // 占比环要立刻反映压缩后的真实值，否则用户会以为压缩没生效
+        send({
+          type: "context_usage",
+          currentTokens: buildResult.totalTokens,
+          maxTokens: config.context.maxTokens,
+        } as any);
+      }
     } else if (buildResult.compressionTask) {
       // 异步模式：后台 fire-and-forget
       (worker?.ctx ?? this.#ctx).runBackgroundCompression(buildResult.compressionTask).catch(() => {});
-    } else if (buildResult.compressionTask && (sess.session.compressionMode as string) === "sync") {
-      // 同步模式：阻塞压缩后重建消息
-      const summary = await (worker?.ctx ?? this.#ctx).runBlockingCompression(buildResult.compressionTask);
-      if (summary) {
-        // 清空 messages 并用压缩摘要 + 最后 3 个 turn 重建
-        messages.length = 0;
-        if (fullSystemPrompt) messages.push({ role: "system", content: fullSystemPrompt });
-        messages.push({
-          role: "system",
-          content: `[上下文压缩摘要] 以下是对之前对话的压缩总结:\\n${summary}`,
-        });
-        // 注入最后 3 个 turn 的完整消息
-        const preserveLast = config.compression.preserveLastTurns;
-        const preserved = allTurns.slice(-preserveLast);
-        for (const t of preserved) {
-          for (const msg of t.messages) {
-            messages.push(msg);
-          }
-        }
-        messages.push({ role: "user", content: userMessage });
-      }
     }
 
     // [移除自动注入] 计划执行仅在用户点击"执行计划"按钮时触发，
@@ -1491,18 +1814,15 @@ export class MainAgent {
       const toolCalls: ToolCall[] = [];
 
       // Plan / Study 模式：function calling 也仅暴露对应工具面，
-      // 避免 LLM 在 schema 中看到不该用的工具产生矛盾
-      let chatToolsRaw = isPlanMode
-        ? this.#registry.getAll().filter((t) => PLAN_READONLY_TOOLS.has(t.name))
-        : isStudyMode
-          ? this.#registry.getAll().filter((t) => STUDY_TOOLS.has(t.name))
-          : this.#registry.getAll().filter((t) => !STUDY_ONLY_TOOLS.has(t.name));
-      // RBAC 工具白名单过滤（Agent 模式）
-      if (!isPlanMode && allowedTools && allowedTools.length > 0) {
-        const allowedSet = new Set(allowedTools);
-        chatToolsRaw = chatToolsRaw.filter((t) => allowedSet.has(t.name));
-      }
-      const chatTools = applyToolOverrides(chatToolsRaw);
+      // 避免 LLM 在 schema 中看到不该用的工具产生矛盾。
+      // MCP 插件工具在三种模式下都放行，见 selectToolFace。
+      const chatToolsRaw = selectToolFace(this.#registry.getAll(), (t) => t.name, {
+        isPlanMode,
+        isStudyMode,
+        isLangfuseMode,
+        allowedTools,
+      });
+      const chatTools = applyToolOverrides(chatToolsRaw, overrideOf);
 
       // 调试模式 — 使用与 LLM 调用完全相同的请求体
       if (config.debug.showModal || config.debug.writeToFile) {
@@ -1527,14 +1847,27 @@ export class MainAgent {
         }
       }
 
-      const assistantMsg = await this.#llm.chatStream(
-        messages,
-        chatTools,
-        (event) => {
-          // 过滤 SseParser 的 done 事件，只让 runTurn 末尾的最终 done 到达前端
-          if (event.type !== "done") {
-            send(event);
-          }
+      // 追踪：每次模型调用记一个 GENERATION span，并把真实 token 用量带上去
+      // （用量需要请求体里的 stream_options 才会返回，见 llm/client.ts）
+      const genSpanId = addSpan({
+        parentId: rootSpanId(),
+        type: "GENERATION",
+        name: `模型调用 ${maxToolLoops}`,
+        model: this.#llm.modelName,
+        input: compactMessages(messages),
+        toolDefinitions: chatTools?.map((t) => t.name) ?? null,
+      });
+
+      let assistantMsg: Message;
+      try {
+        assistantMsg = await this.#llm.chatStream(
+          messages,
+          chatTools,
+          (event) => {
+            // 过滤 SseParser 的 done 事件，只让 runTurn 末尾的最终 done 到达前端
+            if (event.type !== "done") {
+              send(event);
+            }
           switch (event.type) {
             case "thinking_delta":
               thinkingText += event.content;
@@ -1554,7 +1887,21 @@ export class MainAgent {
             }
           }
         },
-      );
+        );
+
+        // 追踪：回填这一轮模型调用的输出与真实用量
+        endSpan(genSpanId, {
+          output: { text: responseText, toolCalls: toolCalls.map((t) => t.function.name) },
+          usage: this.#llm.lastUsage,
+        });
+      } catch (err) {
+        // 追踪：模型调用失败也要在树上留痕，否则失败的一轮看起来像是"什么都没发生"
+        endSpan(genSpanId, {
+          level: "ERROR",
+          statusMessage: err instanceof Error ? err.message : String(err),
+        });
+        throw err;
+      }
 
       // 构建 assistant message（含 reasoning_content，DeepSeek 思考模式要求回传）
       const asstMsg: Message = {
@@ -1662,17 +2009,38 @@ export class MainAgent {
         }
       }
 
-      // 2. 再执行其他工具
+      // 2. 执行其他工具
       // 分离 subagent_explore 与普通工具
       const subAgentCalls = otherCalls.filter((c) => c.function?.name === "subagent_explore");
       const normalCalls = otherCalls.filter((c) => c.function?.name !== "subagent_explore");
 
       // 执行 subagent_explore（并行，受 maxParallelTools 约束）
       if (subAgentCalls.length > 0) {
+        // 追踪：子 Agent 是嵌套的 AGENT span（它内部还会有自己的模型调用与工具）
+        for (const call of subAgentCalls) {
+          const spanId = addSpan({
+            parentId: rootSpanId(),
+            type: "AGENT",
+            name: call.function?.name ?? "subagent",
+            input: safeJsonParse(call.function?.arguments),
+          });
+          toolSpanIds.set(call.id, spanId);
+        }
         const subResults = await parallelWithLimit(
           subAgentCalls.map((call) => () => this.#runSubAgent(call, send)),
           config.tools.maxParallelTools,
         );
+        for (const call of subAgentCalls) {
+          const spanId = toolSpanIds.get(call.id);
+          if (spanId) {
+            const result = subResults[subAgentCalls.indexOf(call)];
+            endSpan(spanId, {
+              output: result?.output ?? null,
+              level: result?.success ? "DEFAULT" : "ERROR",
+              statusMessage: result?.error ?? null,
+            });
+          }
+        }
         processResults(subAgentCalls, subResults);
       }
 
@@ -1680,12 +2048,34 @@ export class MainAgent {
       if (normalCalls.length > 0) {
         const isAsk = config.tools.permissionMode === "ask";
         const taskFns = normalCalls.map((call) => async () => {
-          const [result] = await this.#executor.execute(
-            [call],
-            config.tools.permissionMode,
-            (ev) => send({ type: "tool_progress", callId: call.id, filePath: ev.filePath, preview: ev.preview }),
-          );
-          processResults([call], [result]);
+          // 追踪：每个工具执行一个 TOOL span。放在执行之前登记，
+          // 这样耗时是真实的工作耗时，而不是"事后补记"。
+          const spanId = addSpan({
+            parentId: rootSpanId(),
+            type: "TOOL",
+            name: call.function?.name ?? "tool",
+            input: safeJsonParse(call.function?.arguments),
+            toolCallNames: call.function?.name ? [call.function.name] : null,
+          });
+          try {
+            const [result] = await this.#executor.execute(
+              [call],
+              config.tools.permissionMode,
+              (ev) => send({ type: "tool_progress", callId: call.id, filePath: ev.filePath, preview: ev.preview }),
+            );
+            endSpan(spanId, {
+              output: result?.output ?? null,
+              level: result?.success ? "DEFAULT" : "ERROR",
+              statusMessage: result?.error ?? null,
+            });
+            processResults([call], [result]);
+          } catch (err) {
+            endSpan(spanId, {
+              level: "ERROR",
+              statusMessage: err instanceof Error ? err.message : String(err),
+            });
+            throw err;
+          }
         });
         // ask 模式：顺序执行避免多个权限弹窗同时出现
         // yolo 模式：并行执行但受 maxParallelTools 约束
@@ -1762,6 +2152,22 @@ export class MainAgent {
       (worker?.turnLayer ?? this.#turnLayer).serialize(),
     );
 
+    // 追踪：提交本轮的观测树。
+    // 放在 send(done) 之前并 await：这是一次本地 SQLite 写入（毫秒级），
+    // 而它保证了前端收到 done 之后立刻去刷新追踪页就能看到这一轮，
+    // 不会出现"对话结束了但树还没出来"的空窗。
+    if (tracingOn) {
+      await endTurn({
+        output: {
+          text: turn.messages
+            .filter((m) => m.role === "assistant")
+            .map((m) => (typeof m.content === "string" ? m.content : ""))
+            .join("\n")
+            .slice(0, TRACE_FIELD_LIMIT),
+        },
+      });
+    }
+
     // 9. 先通知 turn 完成（重置 sending 状态），再发 Plan 事件（渲染按钮）
     send({ type: "done" });
 
@@ -1809,6 +2215,33 @@ export class MainAgent {
     }
 
     return turn;
+    } catch (turnErr) {
+      // 记下异常，让 finally 以"失败轮次"的形式提交观测树。
+      // 这条路径以前是漏的：LLM 调用抛错（没配 Key、网络不通等）会直接穿出 runTurn，
+      // 于是这一轮在追踪里完全不存在 —— 用户看到的正是"任务跑了但追踪里没东西"。
+      turnTraceError = turnErr instanceof Error ? turnErr.message : String(turnErr);
+      throw turnErr;
+    } finally {
+      // 判据是"采集是否还在进行"，而不是"有没有出错"：
+      // runTurn 里有多个提前 return 的分支（Plan 模式满足条件就直接返回等），
+      // 那些路径不会走到上面的显式提交。用 isCollecting() 才能覆盖全部退出方式。
+      // 成功路径已提交过（那时 currentTurn 已清空），这里自然跳过，不会重复写。
+      if (tracingOn && isCollecting()) {
+        await endTurn(
+          turnTraceError
+            ? { error: turnTraceError }
+            : {
+                output: {
+                  text: turn.messages
+                    .filter((m) => m.role === "assistant")
+                    .map((m) => (typeof m.content === "string" ? m.content : ""))
+                    .join("\n")
+                    .slice(0, TRACE_FIELD_LIMIT),
+                },
+              },
+        );
+      }
+    }
   }
 
   /**
@@ -2155,31 +2588,31 @@ export class MainAgent {
     sessionId?: string,
     allowedTools?: string[],
     isStudyMode?: boolean,
+    isLangfuseMode?: boolean,
+    /** 这一轮专用的提示词覆盖解析器（默认读全局配置） */
+    overrideOf: (key: string) => string | null = getPromptOverride,
   ): string {
     const allTools = this.#registry.toOpenAIFormat();
-    // Plan / Study 模式：仅提供对应工具面；其它模式隐藏 study 专属工具
-    let tools = isPlanMode
-      ? allTools.filter((t) => PLAN_READONLY_TOOLS.has(t.function.name))
-      : isStudyMode
-        ? allTools.filter((t) => STUDY_TOOLS.has(t.function.name))
-        : allTools.filter((t) => !STUDY_ONLY_TOOLS.has(t.function.name));
-    // RBAC 工具白名单过滤（Agent 模式）
-    if (!isPlanMode && allowedTools && allowedTools.length > 0) {
-      const allowedSet = new Set(allowedTools);
-      tools = tools.filter((t) => allowedSet.has(t.function.name));
-    }
+    // Plan / Study / Langfuse 模式：仅提供对应工具面；其它模式隐藏各自的专属工具。
+    // 必须与 runTurn 里的 function calling 工具面走同一套逻辑，见 selectToolFace。
+    const tools = selectToolFace(allTools, (t) => t.function.name, {
+      isPlanMode,
+      isStudyMode,
+      isLangfuseMode,
+      allowedTools,
+    });
     // 生成分类紧凑工具列表（取代冗长的逐个描述）
     const toolDescs = buildCompactToolList(tools);
 
     const wsRoot = workspaceRoot ?? process.cwd();
 
     // system.main 覆盖：完全替换整个 system prompt
-    const systemOverride = getPromptOverride("system.main");
+    const systemOverride = overrideOf("system.main");
 
     // study 模式：题库学伴人格，走完全独立的提示词，不参与软件工程四阶段工作流。
     // 与 plan 一样支持整段覆盖（study.system），覆盖值为 null 时用内置版本。
     if (isStudyMode) {
-      const studyOverride = getPromptOverride("study.system");
+      const studyOverride = overrideOf("study.system");
       if (studyOverride) {
         return studyOverride
           .replaceAll("{workspaceRoot}", wsRoot)
@@ -2188,11 +2621,23 @@ export class MainAgent {
       return buildStudySystemPrompt(toolDescs, wsRoot);
     }
 
+    // langfuse 助手模式：控制台助手人格，只暴露控制台工具，不参与软件工程工作流。
+    // 同样支持整段覆盖（langfuse.system）。
+    if (isLangfuseMode) {
+      const langfuseOverride = overrideOf("langfuse.system");
+      if (langfuseOverride) {
+        return langfuseOverride
+          .replaceAll("{workspaceRoot}", wsRoot)
+          .replaceAll("{toolDescs}", toolDescs);
+      }
+      return buildLangfuseSystemPrompt(toolDescs, wsRoot);
+    }
+
     if (isPlanMode) {
       const sid = sessionId ?? this.#session.session.id;
       const planPath = getPlanPath(sid);
       // plan.system 覆盖
-      const planOverride = getPromptOverride("plan.system");
+      const planOverride = overrideOf("plan.system");
       if (planOverride) {
         return planOverride
           .replaceAll("{workspaceRoot}", wsRoot)
@@ -2332,6 +2777,7 @@ function buildCompactToolList(tools: Array<{ function: { name: string; descripti
     { icon: "🌐", label: "浏览器", match: (n) => n.startsWith("Browser") },
     { icon: "🖥️", label: "桌面控制", match: (n) => n.startsWith("Computer") },
     { icon: "🧩", label: "子代理/工作流", match: (n) => ["subagent_explore","workflow_run"].includes(n) },
+    { icon: "🔌", label: "MCP 插件", match: (n) => n.startsWith(MCP_TOOL_PREFIX) },
     { icon: "📋", label: "内置", match: (n) => ["expand_turn","todo_write","ask_user"].includes(n) },
   ];
 
@@ -2379,16 +2825,25 @@ function buildSkillsBlock(
     if (filtered.length === 0) return null;
 
     const lines = filtered.map((item) => {
-      const skillPath = skillsCfg.folderPath
-        ? `${skillsCfg.folderPath}/${item.folderName}/Skill.md`
-        : `${item.folderName}/Skill.md`;
-      return [
-        `### Skill: ${item.name}`,
-        `- 描述: ${item.desc}`,
-        `- 触发条件: ${item.when}`,
-        `- 路径: ${skillPath}`,
-        `（若需要了解此 Skill 的详细信息，请自行读取上述路径中的 Skill.md 文件）`,
-      ].join("\n");
+      // 技能目录与主文档：文件名用扫描时记下的真实名字
+      // （标准技能库是全大写 SKILL.md，这里不能再硬编码 Skill.md）
+      const skillDir = skillsCfg.folderPath
+        ? `${skillsCfg.folderPath}/${item.folderName}`
+        : item.folderName;
+      const skillPath = `${skillDir}/${item.docName ?? "Skill.md"}`;
+
+      const block: string[] = [`### Skill: ${item.name}`];
+      // 描述与触发条件都可能为空（标准技能只有 description），空字段就不输出，
+      // 免得提示词里出现 "- 触发条件: " 这种没有信息量的行
+      if (item.desc) block.push(`- 描述: ${item.desc}`);
+      if (item.when) block.push(`- 触发条件: ${item.when}`);
+      block.push(`- 技能文件: ${skillPath}`);
+      block.push(`- 技能目录: ${skillDir}`);
+      block.push(
+        `（需要了解详情时读取「技能文件」；该文件里提到的相对路径（如 references/xxx.md、scripts/yyy.py）` +
+          `都相对于「技能目录」，读取或执行时请先拼成完整路径。）`,
+      );
+      return block.join("\n");
     });
 
     return `## Skills（可用技能）\n${lines.join("\n\n")}`;
