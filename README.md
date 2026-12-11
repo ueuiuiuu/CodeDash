@@ -1,3 +1,5 @@
+<div align="right">简体中文 | [English](README.en.md)</div>
+
 <div align="center">
 
 # CodeDash · UDash
